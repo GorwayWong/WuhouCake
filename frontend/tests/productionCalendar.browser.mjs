@@ -263,13 +263,13 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       await page.getByRole('list', { name: '整单状态进度' }).waitFor();
     };
     const labels = ['出胚', '夹层', '抹面', '装饰', '待自提', '已自提'];
-    const checkProgress = async (compact = true) => {
+    const checkProgress = async () => {
       assert.deepEqual(await page.locator('.progress-label').allTextContents(), labels);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       const steps = page.locator('.progress-step');
       const rows = await steps.evaluateAll(nodes => new Set(nodes.map(node => node.getBoundingClientRect().top)).size);
-      assert.equal(rows, compact ? 1 : 2);
-      assert.equal(await steps.nth(3).evaluate(node => getComputedStyle(node, '::after').display), compact ? 'block' : 'none');
+      assert.equal(rows, 1);
+      assert.equal(await steps.nth(3).evaluate(node => getComputedStyle(node, '::after').display), 'block');
       assert.equal(await steps.getByRole('button').count(), 0);
       const current = await steps.evaluateAll(nodes => nodes.findIndex(node => node.getAttribute('aria-current') === 'step'));
       assert.equal(await steps.locator('.progress-done-mark:visible').count(), current);
@@ -400,12 +400,18 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       for (const button of await removeSavedImage.all()) assert.ok(await button.isEnabled());
       await addImage.waitFor();
     }
-    roles = ['FRONT_DESK_CLERK'];
+    await page.setViewportSize({ width: 320, height: 900 });
+    for (const role of ['FRONT_DESK_CLERK', 'FRONT_DESK_SUPERVISOR', 'STORE_MANAGER', 'FRONT_DESK', 'MANAGER']) {
+      roles = [role];
+      await open();
+      await checkProgress();
+      assert.equal(await payment.count(), 0);
+      await page.getByRole('heading', { name: '金额与付款' }).waitFor();
+      if (process.env.PRODUCTION_SCREENSHOT_DIR && role === 'FRONT_DESK_CLERK') {
+        await page.locator('.production-summary').screenshot({ path: `${process.env.PRODUCTION_SCREENSHOT_DIR}/front-desk-progress-320.png` });
+      }
+    }
     await page.setViewportSize({ width: 390, height: 900 });
-    await open();
-    await checkProgress(false);
-    assert.equal(await payment.count(), 0);
-    await page.getByRole('heading', { name: '金额与付款' }).waitFor();
 
     roles = ['DECORATOR', 'FRONT_DESK_CLERK'];
     model.order.pricingMode = 'MANUAL';

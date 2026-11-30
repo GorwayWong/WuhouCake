@@ -13,6 +13,7 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
   try {
     await context.route(`**/api/orders/${orderId}/customer-origin`, route => route.fulfill({ json: { success: true, data: null } }));
     model.permissions.push('ORDER_EDIT', 'ORDER_PRODUCTION_UPDATE', 'ORDER_PAYMENT_UPDATE');
+    await page.reload();
     await complete(); await page.locator('#orderingMethod').click();
     await page.getByRole('option', { name: '到店', exact: true }).click();
     await page.locator('#orderingMethod').click(); await page.getByRole('option', { name: '其他', exact: true }).click();
@@ -20,6 +21,9 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
     await page.getByText('请填写具体下单方式。', { exact: true }).waitFor();
     assert.equal(model.createCalls.length, 0);
     await page.locator('#orderingMethod-custom').fill('微信');
+    await page.locator('#totalAmount').fill('128');
+    await page.locator('#paymentMethod').click();
+    await page.getByRole('option', { name: '微信小程序', exact: true }).click();
     await page.getByRole('button', { name: '添加商品', exact: true }).click();
     await page.locator('[id="items.1.name"]').fill('蛋糕B');
     await cycleOrderDraft(page);
@@ -30,6 +34,7 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
     await page.goto(`${base}/#/orders/${orderId}`);
     assert.equal(model.createCalls[0].input.orderingMethod, '微信');
     assert.equal(model.createCalls[0].input.orderingMethodCustom, undefined);
+    assert.equal(model.createCalls[0].input.paymentMethod, 'WECHAT_PAY');
     model.order.items[0].name = '生日蛋糕（草莓与芒果双拼）'.repeat(5);
     model.order.items[0].attributes.requirements = '不要坚果\n需要10份叉碟';
     model.order.items[1].attributes.requirements = ''; model.order.items[1].attributes.otherRequirements = '不应恢复旧要求';
@@ -232,11 +237,12 @@ test('商品资料直接展开，其他商品统一展示规格，历史价格�
     await page.reload(); await product.waitFor(); await page.getByRole('button', { name: '下一个商品', exact: true }).click();
 
     assert.equal(await page.locator('.order-amount').innerText(), '¥168.00');
-    await page.locator('.order-payment-editor .choice-trigger').click(); await page.getByRole('option', { name: '现金', exact: true }).click();
+    await page.locator('.order-payment-editor .choice-trigger').click(); await page.getByRole('option', { name: '微信小程序', exact: true }).click();
     const paymentRequest = page.waitForRequest(request => request.url().endsWith('/payment-status'));
-    await page.getByRole('button', { name: '确认已付款', exact: true }).click(); await paymentRequest;
+    await page.getByRole('button', { name: '确认已付款', exact: true }).click();
+    assert.equal((await paymentRequest).postDataJSON().paymentMethod, 'WECHAT_PAY');
     await page.locator('button[aria-label="上一个商品"]:disabled').waitFor();
-    releasePayment(); await page.getByText('支付方式：现金', { exact: true }).waitFor();
+    releasePayment(); await page.getByText('支付方式：微信小程序', { exact: true }).waitFor();
     assert.equal(await page.locator('.order-amount').innerText(), '¥168.00');
     await product.getByRole('button', { name: '编辑', exact: true }).click();
     assert.equal(await page.getByRole('button', { name: '上一个商品', exact: true }).isDisabled(), true);

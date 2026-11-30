@@ -192,7 +192,7 @@ public final class Order {
     public String paymentMethod() { return paymentMethod; }
     private static String normalizePaymentMethod(String value) {
         if (value == null) return null;
-        if (!Set.of("UNIONPAY", "MEMBER_CARD", "BANK_TRANSFER", "SERVICE_WECHAT", "CASH", "DOUYIN_GROUP_BUY", "MEITUAN_GROUP_BUY", "UNPAID").contains(value)) throw invalid();
+        if (!Set.of("UNIONPAY", "MEMBER_CARD", "BANK_TRANSFER", "SERVICE_WECHAT", "WECHAT_PAY", "CASH", "DOUYIN_GROUP_BUY", "MEITUAN_GROUP_BUY", "UNPAID").contains(value)) throw invalid();
         return value;
     }
     public String orderingMethod() { return orderingMethod; }

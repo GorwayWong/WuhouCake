@@ -231,7 +231,7 @@ DASHSCOPE_API_KEY 仅通过服务端受限配置注入；普通 .env 文件不�
 
 `POST /api/orders` 新增可选 `originalAmountCents`、`memberAmountCents`、`paymentMethod`。金额为整数分，会员价非 null 时优先（包括 0），否则采用原价，成交金额继续通过 `totalAmountCents` 返回并用于汇总；同时传入不一致的成交金额会被拒绝。带有效建单协议头的请求可继续只传旧金额字段 `totalAmountCents`。
 
-方式为 `UNIONPAY`、`MEMBER_CARD`、`BANK_TRANSFER`、`SERVICE_WECHAT`、`CASH`、`DOUYIN_GROUP_BUY`（抖音团购）、`MEITUAN_GROUP_BUY`（美团团购）、`UNPAID`。省略时沿用未付默认值；指定非未付方式需付款操作权限，创建事务内同时保存已付款和服务器时间。未对接实际支付通道。
+方式为 `UNIONPAY`、`MEMBER_CARD`、`BANK_TRANSFER`、`SERVICE_WECHAT`（客服微信）、`WECHAT_PAY`（微信小程序）、`CASH`、`DOUYIN_GROUP_BUY`（抖音团购）、`MEITUAN_GROUP_BUY`（美团团购）、`UNPAID`。省略时沿用未付默认值，指定非未付方式需付款操作权限，创建事务内同时保存已付款和服务器时间。各方式用于人工登记付款。
 
 `PATCH /api/orders/{id}/information` 可更正双报价，服务端重新计算成交金额；修改金额不改付款状态或付款时间。`PATCH /api/orders/{id}/payment-status` 支持同时传 `paymentMethod`，状态与方式必须一致。登记为已付款需要成交金额，零元是有效金额。已付款时只改方式保留原付款时间。两类写入沿用 `expectedVersion` 与审计，创建沿用幂等标识。V26 新增可空列，不回填历史订单渠道或报价。
 

@@ -11,7 +11,6 @@
 .order-partition>h3>span{font-size:13px;color:#4a5650;font-weight:400}
 .production-summary .production-checklist label{display:flex;flex-direction:row;text-align:left;align-items:center;gap:12px;min-height:48px;padding:10px 0;cursor:pointer}
 .optional-time-help{display:flex;align-items:center;gap:12px;color:#4a5650;font-size:13px;grid-column:1/-1}
-@media(max-width:600px){.production-summary .order-progress{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 8px}.production-summary .progress-label{font-size:12px;white-space:nowrap}.production-summary .progress-step:nth-child(4n)::after{display:none}}
 .customer-page{max-width:800px;margin:0 auto;padding:24px;min-width:0}
 .customer-header{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:8px 0 24px;border-bottom:1px solid #dce2db}
 .customer-header>span{color:#445248;font-size:14px;white-space:nowrap}
@@ -922,17 +921,17 @@ small{
   display:grid;
   grid-auto-flow:column;
   grid-auto-columns:minmax(0,1fr);
-  gap:8px;
+  gap:4px;
   list-style:none;
-  padding:8px 0 0;
-  margin:22px 0 6px;
+  padding:0;
+  margin:12px 0 8px;
 }
 .progress-step{
   position:relative;
   display:flex;
   flex-direction:column;
   align-items:center;
-  gap:8px;
+  gap:4px;
   min-width:0;
   text-align:center;
   color:var(--muted);
@@ -941,8 +940,8 @@ small{
   content:'';
   position:absolute;
   left:50%;
-  top:19px;
-  width:calc(100% + 8px);
+  top:15px;
+  width:calc(100% + 4px);
   height:2px;
   background:var(--line);
 }
@@ -952,18 +951,22 @@ small{
   display:flex;
   align-items:center;
   justify-content:center;
-  width:40px;
-  height:40px;
+  width:32px;
+  height:32px;
   border:1px solid var(--line);
   border-radius:50%;
   background:#f6f7f5;
 }
+.progress-icon > svg{
+  width:18px;
+  height:18px;
+}
 .progress-label{
   font-size:12px;
   line-height:1.5;
+  overflow-wrap:anywhere;
 }
 .progress-step small{
-  min-height:16px;
   font-size:10px;
 }
 .progress-step.done .progress-icon{
@@ -1468,24 +1471,6 @@ h1{
 }
 .detail-status .section-heading{
   align-items:flex-start;
-}
-.order-progress{
-  gap:3px;
-}
-.progress-icon{
-  width:32px;
-  height:32px;
-}
-.progress-icon > svg{
-  width:18px;
-  height:18px;
-}
-.progress-step:not(:last-child)::after{
-  top:15px;
-  width:calc(100% + 3px);
-}
-.progress-label{
-  font-size:11px;
 }
 .detail-columns{
   grid-template-columns:1fr;
@@ -2325,28 +2310,7 @@ button,a{
   white-space:pre-wrap;
 }
 .production-order-contact { margin-top:16px; }
-@media(max-width:600px) {
-  .production-summary .progress-step:not(:last-child)::after { width:calc(100% + 8px); }
-}
-
 .compact-production-detail .production-summary .section-heading { margin-bottom: 0; }
-.compact-production-detail .order-progress {
-  grid-auto-flow: row;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 4px;
-  margin: 12px 0 8px;
-  padding: 0;
-}
-.compact-production-detail .progress-step { gap: 4px; }
-.compact-production-detail .progress-step:not(:last-child)::after {
-  display: block;
-  top: 15px;
-  width: calc(100% + 4px);
-}
-.compact-production-detail .progress-icon { width: 32px; height: 32px; }
-.compact-production-detail .progress-icon > svg { width: 18px; height: 18px; }
-.compact-production-detail .progress-label { font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
-.compact-production-detail .progress-step small { min-height: 0; }
 .compact-production-detail .production-order-information { margin-top: 12px; }
 .compact-production-detail .production-order-information .section-heading { margin-bottom: 8px; }
 .compact-production-detail .production-order-information .production-order-contact { margin-top: 8px; }

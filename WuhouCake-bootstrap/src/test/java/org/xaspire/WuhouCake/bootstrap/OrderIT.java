@@ -1856,18 +1856,18 @@ class OrderIT {
     @Test void orderQuotesPaymentMethodsPersistAtomicallyAndDriveReceiptTotals() throws Exception {
         var staff = staff();
         var input = new LinkedHashMap<String, Object>(cakeOrder());
-        input.put("originalAmountCents", 15800); input.put("memberAmountCents", 12800); input.put("totalAmountCents", 12800); input.put("paymentMethod", "DOUYIN_GROUP_BUY");
+        input.put("originalAmountCents", 15800); input.put("memberAmountCents", 12800); input.put("totalAmountCents", 12800); input.put("paymentMethod", "WECHAT_PAY");
         String key = UUID.randomUUID().toString();
         var created = staff.request("POST", "/api/orders", input, key); assertEquals(201, created.status, created.body.toString());
         var first = created.body.path("data"); String id = first.path("orderId").asText();
         assertEquals(15800, first.path("originalAmountCents").asLong()); assertEquals(12800, first.path("memberAmountCents").asLong());
         assertEquals(12800, first.path("totalAmountCents").asLong()); assertEquals("PAID", first.path("paymentStatus").asText());
-        assertEquals("DOUYIN_GROUP_BUY", first.path("paymentMethod").asText()); assertEquals(0, first.path("version").asLong());
+        assertEquals("WECHAT_PAY", first.path("paymentMethod").asText()); assertEquals(0, first.path("version").asLong());
         String paidAt = first.path("paidAt").asText(); assertFalse(first.path("paidAt").isNull());
         assertEquals(first, staff.request("POST", "/api/orders", input, key).body.path("data"));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order", Integer.class));
         var stored = jdbc.queryForMap("SELECT original_amount_cents,member_amount_cents,total_amount_cents,payment_method FROM cake_order WHERE id=?::uuid", id);
-        assertEquals(15800L, stored.get("original_amount_cents")); assertEquals(12800L, stored.get("member_amount_cents")); assertEquals("DOUYIN_GROUP_BUY", stored.get("payment_method"));
+        assertEquals(15800L, stored.get("original_amount_cents")); assertEquals(12800L, stored.get("member_amount_cents")); assertEquals("WECHAT_PAY", stored.get("payment_method"));
         var method = staff.request("PATCH", "/api/orders/" + id + "/payment-status", Map.of("expectedVersion", 0, "paymentStatus", "PAID", "paymentMethod", "MEITUAN_GROUP_BUY"));
         assertEquals(200, method.status); assertEquals(paidAt, method.body.at("/data/paidAt").asText());
         assertEquals("MEITUAN_GROUP_BUY", query(staff, "/api/orders/" + id).path("paymentMethod").asText());
