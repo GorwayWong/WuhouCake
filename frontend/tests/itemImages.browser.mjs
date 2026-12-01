@@ -334,6 +334,12 @@ test('历史超额及未关联图片保留，商品切换隔离展示，上传�
     const image = (itemId, name) => ({ imageId: crypto.randomUUID(), orderId, itemId, filename: name, contentType: 'image/png', size: 100, width: 10, height: 10, uploadedBy: 'alice', uploaderNameSnapshot: 'alice', uploadedAt: '2026-11-04T08:00:00Z' });
     model.images = [...Array.from({ length: 6 }, (_, i) => image(first, `legacy-${i}.png`)), image(null, 'unassigned.png'), image(crypto.randomUUID(), 'removed-item.png')];
     await page.goto(`${base}/#/orders/${orderId}`);
+    const tiles = page.locator('#order-reference-images .reference-image');
+    await until(async () => await tiles.count() === 8);
+    for (const tile of await tiles.all()) {
+      await tile.scrollIntoViewIfNeeded();
+      await tile.locator('.image-thumbnail').waitFor();
+    }
     await until(async () => await page.locator('#order-reference-images .image-thumbnail').count() === 8);
     assert.equal(await page.locator('#order-reference-images').getByRole('button', { name: '添加图片', exact: true }).isDisabled(), true);
     await page.getByRole('button', { name: '下一个商品', exact: true }).click();

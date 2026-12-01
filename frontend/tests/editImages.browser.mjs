@@ -139,23 +139,201 @@ for (const failure of ['503', 'network']) test(`退出${failure}保留草稿图�
  } finally { await context.close(); }
 });
 
-test('资料保存后转队列事务失败，保留图片并仅重试图片', async () => {
- const {context,page,model,select}=await fixture();let calls=0;
- try {
-  await context.route(`**/api/orders/${orderId}/information`, async r=>{
-   calls++;model.order.customer.customerName=r.request().postDataJSON().changes.customerName;model.order.version++;
-   await page.evaluate(()=>{window.originalImageTransaction=IDBDatabase.prototype.transaction;IDBDatabase.prototype.transaction=function(stores,mode,...rest){if(mode==='readwrite')throw new DOMException('denied','SecurityError');return window.originalImageTransaction.call(this,stores,mode,...rest);};});
-   return r.fulfill({json:{success:true,data:model.order}});
+async function saveWithStagedImages({context, page, model, select}, names) {
+ await context.route(`**/api/orders/${orderId}/information`, async route => {
+  model.order.customer.customerName = route.request().postDataJSON().changes.customerName;
+  model.order.version++;
+  await page.evaluate(() => {
+   window.originalImageTransaction = IDBDatabase.prototype.transaction;
+   IDBDatabase.prototype.transaction = function(stores, mode, ...rest) {
+    if (this.name === 'wuhou-order-images' && mode === 'readwrite') throw new DOMException('denied', 'SecurityError');
+    return window.originalImageTransaction.call(this, stores, mode, ...rest);
+   };
   });
-  await page.getByRole('button',{name:'编辑资料',exact:true}).click();
-  await page.locator('#edit-customerName').fill('已保存资料');await select(['partial.png']);
-  await page.getByText('待保存：保存修改后上传',{exact:true}).waitFor();
-  await page.locator('.information-form').getByRole('button',{name:'保存修改',exact:true}).click();
-  await page.locator('.feedback').getByText('资料已保存，部分图片未上传。请在图片区重试。').waitFor();
-  assert.equal(model.uploads.length,0);
-  await page.evaluate(()=>{IDBDatabase.prototype.transaction=window.originalImageTransaction;});
-  await page.getByRole('button',{name:'继续上传图片',exact:true}).click();
-  await until(()=>model.images.length===1);assert.equal(calls,1);assert.equal(model.uploads.length,1);
+  return route.fulfill({json:{success:true,data:model.order}});
+ });
+ await page.getByRole('button', {name:'编辑资料', exact:true}).click();
+ await page.locator('#edit-customerName').fill('已保存资料');
+ await select(names);
+ await until(async () => await page.getByText('待保存：保存修改后上传', {exact:true}).count() === names.length);
+ await page.locator('.information-form').getByRole('button', {name:'保存修改', exact:true}).click();
+ await page.locator('.feedback').getByText('资料已保存，部分图片未上传。请在图片区重试。').waitFor();
+ assert.equal(model.uploads.length, 0);
+ await page.evaluate(() => { IDBDatabase.prototype.transaction = window.originalImageTransaction; });
+}
+
+test('继续上传的详情读取超时后保留原暂存，仅重试原图片', async () => {
+ const f = await fixture(), {context, page, model} = f;
+ let detailReads = 0;
+ try {
+  await saveWithStagedImages(f, ['partial.png']);
+  const upload = page.getByRole('button', {name:'继续上传图片', exact:true});
+  const stagedImage = () => page.evaluate(async () => {
+   const { editImageQueue, readDraftImage } = await import('/src/draftImages.ts');
+   const [row] = await editImageQueue('alice', location.hash.split('/').at(-1));
+   const image = await readDraftImage(row, row.itemId, row.id);
+   return { id: image.id, size: image.file.size };
+  });
+  const staged = await stagedImage();
+  await page.clock.install();
+  const detailPath = `**/api/orders/${orderId}`;
+  const holdDetail = async () => { detailReads++; }; // Keep the request open until the page cancels it.
+  await context.route(detailPath, holdDetail);
+  await upload.click();
+  await until(() => detailReads === 1);
+  await page.getByText('正在保存图片，请稍候…', {exact:true}).waitFor();
+  await page.clock.fastForward(30_000);
+  await page.getByText('读取超时，当前资料可能不是最新的，请重试', {exact:true}).waitFor();
+  await until(() => upload.isEnabled());
+  await until(() => page.getByRole('button', {name:'退出登录', exact:true}).isEnabled());
+  assert.deepEqual(await stagedImage(), staged);
+  assert.equal(model.uploads.length, 0);
+  assert.equal(detailReads, 1);
+  await context.unroute(detailPath, holdDetail);
+  await upload.click();
+  await until(() => model.images.length === 1);
+  assert.equal(model.order.version, 1);
+  assert.deepEqual(model.uploads.map(({key}) => key), [staged.id]);
+ } finally {await context.close();}
+});
+
+test('继续上传后的列表补读离线暂停，已传图片可见且失败文件只在手动重试时提交', async () => {
+ const f = await fixture(), {context, page, model, png, queue} = f;
+ try {
+  const history = { imageId:'40000000-0000-4000-8000-000000000004', orderId,
+   filename:'history.png', contentType:'image/png', size:png.length, width:10, height:10,
+   uploadedBy:'alice', uploaderNameSnapshot:'alice', uploadedAt:'2026-11-04T07:59:00Z' };
+  model.images.push(history);
+  await page.reload();
+  const images = page.locator('#order-reference-images');
+  await images.getByText('history.png', {exact:true}).waitFor();
+  await saveWithStagedImages(f, ['accepted.png', 'retry-after-offline.png']);
+  const retainedFile = () => page.evaluate(async id => {
+   const { editImageQueue, imageQueue, readDraftImage } = await import('/src/draftImages.ts');
+   const staged = (await editImageQueue('alice', id)).find(row => row.name === 'retry-after-offline.png');
+   const row = staged ? await readDraftImage(staged, staged.itemId, staged.id)
+     : (await imageQueue('alice', id)).find(row => row.name === 'retry-after-offline.png');
+   const bytes = Array.from(new Uint8Array(await row.file.arrayBuffer()));
+   return { id:row.id, bytes };
+  }, orderId);
+  const original = await retainedFile();
+  model.failNames.add('retry-after-offline.png');
+  await page.clock.install();
+  let dropped = false, readsAfterDrop = 0;
+  const imagesPath = `/api/orders/${orderId}/images`;
+  await context.route(`**${imagesPath}`, async route => {
+   if (route.request().method() !== 'GET' || model.uploads.length < 2) return route.fallback();
+   if (dropped) { readsAfterDrop++; return route.fallback(); }
+   dropped = true;
+   await context.setOffline(true);
+   await route.abort('internetdisconnected');
+  });
+  await images.getByRole('button', {name:'继续上传图片', exact:true}).first().click();
+  await until(() => dropped);
+  await page.clock.runFor(2_000);
+  assert.equal(await page.evaluate(() => navigator.onLine), false);
+  assert.equal(readsAfterDrop, 0);
+  const edit = page.getByRole('button', {name:'编辑资料', exact:true});
+  await until(() => edit.isEnabled());
+  await until(() => page.getByRole('button', {name:'退出登录', exact:true}).isEnabled());
+  await images.getByText('1 / 5 张 · 1 张待上传', {exact:true}).waitFor();
+  await images.getByRole('button', {name:'移除图片：accepted.png', exact:true}).waitFor();
+  assert.equal(await images.getByText('history.png', {exact:true}).count(), 1);
+  const pending = await queue();
+  assert.deepEqual(pending.map(row => row.name), ['retry-after-offline.png']);
+  assert.ok(pending[0].error);
+  assert.deepEqual(await retainedFile(), original);
+  await edit.click();
+  await page.locator('#edit-customerName').waitFor();
+  await page.locator('.information-form').getByRole('button', {name:'取消', exact:true}).click();
+  await edit.waitFor();
+  const detailUrl = page.url();
+  await page.getByRole('link', {name:'日历工作台', exact:true}).click();
+  await edit.waitFor({state:'detached'});
+  await page.goto(detailUrl);
+  await edit.waitFor();
+  const freshList = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === imagesPath && response.request().method() === 'GET');
+  await context.setOffline(false);
+  assert.deepEqual((await (await freshList).json()).data.map(row => row.filename), ['history.png', 'accepted.png']);
+  await page.clock.runFor(2_000);
+  assert.equal(model.uploads.length, 2);
+  assert.equal(model.uploads.find(row => row.name === 'retry-after-offline.png').key, original.id);
+  await images.getByText('1 / 5 张 · 1 张待上传', {exact:true}).waitFor();
+  model.failNames.clear();
+  await images.getByRole('button', {name:'重试上传', exact:true}).click();
+  await images.getByText('2 / 5 张', {exact:true}).waitFor();
+  assert.deepEqual(await queue(), []);
+  assert.equal(model.uploads.filter(row => row.name === 'accepted.png').length, 1);
+  assert.deepEqual(model.uploads.filter(row => row.name === 'retry-after-offline.png').map(row => row.key), [original.id, original.id]);
+  assert.equal(model.order.version, 1);
+ } finally {await context.close();}
+});
+
+test('移除图片请求无响应时释放写入状态，每次确认只提交一次', async () => {
+ const {context,page,model,select}=await fixture();
+ try {
+  await select(['delete-timeout.png']);
+  const remove = page.getByRole('button', {name:'移除图片：delete-timeout.png', exact:true});
+  const edit = page.getByRole('button', {name:'编辑资料', exact:true});
+  const logout = page.getByRole('button', {name:'退出登录', exact:true});
+  await until(() => model.images.length === 1);
+  await remove.waitFor();
+  await until(() => remove.isEnabled());
+  let deletes = 0;
+  const imagePath = `**/api/orders/${orderId}/images/${model.images[0].imageId}`;
+  await context.route(imagePath, async route => {
+   if (route.request().method() !== 'DELETE') return route.fallback();
+   deletes++; // Keep the request open until the page cancels it.
+  });
+  await page.clock.install();
+  page.once('dialog', dialog => dialog.accept());
+  await remove.click();
+  await until(() => deletes === 1);
+  assert.equal(await edit.isDisabled(), true);
+  assert.equal(await logout.isDisabled(), true);
+  await page.clock.fastForward(60_000);
+  await page.getByText('保存结果尚未确认，当前输入已保留，请核对结果后重试。', {exact:true}).waitFor();
+  await until(() => edit.isEnabled());
+  await until(() => logout.isEnabled());
+  await page.clock.fastForward(60_000);
+  assert.equal(deletes, 1);
+  assert.equal(model.images.length, 1);
+ } finally {await context.close();}
+});
+
+test('移除成功后补读离线暂停，图片即时退出列表且重连后刷新', async () => {
+ const {context,page,model,select}=await fixture();
+ try {
+  await select(['delete-offline.png']);
+  const remove = page.getByRole('button', {name:'移除图片：delete-offline.png', exact:true});
+  const edit = page.getByRole('button', {name:'编辑资料', exact:true});
+  await until(() => model.images.length === 1);
+  await remove.waitFor();
+  await until(() => remove.isEnabled());
+  const imagePath = `**/api/orders/${orderId}/images`;
+  let offlineRead = false, reconnected = false;
+  const holdRefetch = async route => {
+   if (route.request().method() !== 'GET' || model.images.length) return route.fallback();
+   if (offlineRead) { reconnected = true; return route.fallback(); }
+   offlineRead = true;
+   await context.setOffline(true);
+   await route.abort('internetdisconnected');
+  };
+  await page.clock.install();
+  await context.route(imagePath, holdRefetch);
+  page.once('dialog', dialog => dialog.accept());
+  await remove.click();
+  await page.getByText('参考图片已移除。', {exact:true}).waitFor();
+  await until(() => offlineRead);
+  await page.clock.runFor(2_000);
+  assert.equal(await page.evaluate(() => navigator.onLine), false);
+  assert.equal(reconnected, false);
+  assert.equal(await remove.count(), 0);
+  await until(() => edit.isEnabled());
+  await until(() => page.getByRole('button', {name:'退出登录', exact:true}).isEnabled());
+  await context.setOffline(false);
+  await until(() => reconnected);
+  assert.equal(await remove.count(), 0);
  } finally {await context.close();}
 });
 test('退出成功但图片清理失败，登录页提示且文件仍保留', async () => {

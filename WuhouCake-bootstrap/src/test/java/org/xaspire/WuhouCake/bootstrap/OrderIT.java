@@ -994,6 +994,36 @@ class OrderIT {
             assertEquals(addition ? 3L : 2L, jdbc.queryForObject("SELECT count(*) FROM cake_order_item WHERE order_id=?::uuid", Long.class, id));
         }
     }
+    @Test void recentItemNotesExcludeRemovedItemsWhileHistoryRetainsTheirNotes() throws Exception {
+        var staff = staff();
+        var original = staff.request("POST", "/api/orders", priced(create())).body.path("data");
+        String id = original.path("orderId").asText(), active = idForName(original, "蛋糕"), removed = idForName(original, "纸杯");
+        String path = "/api/orders/" + id;
+        doReturn(Instant.now().truncatedTo(ChronoUnit.MILLIS)).when(clock).instant();
+        String removedNote = "已移除商品的备注".repeat(80);
+        for (int index = 1; index <= 4; index++) {
+            assertEquals(201, staff.request("POST", path + "/notes", Map.of("itemId", active, "content", "A" + index)).status);
+            assertEquals(201, staff.request("POST", path + "/notes", Map.of("itemId", removed, "content", removedNote + index)).status);
+        }
+        assertEquals(201, staff.request("POST", path + "/notes", Map.of("content", "整单备注")).status);
+        var orderId = UUID.fromString(id);
+        assertEquals(6, activities.recentItemNotes(orderId).size());
+
+        var removal = staff.request("POST", path + "/items/" + removed + "/remove", Map.of("expectedVersion", 0));
+        assertEquals(200, removal.status);
+        assertEquals(List.of("A4", "A3", "A2"), activities.recentItemNotes(orderId).stream().map(activity -> activity.content()).toList());
+        var detail = staff.request("GET", path, null);
+        assertEquals(200, detail.status);
+        assertEquals(removal.body.path("data"), detail.body.path("data"));
+        var paid = staff.request("PATCH", path + "/payment-status", Map.of("expectedVersion", 1, "paymentStatus", "PAID"));
+        assertEquals(200, paid.status);
+        assertEquals(detail.body.at("/data/items"), paid.body.at("/data/items"));
+
+        var history = staff.request("GET", path + "/activities?itemId=" + removed + "&type=NOTE", null);
+        assertEquals(200, history.status);
+        assertEquals(4, history.body.at("/data/total").asLong());
+        assertEquals(List.of(removedNote + "4", removedNote + "3", removedNote + "2", removedNote + "1"), contents(history.body.at("/data/items")));
+    }
     @Test void concurrentRemovalsWithSameLoadedVersionKeepOneActiveItemAndOneNotification() throws Exception {
         var staff = staff(); var original = staff.request("POST", "/api/orders", create()).body.path("data");
         String id = original.path("orderId").asText(), first = idForName(original, "蛋糕"), second = idForName(original, "纸杯");

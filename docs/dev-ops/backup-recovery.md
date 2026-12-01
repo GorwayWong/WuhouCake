@@ -4,25 +4,31 @@
 
 ## 日常操作
 
-部署目录为 `/home/tago-deploy/wuhou`。将 [脚本入口](compose/backup-ip-database.sh) 和 [实现](compose/backup-ip-database.py) 放在 `compose.yml` 同目录。部署账号应能运行 Docker、Python 3.11 或更新版本及 `logger`。状态目录由部署账号创建和读写。IP 部署的 app 使用同一 UID，只读挂载该目录，管理员登录后在「服务器情况」查看。
+生产部署目录为 `/srv/wuhou`，由 root 持有，权限为 `0700`。以 `wuhou` 登录，通过 `sudo` 运行生产运维命令。生产备份入口 `/srv/wuhou/backup-with-status-owner.sh` 调用 [备份脚本](compose/backup-ip-database.sh)，并维护状态文件的属主，使应用能通过只读挂载读取状态。管理员登录后可在「服务器情况」查看。
 
-状态文件的 alerts 保留原有告警，integrityAlerts 提供新版完整性告警；应用回退后仍可读取磁盘和原有备份状态。执行 `./backup-ip-database.sh verify` 复核现有归档。首次部署也可执行 `./backup-ip-database.sh daily` 创建首份日常备份。核对 `maintenance/server-status/status.json` 存在，目录权限为 `0700`。以部署账号将以下两行写入 crontab，替换旧的 `wuhou-ip-backup` 项，保留证书续期和其他任务。服务器时区使用 Asia/Shanghai。脚本内部统一加锁，cron 直接调用。
+状态文件的 `alerts` 保留原有告警，`integrityAlerts` 提供新版完整性告警，应用回退后仍可读取磁盘和原有备份状态。用 `sudo stat /srv/wuhou/maintenance/server-status/status.json` 核对文件是否存在，用 `sudo stat /srv/wuhou/maintenance/server-status` 核对目录权限 `0700` 和属主。服务器时区为 Asia/Shanghai。生产备份和状态采集由 `/etc/cron.d/wuhou-production` 中的以下两项调度，证书续期也由该系统任务文件管理。
 
 ```cron
-35 3 * * * /home/tago-deploy/wuhou/backup-ip-database.sh daily >> /home/tago-deploy/wuhou/maintenance/backup.log 2>&1 # wuhou-ip-backup
-*/5 * * * * /home/tago-deploy/wuhou/backup-ip-database.sh status >> /home/tago-deploy/wuhou/maintenance/backup.log 2>&1 # wuhou-ip-backup-status
+35 3 * * * root /srv/wuhou/backup-with-status-owner.sh daily >> /srv/wuhou/maintenance/backup.log 2>&1
+*/5 * * * * root /srv/wuhou/backup-with-status-owner.sh status >> /srv/wuhou/maintenance/backup.log 2>&1
 ```
 
-- 手动补跑执行 `./backup-ip-database.sh daily`。发布使用 `./deploy-ip.sh --release "$candidate_image" "$candidate_release_dir"`，在切换前完成一次发布前备份。候选发布失败时按[发布恢复流程](ip-deployment.md#失败发布的恢复)处理。
-- 每份备份目录包含 `database.dump` 和 `manifest.json`。导出、完整验读和校验清单写入完成后才发布。每天的日常任务对两类已发布归档复算 SHA-256，即使新备份失败也做复核。手动执行 `./backup-ip-database.sh verify` 可立即复核两类归档并更新状态。有归档损坏、不可读或扫描未完成时返回 `1`。空目录输出 `backup_verify_empty`，现有归档全部通过时返回 `0`。
+- 手动补跑或生成首份日常备份执行 `sudo /srv/wuhou/backup-with-status-owner.sh daily`。发布在 `/srv/wuhou` 的 root 会话中执行 `./deploy-ip.sh --release "$candidate_image" "$candidate_release_dir"`，在切换前完成一次发布前备份。候选发布失败时按[发布恢复流程](ip-deployment.md#失败发布的恢复)处理。
+- 每份备份目录包含 `database.dump` 和 `manifest.json`。导出、完整验读和校验清单写入完成后才发布。每天的日常任务对两类已发布归档复算 SHA-256，即使新备份失败也做复核。手动执行 `sudo /srv/wuhou/backup-with-status-owner.sh verify` 可立即复核两类归档并更新状态。有归档损坏、不可读或扫描未完成时返回 `1`。空目录输出 `backup_verify_empty`，现有归档全部通过时返回 `0`。
 - 轮换只以本轮通过校验的副本计算保留份数。日常备份保留最近 14 份有效副本。发布前备份保留最近 30 天内最多 5 份有效副本，并至少保留最新一份。出现损坏或无法确认的副本时，发布前备份至少保留最近两份已校验副本（如果存在）。损坏和不可读归档留供排查。本次最终归档回读校验失败时命令返回非零，发布停止。新备份失败或整轮复核未完成时，跳过对应轮换。
-- 「服务器情况」每五分钟读取复核结果。发现损坏或复核结果缺失、超过 26 小时、文件已变更或读取失败时，按备份类型告警。最近校验成功显示最新好副本的备份时间。可查看 `maintenance/backup-integrity-daily.json` 和 `maintenance/backup-integrity-predeploy.json`，按归档目录名定位 `CORRUPT` 或 `UNREADABLE` 条目。
-- 首次切换前用 `find backups releases -type f -name '*.dump' -printf '%s %p\n'` 盘点旧文件。旧目录中的发布回执和转储由运维保管。新备份策略覆盖统一目录。
-- 备份失败、04:35 后缺当天有效备份、磁盘低于 4 GiB 或 15% 时查看「服务器情况」。部署账号可查 `maintenance/backup.log`，具备主机日志权限时也可用 `journalctl -t wuhou-backup --since today` 核对告警和恢复。空余不足 2 GiB 时中止备份，先从日志、发布文件和磁盘使用量定位来源。页面显示状态不可确认时检查采集 cron 及挂载权限，手动运行 `./backup-ip-database.sh status`。全部定时任务停摆时，页面会在状态摘要过期后提示。
-- 恢复前使用清单核对大小及 SHA-256，再完整验读。检查输出仅显示校验结果。
+- 「服务器情况」每五分钟读取复核结果。发现损坏或复核结果缺失、超过 26 小时、文件已变更或读取失败时，按备份类型告警。最近校验成功显示最新好副本的备份时间。可在 `/srv/wuhou/maintenance` 查看 `backup-integrity-daily.json` 和 `backup-integrity-predeploy.json`，按归档目录名定位 `CORRUPT` 或 `UNREADABLE` 条目。
+- 首次切换前在目标环境的部署目录用 `find backups releases -type f -name '*.dump' -printf '%s %p\n'` 盘点旧文件。旧目录中的发布回执和转储由运维保管。新备份策略覆盖统一目录。
+- 备份失败、04:35 后缺当天有效备份、磁盘低于 4 GiB 或 15% 时查看「服务器情况」。用 `sudo tail -n 100 /srv/wuhou/maintenance/backup.log` 或 `sudo journalctl -t wuhou-backup --since today` 核对告警和恢复。空余不足 2 GiB 时中止备份，先从日志、发布文件和磁盘使用量定位来源。页面显示状态不可确认时检查采集 cron 及挂载权限，手动运行 `sudo /srv/wuhou/backup-with-status-owner.sh status`。全部定时任务停摆时，页面会在状态摘要过期后提示。
+
+原测试机部署目录为 `/home/tago-deploy/wuhou`。在该类部署中，可将 [脚本入口](compose/backup-ip-database.sh) 和 [实现](compose/backup-ip-database.py) 放在 `compose.yml` 同目录，由具备 Docker、Python 3.11 或更新版本及 `logger` 使用权限的部署账号运行 `./backup-ip-database.sh daily`、`status` 或 `verify`。若应用与部署账号共用 UID，状态目录由部署账号创建和读写，应用只读挂载。
+
+## 验读所选备份
+
+生产恢复在 `wuhou` 登录后通过 `sudo -i` 进入 root 的 Bash 会话。验读、隔离库恢复和后续操作使用同一会话。在测试或历史环境演练时，把目录和备份路径改为该环境的实际位置。恢复前使用清单核对大小及 SHA-256，再完整验读。检查输出仅显示校验结果。
 
 ```sh
-BACKUP_DIR=/home/tago-deploy/wuhou/backups/daily/20261117T193501000000Z # 改为实际目录
+cd /srv/wuhou
+BACKUP_DIR=/srv/wuhou/backups/daily/20261130T193501000000Z # 改为已选定的实际归档目录
 python3 - "$BACKUP_DIR" <<'PY'
 import hashlib
 import json
@@ -46,11 +52,11 @@ docker run --rm -i --pull=never --network none --entrypoint pg_restore postgres:
 
 ## 在同机隔离库读取备份
 
-在部署目录执行。先核对磁盘和内存余量。以下命令为 PostgreSQL 建立新卷和无网络容器。单单找回使用独立临时密码，整库切换时使用部署文件中原有的 `POSTGRES_PASSWORD`，通过交互输入保存到进程环境。该密码不要写入命令或日志。若原容器无法检查，使用部署记录中的 PostgreSQL 17 镜像。
+在已验读备份的同一 Bash 会话中执行。先核对磁盘和内存余量。以下命令为 PostgreSQL 建立新卷和无网络容器。单单找回使用独立临时密码，整库切换时使用部署文件中原有的 `POSTGRES_PASSWORD`，通过交互输入保存到进程环境。该密码不要写入命令或日志。若原容器无法检查，使用部署记录中的 PostgreSQL 17 镜像。
 
 ```bash
 set -euo pipefail
-cd /home/tago-deploy/wuhou
+cd /srv/wuhou
 restore_id=$(date -u +%Y%m%dT%H%M%SZ)
 restore_volume="wuhou-ip-recovery-$restore_id"
 restore_box="wuhou-ip-recovery-$restore_id"
@@ -121,7 +127,7 @@ SQL
 ## 恢复整库
 
 1. 由店长和运维确认维护窗口、目标备份和可接受的数据损失。依上节先在新卷恢复并核对关键数据和 Flyway 版本。用 `docker exec -u postgres "$restore_box" pg_controldata /var/lib/postgresql/data` 记录新卷的集群标识。核对磁盘余量、自备份以来的新增业务和员工权限变更。
-2. 用 `docker compose stop gateway app` 暂停入口和写入。原库能读时执行 `./backup-ip-database.sh predeploy` 保留冻结后的最后快照，校验失败时先排查。复制原 `.env` 到单一受限的恢复记录文件，权限 `0600`，登记原 PostgreSQL 卷、集群标识、镜像和发布版本。
+2. 用 `docker compose stop gateway app` 暂停入口和写入。原库能读时，在部署目录执行 `./backup-ip-database.sh predeploy` 保留冻结后的最后快照，校验失败时先排查。生产可用 `/srv/wuhou/backup-with-status-owner.sh status` 补采状态并维护属主。复制原 `.env` 到单一受限的恢复记录文件，权限 `0600`，登记原 PostgreSQL 卷、集群标识、镜像和发布版本。
 3. 停止隔离容器，保留已恢复卷。停止并移除生产 PostgreSQL 的旧容器记录，保留其旧卷。依次执行 `docker compose stop postgres`、`docker compose rm -f postgres`。将 `.env` 的 `DEPLOY_POSTGRES_VOLUME` 和 `DEPLOY_POSTGRES_SYSTEM_IDENTIFIER` 改成已核对的新卷和标识，项目名保持 `wuhou-ip`。执行 `./deploy-ip.sh --check`，再执行 `./deploy-ip.sh postgres` 启动新数据库。校验新容器实际挂载新卷。
 4. 公网入口仍暂停时，核对备份之后的账号禁用、角色变更和密码重置，补做必要的撤销。确认已吊销历史会话，再启动 app，核对登录、订单与图片数据、金额及审核记录。通过后执行 `./deploy-ip.sh` 恢复网关，确认新写入和下一份备份。
 5. 如需切回原库，先停入口和 app，核对切换后的新写入并另存有效备份，再停止并移除当前 PostgreSQL 容器。恢复原 `.env`，用 `./deploy-ip.sh --check` 复核原卷和集群标识，再启动。两份数据库卷保留到人工确认恢复结果和切换后的写入处理完毕。

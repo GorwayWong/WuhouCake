@@ -2,7 +2,7 @@ import { readEditManifest, writeEditManifest } from './editImageSession';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Images, Plus, Trash, X } from '@phosphor-icons/react';
-import { api, errorText, uploadOrderImage, readQuery } from './api';
+import { errorText, uploadOrderImage, readQuery, writeRequest } from './api';
 import { time } from './dates';
 import { loadImagePreview, whenImageVisible } from './imagePreview';
 import { editImageQueue, validateEditImages, commitEditImages, removeDraftImages, removeEditImage, imageQueue, imageQueueMetadata, localImageError, readDraftImage, removeQueuedImage, saveDraftImages, updateQueuedImage } from './draftImages';
@@ -52,9 +52,10 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
   blocked: boolean; onDraftChange: (dirty: boolean) => void; onWritingChange: (pending: boolean) => void;
 }) {
   const client = useQueryClient(), id = order.orderId;
-  const query = useQuery({ queryKey: ['order', id, 'images'], queryFn: ({ signal }) => readQuery<OrderImage[]>(`/orders/${id}/images`, signal) });
+  const imageKey = ['order', id, 'images'];
+  const query = useQuery({ queryKey: imageKey, queryFn: ({ signal }) => readQuery<OrderImage[]>(`/orders/${id}/images`, signal) });
   const localKey = ['local-order-images', accountId, id];
-  const local = useQuery({ queryKey: localKey, queryFn: () => imageQueueMetadata(accountId, id), enabled: Boolean(accountId), staleTime: 0 });
+  const local = useQuery({ queryKey: localKey, queryFn: () => imageQueueMetadata(accountId, id), enabled: Boolean(accountId), staleTime: 0, networkMode: 'always' });
   const stagedKey = ['edit-order-images', accountId, id];
   const staged = useQuery({ queryKey: stagedKey, queryFn: () => editImageQueue(accountId, id), enabled: Boolean(accountId), staleTime: 0 });
   const scope: ImageScope | undefined = ownerSession ? { accountId, requestId: `edit:${id}:${ownerSession}` } : undefined;
@@ -115,6 +116,7 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
     if (!rows.length) return true;
     if (active.current || !savingEdit && (blocked || editSession) || !canUpload) return false;
     const controller = new AbortController(); active.current = controller; setSaving(true); onWritingChange(true); setError('');
+    const uploaded: OrderImage[] = [];
     let failed = false;
     const run = async () => {
       for (const row of rows) {
@@ -124,8 +126,9 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
         if (!existing) continue;
         try {
           if (!order.items.some(item => item.itemId === existing.itemId)) throw new Error('对应商品已移除，请移除此待上传图片。');
-          await uploadOrderImage(id, new File([existing.file], existing.name, { type: existing.type }), existing.itemId, controller.signal, existing.id);
+          const image = await uploadOrderImage(id, new File([existing.file], existing.name, { type: existing.type }), existing.itemId, controller.signal, existing.id);
           await removeQueuedImage(existing);
+          uploaded.push(image);
         } catch (failure) {
           if (controller.signal.aborted) return;
           failed = true;
@@ -139,8 +142,27 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
       if (alive.current && !controller.signal.aborted) setNotice(failed ? '' : '图片已上传。');
     } catch (failure) { failed = true; if (alive.current && !controller.signal.aborted) setError(localImageError(failure)); }
     finally {
-      try { if (alive.current) await refresh(); }
-      finally { if (active.current === controller) { active.current = null; if (alive.current) { setSaving(false); onWritingChange(false); } } }
+      try {
+        if (alive.current && !controller.signal.aborted) await client.invalidateQueries({ queryKey: localKey });
+        if (uploaded.length && !controller.signal.aborted) {
+          await client.cancelQueries({ queryKey: imageKey, exact: true });
+          if (!controller.signal.aborted) client.setQueryData<OrderImage[]>(imageKey, images => {
+            const byId = new Map([...(images ?? []), ...uploaded].map(image => [image.imageId, image]));
+            // 接口按 UTC 上传时间和 ID 排序，去掉末尾 Z 后保留小数秒精度。
+            return [...byId.values()].sort((a, b) => a.uploadedAt.replace(/Z$/, '').localeCompare(b.uploadedAt.replace(/Z$/, ''))
+              || a.imageId.localeCompare(b.imageId));
+          });
+        }
+      } finally {
+        if (active.current === controller) {
+          active.current = null;
+          if (alive.current) {
+            setSaving(false); onWritingChange(false);
+            // 远端补读在离线时可能暂停，本机队列结算后即可离开工作台。
+            void synchronize(client, id);
+          }
+        }
+      }
     }
     return !failed && !controller.signal.aborted;
   }
@@ -161,11 +183,43 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
     finally { if (alive.current) { setSaving(false); onWritingChange(false); if (input.current) input.current.value = ''; } }
   }
   async function remove(image: OrderImage) {
-    if (busy || editSession || !canDelete || !window.confirm(`移除参考图片「${image.filename}」？历史记录会保留。`)) return;
-    setSaving(true); onWritingChange(true); setError('');
-    try { await api(`/orders/${id}/images/${image.imageId}`, { method: 'DELETE' }); setNotice('参考图片已移除。'); }
-    catch (failure) { setError(errorText(failure)); }
-    finally { try { await refresh(); } finally { if (alive.current) { setSaving(false); onWritingChange(false); } } }
+    if (busy || active.current || editSession || !canDelete || !window.confirm(`移除参考图片「${image.filename}」？历史记录会保留。`)) return;
+    const controller = new AbortController(); active.current = controller; setSaving(true); onWritingChange(true); setError('');
+    try {
+      await writeRequest(`/orders/${id}/images/${image.imageId}`, { method: 'DELETE', signal: controller.signal });
+      await client.cancelQueries({ queryKey: imageKey, exact: true });
+      client.setQueryData<OrderImage[]>(imageKey, images => images?.filter(row => row.imageId !== image.imageId));
+      if (alive.current) setNotice('参考图片已移除。');
+    } catch (failure) { if (alive.current && !controller.signal.aborted) setError(errorText(failure)); }
+    finally {
+      active.current = null;
+      if (alive.current) {
+        // 补读可能在离线时暂停，删除操作结束后释放写入状态。
+        void refresh();
+        setSaving(false); onWritingChange(false);
+      }
+    }
+  }
+  async function resumeUpload(row: QueuedImage) {
+    if (busy || active.current || editSession || !canUpload) return;
+    const controller = new AbortController(); active.current = controller; setSaving(true); onWritingChange(true);
+    try {
+      let latest: Detail;
+      try { latest = await readQuery<Detail>(`/orders/${id}`, controller.signal); }
+      catch (failure) {
+        if (alive.current && !controller.signal.aborted) setError(errorText(failure));
+        return;
+      }
+      controller.signal.throwIfAborted();
+      await commitEditImages(row, latest, selected);
+      remember([]); setError('');
+      void client.invalidateQueries({ queryKey: stagedKey });
+      void client.invalidateQueries({ queryKey: localKey });
+    } catch (failure) { if (alive.current && !controller.signal.aborted) setError(localImageError(failure)); }
+    finally {
+      active.current = null;
+      if (alive.current) { setSaving(false); onWritingChange(false); }
+    }
   }
   async function removeLocal(image: QueuedImage) {
     if (saving || active.current || image.accountId !== accountId || (image.requestId.startsWith(`edit:${id}:`) && image.requestId !== scope?.requestId) || (editSession && image.orderId)) return;
@@ -186,12 +240,7 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
     {selected.filter(row => order.items.some(item => item.itemId === row.itemId) && (!editSession || row.itemId === product?.itemId)).map(row => <div key={row.key} className="staged-edit-image">
       <ul className="staged-image-list"><QueuedImageTile image={{ ...row, error: row.requestId === scope?.requestId ? '待保存：保存修改后上传' : '发现上次编辑暂存的图片，请先核对订单资料' }} busy={busy} remove={() => void removeLocal(row)} /></ul>
       {!editSession && recover && <button type="button" className="secondary" disabled={busy} onClick={() => recover(row.requestId.slice(`edit:${id}:`.length))}>继续编辑并恢复图片</button>}
-      {(!editSession || row.requestId !== scope?.requestId) && <button type="button" className="secondary" disabled={busy || Boolean(editSession) || !canUpload} onClick={async () => {
-        setSaving(true); onWritingChange(true);
-        try { const latest = await api<Detail>(`/orders/${id}`); await commitEditImages(row, latest, selected); remember([]); setError(''); await client.invalidateQueries({ queryKey: stagedKey }); await client.invalidateQueries({ queryKey: localKey }); }
-        catch (failure) { setError(localImageError(failure)); }
-        finally { setSaving(false); onWritingChange(false); }
-      }}>继续上传图片</button>}
+      {(!editSession || row.requestId !== scope?.requestId) && <button type="button" className="secondary" disabled={busy || Boolean(editSession) || !canUpload} onClick={() => void resumeUpload(row)}>继续上传图片</button>}
     </div>)}
     {query.isPending || currentImages.length + currentQueue.length === 0 ? (
       <div className="image-preview-empty">
