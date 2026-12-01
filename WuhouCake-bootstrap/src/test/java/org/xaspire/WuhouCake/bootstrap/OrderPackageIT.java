@@ -84,6 +84,23 @@ class OrderPackageIT {
         assertEquals(updated, manager.data("GET", "/api/order-packages/" + id, null));
     }
 
+    @Test void packagePageKeepsItsTotalWhenAPackageIsDeletedDuringTheRead() throws Exception {
+        String id = manager.data("POST", "/api/order-packages", bundle("套餐快照", 1)).path("id").asText();
+        String path = "/api/order-packages?keyword=" + encode("套餐快照") + "&page=1&size=1";
+        doAnswer(read -> {
+            manager.data("DELETE", "/api/order-packages/" + id + "?expectedVersion=0", null);
+            return read.callRealMethod();
+        }).doCallRealMethod().when(packageStore).count("套餐快照");
+
+        var before = staff.data("GET", path, null);
+        assertEquals(id, before.at("/items/0/id").asText());
+        assertEquals(1, before.path("total").asInt());
+
+        var after = staff.data("GET", path, null);
+        assertEquals(0, after.path("items").size());
+        assertEquals(0, after.path("total").asInt());
+    }
+
     @Test void managerMaintainsTemplatesAndStaffCanOnlyReadThem() throws Exception {
         var body = bundle("  下午茶  ", 1);
         assertEquals(401, new Client().raw("GET", "/api/order-packages", null).statusCode());

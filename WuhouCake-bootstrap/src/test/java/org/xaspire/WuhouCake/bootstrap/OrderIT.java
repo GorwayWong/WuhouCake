@@ -1246,6 +1246,58 @@ class OrderIT {
         assertEquals(400, staff.request("GET", path + "&fulfillmentType=INVALID", null).status);
     }
 
+    @Test void productionCardsPageByFinishTimeAndKeepPickupDayMembership() throws Exception {
+        var staff = staff();
+        jdbc.execute("""
+                INSERT INTO cake_order(id,order_no,status,fulfillment_type,delivery_address,customer_phone,
+                    requested_receive_date,requested_receive_at,planned_finish_at,created_by,created_at,confirmed_at,updated_at)
+                SELECT gen_random_uuid(),lpad(n::text,3,'0'),'FROSTING','DELIVERY','测试地址','13800000000',
+                    DATE '2026-09-30',TIMESTAMPTZ '2026-09-30 12:00+08' - n * INTERVAL '1 minute',
+                    TIMESTAMPTZ '2026-09-29 08:00+08' - CASE WHEN n=1 THEN INTERVAL '1 hour' ELSE INTERVAL '0' END,gen_random_uuid(),now(),now(),now()
+                FROM generate_series(1,51) n
+                """);
+        var ids = jdbc.queryForList("SELECT id::text FROM cake_order ORDER BY order_no", String.class);
+        String base = "/api/orders/workbench/cards?date=2026-09-30";
+        String path = base + "&view=production";
+        var byPickup = query(staff, base);
+        assertEquals(ids.getLast(), byPickup.at("/orders/0/orderId").asText());
+        assertFalse(orderIds(byPickup.path("orders")).contains(ids.getFirst()));
+        var first = query(staff, path + "&focusOrderId=" + ids.getLast());
+        assertEquals(ids.subList(0, 50), orderIds(first.path("orders")));
+        assertEquals(ids.getLast(), first.at("/focusedOrder/orderId").asText());
+        String cursor = first.path("nextCursor").asText();
+        assertEquals(List.of(ids.getLast()), orderIds(query(staff, path + "&cursor=" + cursor).path("orders")));
+        assertEquals(400, staff.request("GET", base + "&cursor=" + cursor, null).status);
+        assertEquals(400, staff.request("GET", base + "&view=delivery&cursor=" + cursor, null).status);
+        assertEquals(0, query(staff, "/api/orders/workbench/cards?date=2026-09-29&view=production").path("total").asInt());
+
+        jdbc.update("UPDATE cake_order SET status='CANCELLED' WHERE order_no='001'");
+        jdbc.update("UPDATE cake_order SET status='COMPLETED' WHERE order_no='002'");
+        jdbc.update("UPDATE cake_order SET planned_finish_at=NULL WHERE order_no='003'");
+        jdbc.update("UPDATE cake_order SET planned_finish_at=planned_finish_at - interval '1 second' WHERE order_no='051'");
+        first = query(staff, path);
+        var expected = new ArrayList<String>();
+        expected.add(ids.getLast());
+        expected.addAll(ids.subList(3, 50));
+        expected.add(ids.get(2));
+        expected.add(ids.get(1));
+        assertEquals(expected, orderIds(first.path("orders")));
+        assertEquals(List.of(ids.getFirst()), orderIds(query(staff, path + "&cursor=" + first.path("nextCursor").asText()).path("orders")));
+
+        jdbc.update("UPDATE cake_order SET status='FROSTING',planned_finish_at=NULL");
+        doReturn(EmployeeAccess.of(Set.of(EmployeeAccess.Permission.ORDER_READ))).when(employeeAccess).access(any());
+        try {
+            first = query(staff, path + "&focusOrderId=" + ids.getLast());
+            assertTrue(first.at("/orders/0/paymentStatus").isNull());
+            assertTrue(first.at("/orders/0/deliveryAddressPreview").isNull());
+            assertTrue(first.at("/focusedOrder/deliveryAddressPreview").isNull());
+            assertEquals(403, staff.request("GET", path + "&paymentStatus=UNPAID", null).status);
+            var last = query(staff, path + "&cursor=" + first.path("nextCursor").asText());
+            assertEquals(List.of(ids.getLast()), orderIds(last.path("orders")));
+            assertTrue(last.path("nextCursor").isNull());
+        } finally { reset(employeeAccess); }
+    }
+
     @Test void deliveryViewPlacesCompletedOrdersLastAcrossPagesAndUsesTheSameFilterForFocus() throws Exception {
         var staff = staff();
         jdbc.execute("""

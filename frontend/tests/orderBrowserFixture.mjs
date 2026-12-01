@@ -87,7 +87,6 @@ export const visibleOrderFields = page => page.locator('.create-page form').eval
 export async function createOrderFixture(browser, base) {
   const context = await openTestContext(browser, { viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
   context.setDefaultTimeout(10000);
-  await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   const model = { account: 'alice', order: null, orders: new Map(), images: [], createCalls: [], uploads: [], failNames: new Set(), lostNames: new Set(), loseCreate: false,
     permissions: ['ORDER_READ', 'ORDER_CREATE', 'ORDER_EDIT', 'ORDER_CUSTOMER_READ', 'ORDER_AMOUNT_READ', 'ORDER_BUSINESS_DETAILS_READ', 'ORDER_IMAGE_UPLOAD', 'ORDER_IMAGE_DELETE'] };
   let png;
@@ -98,6 +97,7 @@ export async function createOrderFixture(browser, base) {
     if (path === '/api/auth/refresh' || path === '/api/auth/login') return ok({ accessToken: testJwt('test', { sub: model.account }), expiresIn: 3600, passwordChangeRequired: false });
     if (path === '/api/me') return ok({ accountId: model.account, nickname: model.account, employeeNumber: 'TEST', jobRoles: ['FRONT_DESK'], access: { permissions: model.permissions, uiCapabilities: [] } });
     if (path === '/api/orders/stream') return route.fulfill({ status: 503 });
+    if (path === '/api/customer-submissions/pending-count') return ok({ count: 0 });
     if (path === '/api/order-packages') return ok({ items: [], total: 0, page: 1, size: 20 });
     if (path === '/api/employees/options') return ok([]);
     if (path === '/api/orders/recognition/parse') return ok(model.recognitionDraft);

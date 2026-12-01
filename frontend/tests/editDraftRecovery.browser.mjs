@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { createRequire } from 'node:module';
+import { testBrowserChannel } from './browserTrace.mjs';
 import { createOrderFixture, orderId } from './orderBrowserFixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.DRAFT_TEST_URL || 'http://127.0.0.1:5197';
 const detailUrl = `${base}/#/orders/${orderId}`;
 let browser;
-before(async () => { browser = await chromium.launch({ headless: true, channel: process.env.DRAFT_BROWSER_CHANNEL || 'chrome' }); });
+before(async () => { browser = await chromium.launch({ headless: true, channel: testBrowserChannel() }); });
 after(async () => { await browser?.close(); });
 
 async function fixture() {
@@ -314,6 +315,29 @@ test('店长恢复订单后断线，读取原单确认恢复结果', async () =>
     assert.equal(await page.getByRole('button', { name: '恢复订单', exact: true }).count(), 0);
     assert.equal(attempts, 1);
     assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('恢复请求断线且补读仍为已删除时不显示成功，后续更新不会改变本次结果', async () => {
+  const { context, page, model } = await fixture();
+  try {
+    model.permissions.push('ORDER_DELETE', 'ORDER_DELETED_READ');
+    model.order = { ...model.order, version: 1,
+      deletion: { deletedAt: '2024-11-01T00:00:00Z', deletedBy: 'store-manager', employeeName: '店长', reason: '误删', expiresAt: null } };
+    await context.route(`**/api/orders/${orderId}/restore`, route => route.abort('failed'));
+    await page.reload();
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: '恢复订单', exact: true }).click();
+    await page.getByText('已重新读取订单，请核对当前资料和操作记录后再操作。').waitFor();
+    const restore = page.getByRole('button', { name: '恢复订单', exact: true });
+    assert.ok(await restore.isEnabled());
+    model.order = { ...model.order, version: 2, deletion: null };
+    await context.route('**/api/orders/stream', route => route.fulfill({
+      contentType: 'text/event-stream', body: 'event: ready\ndata: {}\n\n',
+    }));
+    await page.evaluate(() => { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')); });
+    await restore.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('.feedback .notice.success').filter({ hasText: '订单已恢复。' }).count(), 0);
   } finally { await context.close(); }
 });
 

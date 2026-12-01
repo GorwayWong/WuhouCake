@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
 import java.util.function.Supplier;
@@ -50,6 +51,7 @@ public class OrderPackageService {
         this.packages = packages; this.ids = ids; this.clock = clock; this.identity = identity; this.audit = audit; this.json = json; this.events = events; this.validator = validator;
         this.writes = writes;
     }
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<OrderPackageViews.Package> list(String keyword, int page, int size) {
         boolean amounts = readAccess();
         String search = keyword == null ? "" : keyword.strip();

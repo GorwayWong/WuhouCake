@@ -164,13 +164,13 @@ public class OrderQueryService {
     public OrderQueryViews.WorkbenchCards cards(LocalDate date, String status, String paymentStatus,
             String fulfillmentType, String view, String cursor, UUID focusOrderId, boolean showPayment, boolean showPhone, boolean showAddress) {
         if (!productionDate(date)
-                || view != null && !"delivery".equals(view)
+                || view != null && !Set.of("delivery", "production").contains(view)
                 || status != null && !org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.ORDER_STATUSES.contains(status)
                 || fulfillmentType != null && !Set.of("DELIVERY", "PICKUP").contains(fulfillmentType)
                 || paymentStatus != null && !Set.of("PAID", "UNPAID").contains(paymentStatus)) throw invalid();
         if (paymentStatus != null && !showPayment) throw new OrderFailure("FORBIDDEN");
 
-        var filter = new OrderQueries.CardFilter(date, status, paymentStatus, fulfillmentType, "delivery".equals(view), showAddress);
+        var filter = new OrderQueries.CardFilter(date, status, paymentStatus, fulfillmentType, view, showAddress);
         var rows = queries.cards(filter, cardPosition(filter, cursor), null, CARD_PAGE_SIZE + 1);
         var visible = rows.stream().limit(CARD_PAGE_SIZE).map(row -> card(row, date, showPayment, showPhone)).toList();
         var focus = focusOrderId == null || cursor != null || visible.stream().anyMatch(row -> row.orderId().equals(focusOrderId))
@@ -194,8 +194,9 @@ public class OrderQueryService {
     }
 
     private static String encodePosition(OrderQueries.CardFilter filter, OrderQueries.Card row) {
-        var raw = cursorScope(filter) + "\n" + Objects.toString(row.pickupAt(), "") + "\n" + row.orderNo() + "\n" + row.orderId();
-        if (filter.deliveryView()) raw += "COMPLETED".equals(row.status()) ? "\n1" : "\n0";
+        var sortAt = "production".equals(filter.view()) ? row.plannedFinishAt() : row.pickupAt();
+        var raw = cursorScope(filter) + "\n" + Objects.toString(sortAt, "") + "\n" + row.orderNo() + "\n" + row.orderId();
+        if (filter.view() != null) raw += "\n" + row.sortGroup();
         return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -204,21 +205,22 @@ public class OrderQueryService {
         if (cursor.length() > 512) throw invalid();
         try {
             var fields = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split("\n", -1);
-            if (fields.length != (filter.deliveryView() ? 5 : 4) || !fields[0].equals(cursorScope(filter))
+            if (fields.length != (filter.view() == null ? 4 : 5) || !fields[0].equals(cursorScope(filter))
                     || fields[2].isBlank() || fields[2].length() > 32
-                    || filter.deliveryView() && !Set.of("0", "1").contains(fields[4]))
+                    || "delivery".equals(filter.view()) && !Set.of("0", "1").contains(fields[4])
+                    || "production".equals(filter.view()) && !Set.of("0", "1", "2", "3").contains(fields[4]))
                 throw invalid();
-            var pickup = fields[1].isEmpty() ? null : Instant.parse(fields[1]);
-            if (pickup != null && !pickup.atZone(STORE_ZONE).toLocalDate().equals(filter.date())) throw invalid();
-            return new OrderQueries.CardPosition(pickup, fields[2], UUID.fromString(fields[3]),
-                    filter.deliveryView() && "1".equals(fields[4]));
+            var sortAt = fields[1].isEmpty() ? null : Instant.parse(fields[1]);
+            if (!"production".equals(filter.view()) && sortAt != null && !sortAt.atZone(STORE_ZONE).toLocalDate().equals(filter.date())) throw invalid();
+            return new OrderQueries.CardPosition(sortAt, fields[2], UUID.fromString(fields[3]),
+                    filter.view() == null ? 0 : Integer.parseInt(fields[4]));
         } catch (IllegalArgumentException | DateTimeException failure) { throw invalid(); }
     }
 
     private static String cursorScope(OrderQueries.CardFilter filter) {
         return filter.date() + "|" + Objects.toString(filter.status(), "") + "|" + Objects.toString(filter.paymentStatus(), "")
                 + (filter.fulfillmentType() == null ? "" : "|" + filter.fulfillmentType())
-                + (filter.deliveryView() ? "|delivery" : "");
+                + (filter.view() == null ? "" : "|" + filter.view());
     }
 
     private List<OrderQueryViews.PendingOrder> pendingViews(List<OrderQueries.PendingOrder> orders) {

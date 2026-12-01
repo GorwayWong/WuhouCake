@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { before, after, test } from 'node:test';
 import { createRequire } from 'node:module';
+import { testBrowserChannel } from './browserTrace.mjs';
 import { calendarDays, createOrderFixture, orderId, workbenchCards } from './orderBrowserFixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.DRAFT_TEST_URL || 'http://127.0.0.1:5197';
 const date = '2026-11-05';
 let browser;
-before(async () => { browser = await chromium.launch({ headless: true, channel: 'chrome' }); });
+before(async () => { browser = await chromium.launch({ headless: true, channel: testBrowserChannel() }); });
 after(async () => { await browser?.close(); });
 
 const recoverNetwork = page => page.evaluate(() => {
@@ -98,6 +99,40 @@ test('手机日历配送筛选按约定时间排列并分隔已送达订单', as
   }
 });
 
+test('制作日历续页沿用制作视图，切换配送筛选改用配送视图', async () => {
+  const { context, page, model } = await createOrderFixture(browser, base);
+  try {
+    model.permissions = ['ORDER_READ', 'ORDER_PHONE_READ'];
+    const rows = Array.from({ length: 51 }, (_, index) => ({
+      orderId: crypto.randomUUID(), orderNo: String(index + 1), calendarDate: date, status: 'FROSTING',
+      fulfillmentType: 'DELIVERY', plannedFinishAt: null, items: [],
+    }));
+    const requests = [];
+    await context.route('**/api/orders/workbench/cards?**', route => {
+      const params = new URL(route.request().url()).searchParams;
+      requests.push([params.get('view'), params.get('cursor')]);
+      const more = params.has('cursor');
+      const data = workbenchCards(route.request(), more ? rows.slice(50) : rows.slice(0, 50),
+        { counts: rows, nextCursor: more ? null : 'page-two' });
+      return route.fulfill({ json: { success: true, data } });
+    });
+    await page.goto('about:blank');
+    await page.goto(`${base}/#/?date=${date}`);
+    await page.locator(`[data-order-id="${rows[0].orderId}"].production-card`).waitFor();
+    const more = page.getByRole('button', { name: '加载更多', exact: true });
+    await more.focus();
+    await page.keyboard.press('Enter');
+    await page.locator(`[data-order-id="${rows[50].orderId}"]`).waitFor();
+    assert.ok(requests.some(([view, cursor]) => view === 'production' && cursor === 'page-two'));
+    await page.locator('[data-control-label="订单状态"] button').click();
+    const response = page.waitForResponse(res => res.url().includes('/workbench/cards?') &&
+      new URL(res.url()).searchParams.get('view') === 'delivery');
+    await page.getByRole('option', { name: '当日需配送', exact: true }).click();
+    await response;
+    assert.ok(requests.some(([view, cursor]) => view === 'delivery' && cursor === null));
+  } finally { await context.close(); }
+});
+
 test('制作日历准确时间、首项规格、缩略图归属、统计及权限组合', async () => {
   const { context, page, model, png, errors } = await createOrderFixture(browser, base);
   try {
@@ -135,6 +170,8 @@ test('制作日历准确时间、首项规格、缩略图归属、统计及权�
     await card.locator('.production-card-specifications').waitFor();
     await card.scrollIntoViewIfNeeded();
     await card.locator('.production-thumbnail img').waitFor();
+    const lastCardView = () => new URL(requests.filter(url => url.includes('/workbench/cards?')).at(-1)).searchParams.get('view');
+    assert.equal(lastCardView(), 'production');
     assert.deepEqual(imageRequests, [firstImage]);
     assert.deepEqual(await card.locator('.production-card-specifications dd').allTextContents(), ['6', '原味']);
     assert.match(await card.locator('.order-summary-caption > span').innerText(), /2 项 · 3 件 · 另有 1 项/);
@@ -189,6 +226,7 @@ test('制作日历准确时间、首项规格、缩略图归属、统计及权�
     await page.reload(); await card.scrollIntoViewIfNeeded(); await card.getByText('暂无款式图片', { exact: true }).waitFor(); assert.deepEqual(imageRequests, []);
     model.permissions.push('ORDER_AMOUNT_READ'); requests.length = 0;
     await page.reload(); await card.waitFor(); await statistics.locator('summary').click();
+    assert.equal(lastCardView(), 'production');
     assert.equal(await page.locator('[data-control-label="付款状态"]').count(), 1);
     assert.equal(requests.some(url => url.includes('payment-summary')), false);
     assert.doesNotMatch(await statistics.innerText(), /订单汇总|订单总数|待配送|付款/);
@@ -196,6 +234,7 @@ test('制作日历准确时间、首项规格、缩略图归属、统计及权�
       roles = jobRoles;
       model.permissions = ['ORDER_READ', 'ORDER_CUSTOMER_READ', 'ORDER_BUSINESS_DETAILS_READ', 'ORDER_AMOUNT_READ'];
       await page.reload(); await card.locator('.front-card-times').waitFor();
+      assert.equal(lastCardView(), null);
       assert.equal(await card.locator('.production-card-specifications').count(), 0);
       assert.equal(await card.locator('xpath=ancestor::section[contains(@class,"timeline-group")]').getAttribute('aria-label'), date + ' 取货时段 18:00 至 18:30');
       await statistics.locator('summary').click(); await statistics.getByRole('heading', { name: '订单汇总', exact: true }).waitFor();
@@ -597,3 +636,183 @@ test('单岗裱花师完成装饰后回原工作台，有未发布备注时留�
     await context.close();
   }
 });
+
+async function openOrderActionFixture(...permissions) {
+  const fixture = await createOrderFixture(browser, base);
+  const { model, context, page } = fixture;
+  model.permissions.push('ORDER_CANCEL', 'ORDER_DELETE', ...permissions);
+  model.order = { orderId, orderNo: 'TEST-CONFIRM', version: 1, status: 'CAKE_BASE', paymentStatus: 'UNPAID',
+    totalAmountCents: 5000, createdAt: '2026-11-04T08:00:00Z', customer: { phone: '13800000000' },
+    fulfillment: { type: 'PICKUP', requestedReceiveDate: date }, items: [
+      { itemId: crypto.randomUUID(), name: '测试蛋糕', productType: 'CAKE', quantity: 1, attributes: {},
+        recentNotes: [], productionStatus: 'NOT_STARTED' },
+    ] };
+  await context.route('**/api/orders/stream', route => route.fulfill({
+    contentType: 'text/event-stream', body: 'event: ready\ndata: {}\n\n',
+  }));
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/orders/${orderId}`);
+  return fixture;
+}
+
+for (const [action, verb] of [['cancel', '取消'], ['delete', '删除']]) {
+  test(`${verb}订单在并发变更后保留原因，按重新核对的版本确认`, async () => {
+    const { context, page, model } = await openOrderActionFixture();
+    try {
+      const calls = [];
+      const endpoint = `/api/orders/${orderId}/${action}`;
+      await context.route('**' + endpoint, route => {
+        calls.push(route.request().postDataJSON());
+        return route.fulfill({ json: { success: true, data: { ...model.order, version: 4,
+          ...(action === 'cancel' ? { status: 'CANCELLED' } : { deleted: true }) } } });
+      });
+      const open = page.getByRole('button', { name: `${verb}订单`, exact: true });
+      const confirm = page.getByRole('button', { name: `确认${verb}订单`, exact: true });
+      const review = page.getByRole('button', { name: `已核对，继续${verb}`, exact: true });
+      const reason = page.getByLabel(`${verb}原因`);
+      await open.click();
+      await reason.fill('客户已来电');
+      async function refresh() {
+        const read = page.waitForResponse(response => new URL(response.url()).pathname === `/api/orders/${orderId}`);
+        await recoverNetwork(page);
+        await read;
+      }
+      await refresh();
+      assert.ok(await confirm.isEnabled());
+      for (const version of [2, 3]) {
+        model.order = { ...model.order, version, status: version === 2 ? 'LAYER' : 'FROSTING' };
+        await refresh();
+        await review.waitFor();
+        assert.ok(await confirm.isDisabled());
+        await reason.press('Enter');
+        assert.deepEqual(calls, []);
+        assert.equal((await reason.inputValue()).trim(), '客户已来电');
+        await review.click();
+        assert.ok(await confirm.isEnabled());
+      }
+      if (action === 'delete') page.once('dialog', dialog => dialog.accept());
+      const response = page.waitForResponse(r => new URL(r.url()).pathname === endpoint);
+      await confirm.click();
+      await response;
+      assert.deepEqual(calls, [{ expectedVersion: 3, reason: '客户已来电' }]);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test('失去删除权限或订单已完成时收起对应确认表单', async () => {
+  const { context, page, model } = await openOrderActionFixture();
+  try {
+    await page.getByRole('button', { name: '取消订单', exact: true }).click();
+    await page.getByRole('button', { name: '删除订单', exact: true }).click();
+    const cancel = page.getByRole('button', { name: '确认取消订单', exact: true });
+    const remove = page.getByRole('button', { name: '确认删除订单', exact: true });
+    await cancel.waitFor();
+    await remove.waitFor();
+    model.order = { ...model.order, version: 2, status: 'COMPLETED' };
+    model.permissions = model.permissions.filter(permission => permission !== 'ORDER_DELETE');
+    await recoverNetwork(page);
+    await cancel.waitFor({ state: 'detached' });
+    await remove.waitFor({ state: 'detached' });
+    assert.equal(await page.getByRole('button', { name: '删除订单', exact: true }).count(), 0);
+  } finally {
+    await context.close();
+  }
+});
+
+for (const scenario of ['已收款', '未收款', '补读失败', '补读挂起']) {
+  test(`付款响应超时后核对结果及离页：${scenario}`, async () => {
+    const { context, page, model } = await openOrderActionFixture('ORDER_PAYMENT_UPDATE', 'ORDER_ACTIVITY_READ');
+    try {
+      const endpoint = `/api/orders/${orderId}`;
+      const payments = [];
+      let readMode = '正常', heldRead, activityReads = 0;
+      await context.route('**' + endpoint, route => {
+        if (readMode === '补读挂起') { heldRead = route; return; }
+        if (readMode === '补读失败') return route.fulfill({ status: 503, json: { success: false, code: 'SERVICE_UNAVAILABLE' } });
+        return route.fulfill({ json: { success: true, data: model.order } });
+      });
+      await context.route('**' + endpoint + '/activities?**', route => {
+        activityReads++;
+        return route.fulfill({ json: { success: true, data: { items: [], total: 0, page: 1, size: 3 } } });
+      });
+      await context.route('**' + endpoint + '/payment-status', route => {
+        payments.push(route.request().postDataJSON());
+        if (payments.length === 1) return;
+        model.order = { ...model.order, version: 2, paymentStatus: 'PAID', paymentMethod: 'CASH' };
+        return route.fulfill({ json: { success: true, data: model.order } });
+      });
+      await page.clock.install();
+      async function pay() {
+        const confirm = page.getByRole('button', { name: '确认已付款', exact: true });
+        if (await confirm.isDisabled()) {
+          await page.locator('[data-control-label="支付方式"] button').click();
+          await page.getByRole('option', { name: '现金', exact: true }).click();
+        }
+        const sent = page.waitForRequest(r => new URL(r.url()).pathname === endpoint + '/payment-status');
+        await confirm.click();
+        await sent;
+      }
+      await pay();
+      if (scenario === '已收款') {
+        model.order = { ...model.order, version: 2, paymentStatus: 'PAID', paymentMethod: 'CASH' };
+        await recoverNetwork(page);
+        await page.getByRole('button', { name: '撤销付款登记' }).waitFor();
+      }
+      if (scenario.startsWith('补读')) readMode = scenario;
+      const fresh = page.waitForRequest(r => new URL(r.url()).pathname === endpoint);
+      const log = page.waitForRequest(r => new URL(r.url()).pathname === endpoint + '/activities');
+      await page.clock.fastForward(61_000);
+      await Promise.all([fresh, log]);
+      const gated = page.getByRole('button', { name: '重新读取订单', exact: true });
+      const restored = page.getByText('已重新读取订单，请核对当前资料和操作记录后再操作。');
+      const logout = page.getByRole('button', { name: '退出登录' });
+      if (scenario.startsWith('补读')) {
+        await gated.waitFor();
+        assert.ok(await page.getByRole('button', { name: '取消订单', exact: true }).isDisabled());
+        assert.ok(await logout.isEnabled());
+        if (scenario === '补读挂起') {
+          await page.getByRole('link', { name: '日历工作台' }).click();
+          await page.locator('.calendar-workbench').waitFor();
+          assert.ok(heldRead);
+          const returnRead = page.waitForRequest(r => new URL(r.url()).pathname === endpoint);
+          await page.evaluate(id => { location.hash = '#/orders/' + id; }, orderId);
+          await returnRead;
+          assert.equal(await page.getByRole('button', { name: '确认已付款', exact: true }).count(), 0);
+          await heldRead.fulfill({ status: 503, json: { success: false, code: 'SERVICE_UNAVAILABLE' } });
+          await page.getByRole('link', { name: '日历工作台' }).click();
+          await page.locator('.calendar-workbench').waitFor();
+          readMode = '正常';
+          await page.evaluate(id => { location.hash = '#/orders/' + id; }, orderId);
+          await page.getByRole('button', { name: '确认已付款', exact: true }).waitFor();
+          await pay();
+        } else {
+          await context.route('**/api/orders/stream', route => route.fulfill({ status: 503 }));
+          await page.clock.runFor(4000);
+          await page.waitForFunction(() => [...document.querySelectorAll('button')].some(button =>
+            button.textContent === '重新读取订单' && !button.disabled));
+          readMode = '正常';
+          await gated.click();
+          await restored.waitFor();
+          await pay();
+        }
+      } else {
+        await restored.waitFor();
+        assert.ok(await logout.isEnabled());
+        if (scenario === '已收款') {
+          readMode = '补读挂起';
+          const nextRead = page.waitForRequest(r => new URL(r.url()).pathname === endpoint);
+          await recoverNetwork(page);
+          await nextRead;
+          assert.ok(await page.getByRole('button', { name: '撤销付款登记' }).isEnabled());
+        } else await pay();
+      }
+      assert.equal(payments.length, scenario === '已收款' ? 1 : 2);
+      assert.ok(payments.every(body => body.expectedVersion === 1 && body.paymentStatus === 'PAID'));
+      assert.ok(activityReads > 0);
+    } finally {
+      await context.close();
+    }
+  });
+}

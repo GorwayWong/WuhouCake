@@ -47,12 +47,14 @@ export function Calendar({ account, view, onViewChange, filters, onFiltersChange
   const range = calendarRange(mode === 'month' ? `${view.month}-01` : selected, mode);
   const calendar = useQuery({ queryKey: ['calendar', 'days', range.from, range.to], queryFn: ({ signal }) => readQuery<CalendarDay[]>(`/orders/calendar/days?from=${range.from}&to=${range.to}`, signal) });
   const focusOrderId = createdOrder?.date === selected ? createdOrder.orderId : undefined;
+  const { status, fulfillmentType, view: filterView } = calendarStatusCriteria(effectiveFilters.status);
+  const cardView = filterView ?? (access.productionView ? 'production' : undefined);
   const workbench = useInfiniteQuery({
-    queryKey: ['workbench', 'cards', selected, effectiveFilters.status, effectiveFilters.paymentStatus, focusOrderId],
+    queryKey: ['workbench', 'cards', selected, effectiveFilters.status, effectiveFilters.paymentStatus, focusOrderId,
+      cardView, account.accountId, access.amounts, access.phone, access.customer],
     initialPageParam: null as string | null,
     queryFn: ({ signal, pageParam }) => {
       const params = new URLSearchParams({ date: selected });
-      const { status, fulfillmentType, view: cardView } = calendarStatusCriteria(effectiveFilters.status);
       if (status) params.set('status', status);
       if (fulfillmentType) params.set('fulfillmentType', fulfillmentType);
       if (cardView) params.set('view', cardView);

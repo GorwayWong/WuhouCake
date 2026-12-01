@@ -16,7 +16,6 @@ after(async () => { await closeTestBrowser(browser); });
 async function fixture() {
   const context = await openTestContext(browser, { viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
   context.setDefaultTimeout(10000);
-  await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   const model = { account: 'alice', permitted: true, loseResponse: false, reject: false, protocolOutdated: false, orders: new Map(), requests: [],
     recognitionFields: {}, recognitionRequests: [], recognitionFailures: 0, recognitionInvalid: 0, extraPermissions: [] };
   await context.route('**/api/**', async route => {

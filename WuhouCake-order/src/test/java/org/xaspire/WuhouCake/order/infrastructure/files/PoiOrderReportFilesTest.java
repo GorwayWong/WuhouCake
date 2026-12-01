@@ -14,6 +14,27 @@ class PoiOrderReportFilesTest {
     private static final Filter FILTER = new Filter(LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 11),
             null, null, null, null, null, false, false, null, null);
 
+    @Test void detailsUseEachOrdersHandoffMethodAndTheFilterCoversBothMethods() throws Exception {
+        for (var state : List.of("WAITING_DELIVERY", "COMPLETED")) {
+            var filter = new Filter(FILTER.from(), FILTER.to(), state, null, null, null, null, false, false, null, null);
+            var rows = List.of("PICKUP", "DELIVERY").stream()
+                    .map(type -> new Row(type, type, FILTER.from(), state, "UNPAID", type, null, null, null,
+                            null, null, null, 1, 1, "蛋糕", "[]")).toList();
+            var totals = new Totals(2, 2, 2, 0, "0", "0", "0", 2);
+            var bytes = new PoiOrderReportFiles().generate(filter, rows, totals, List.of(), List.of(), List.of(), () -> { });
+            try (var book = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+                boolean waiting = state.equals("WAITING_DELIVERY");
+                var details = book.getSheet("订单明细");
+                assertEquals(waiting ? "待自提" : "已自提", details.getRow(1).getCell(2).getStringCellValue());
+                assertEquals(waiting ? "待配送" : "已送达", details.getRow(2).getCell(2).getStringCellValue());
+                var summary = book.getSheet("统计");
+                var status = java.util.stream.StreamSupport.stream(summary.spliterator(), false)
+                        .filter(row -> "订单状态".equals(row.getCell(0).getStringCellValue())).findFirst().orElseThrow();
+                assertEquals(waiting ? "待交接" : "已交接", status.getCell(1).getStringCellValue());
+            }
+        }
+    }
+
     @Test void exportsLongSpecificationsWithoutChangingProductQuantitiesOrTotals() throws Exception {
         var shortSpec = "短规格";
         var atBoundary = "甲".repeat(320);

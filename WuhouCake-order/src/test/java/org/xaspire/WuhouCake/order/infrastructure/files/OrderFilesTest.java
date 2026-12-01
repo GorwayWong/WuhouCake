@@ -52,6 +52,7 @@ class OrderFilesTest {
     }
     @Test void workbookUsesUserLanguagePreservesTextAndEmbedsPictures() throws Exception {
         var order = order("0000013"); var item = order.activeItems().getFirst();
+        order.completeSimpleItem(item.itemId(), true, NOW);
         var random = new Random(7); var text = new StringBuilder("备注😀");
         for (int i = 0; i < 70000; i++) text.append((char) ('一' + random.nextInt(4000)));
         var longNote = text.toString();
@@ -68,6 +69,8 @@ class OrderFilesTest {
             assertTrue(values.contains("出胚")); assertTrue(values.contains("未付款")); assertFalse(values.contains(order.id().toString()));
             assertFalse(values.contains("快照版本")); assertFalse(values.contains("CAKE_BASE"));
             var product = book.getSheet("商品明细").getRow(1);
+            assertEquals("已完成", product.getCell(5).getStringCellValue());
+            assertEquals("出胚", infoValue(book, "订单状态"));
             assertEquals("=蛋糕", product.getCell(1).getStringCellValue()); assertEquals(CellType.STRING, product.getCell(1).getCellType());
             assertEquals("商品规格与要求", book.getSheet("商品明细").getRow(0).getCell(4).getStringCellValue());
             assertEquals("蛋糕", product.getCell(2).getStringCellValue());
@@ -98,6 +101,33 @@ class OrderFilesTest {
             }
         } finally { files.delete(file); }
     }
+    @Test void zipShowsPickupAndDeletedDeliveryAccordingToTheirHandoffMethods() throws Exception {
+        var pickup = order("0000014", FulfillmentType.PICKUP);
+        var delivery = order("0000015", FulfillmentType.DELIVERY);
+        for (var order : List.of(pickup, delivery)) {
+            order.completeSimpleItem(order.activeItems().getFirst().itemId(), true, NOW);
+            for (var action : List.of("COMPLETE_BASE", "COMPLETE_LAYER", "COMPLETE_FROSTING", "COMPLETE_DECORATION"))
+                order.applyProductionAction(action, NOW);
+        }
+        delivery.applyFulfillmentAction("COMPLETE_DELIVERY", NOW);
+        delivery.delete("录入重复", new Actor(UUID.randomUUID(), "店长"), NOW);
+        var snapshots = List.of(pickup, delivery).stream().map(order -> new OrderExportFiles.Snapshot(order, List.of(), List.of())).toList();
+        var file = files.generate(snapshots, "orders.zip", true);
+        try (var archive = new ZipFile(file.path());
+             var pickupBook = new XSSFWorkbook(archive.getInputStream(archive.getEntry("0000014.xlsx")));
+             var deliveryBook = new XSSFWorkbook(archive.getInputStream(archive.getEntry("0000015.xlsx")))) {
+            assertEquals("待自提", infoValue(pickupBook, "订单状态"));
+            assertEquals("已删除", infoValue(deliveryBook, "订单状态"));
+            assertEquals("已送达", infoValue(deliveryBook, "删除前状态"));
+        } finally { files.delete(file); }
+    }
+
+    private static String infoValue(XSSFWorkbook book, String label) {
+        for (var row : book.getSheet("订单信息"))
+            if (label.equals(row.getCell(0).getStringCellValue())) return row.getCell(1).getStringCellValue();
+        throw new AssertionError("缺少行：" + label);
+    }
+
     @Test void failedScratchCleanupDoesNotInvalidateACompletedResponse(@org.junit.jupiter.api.io.TempDir Path scratch) throws Exception {
         var undeletable = Files.createDirectory(scratch.resolve("wuhoucake-export-fixture.zip"));
         Files.writeString(undeletable.resolve("fixture"), "prevents deletion");
@@ -152,10 +182,11 @@ class OrderFilesTest {
     private static OrderImage image(Order order, UUID itemId, String mime, byte[] data) {
         return new OrderImage(UUID.randomUUID(), order.id(), itemId, mime, "参考", data.length, 1200, 600, UUID.randomUUID(), "员工", NOW);
     }
-    private static Order order(String number) {
+    private static Order order(String number) { return order(number, FulfillmentType.DELIVERY); }
+    private static Order order(String number, FulfillmentType type) {
         var item = OrderItem.create(UUID.randomUUID(), "=蛋糕", "CAKE", 2, 101L, null, Map.of("nested", Map.of("flavors", List.of("草莓", "芒果"))), NOW);
         return Order.create(UUID.randomUUID(), number, new CustomerContact("=客户", "13800000000", null, null),
-                new FulfillmentPlan(FulfillmentType.DELIVERY, "地址", LocalDate.of(2026, 10, 16), NOW, null), 12345L, List.of(item), UUID.randomUUID(), NOW);
+                new FulfillmentPlan(type, type == FulfillmentType.DELIVERY ? "地址" : null, LocalDate.of(2026, 10, 16), NOW, null), 12345L, List.of(item), UUID.randomUUID(), NOW);
     }
     private static byte[] picture(String format, int width, int height) throws IOException {
         var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);

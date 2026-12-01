@@ -23,12 +23,12 @@ public interface OrderQueries {
     CardCounts cardCounts(CardFilter filter);
     List<Card> cards(CardFilter filter, CardPosition after, UUID onlyOrder, int limit);
     record WorkbenchBudget(long orders, long bytes) { }
-    record CardFilter(LocalDate date, String status, String paymentStatus, String fulfillmentType, boolean deliveryView, boolean showAddress) { }
-    record CardPosition(Instant pickupAt, String orderNo, UUID orderId, boolean delivered) { }
+    record CardFilter(LocalDate date, String status, String paymentStatus, String fulfillmentType, String view, boolean showAddress) { }
+    record CardPosition(Instant sortAt, String orderNo, UUID orderId, int sortGroup) { }
     record CardCounts(long pending, long completed, long cancelled, long unknown, long totalOrderCount, long waitingDeliveryOrderCount) { }
     record Card(UUID orderId, String orderNo, String status, String paymentStatus, String fulfillmentType,
             Instant pickupAt, Instant plannedFinishAt, long itemCount, long quantity, UUID firstItemId, String firstItemName,
-            String firstProductType, Map<String, Object> firstAttributes, String latestNote, String customerPhone, String deliveryAddressPreview) { }
+            String firstProductType, Map<String, Object> firstAttributes, String latestNote, String customerPhone, String deliveryAddressPreview, int sortGroup) { }
     long countScheduledProduction(Instant from, Instant to, Set<String> stages);
     List<PendingOrder> scheduledProduction(Instant from, Instant to, Set<String> stages, int limit, long offset);
     List<Item> items(List<UUID> orderIds);

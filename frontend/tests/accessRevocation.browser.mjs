@@ -284,3 +284,84 @@ test('SSE 403 暂停重连，旧订单响应不能恢复显示，重新获权后
   assert.ok(reads > readsBefore);
   assert.deepEqual(errors, []);
 });
+
+test('确认填单后迟到的旧版本读取保留正式订单，同版本仍更新查重结果', async t => {
+  const { context, page, errors } = await submissionFixture(t);
+  let latest = structuredClone(detail);
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  let hold = false;
+  await context.route(detailPath, async route => {
+    const snapshot = structuredClone(latest);
+    if (hold) { hold = false; started.resolve(); await release.promise; }
+    await ok(route, snapshot);
+  });
+  await context.route(detailPath + '/confirm', route => {
+    latest = { ...latest, submission: { ...latest.submission, status: 'CONFIRMED', orderId, version: 2 } };
+    return ok(route, latest);
+  });
+  await openSubmission(page, errors);
+  latest.duplicates = [{ kind: 'ORDER', id: orderId, orderNo: 'TEST-DUP', status: 'CAKE_BASE', phone, items: [],
+    requestedReceiveAt: original.requestedReceiveAt, requiresAcknowledgement: true }];
+  latest.duplicateCheckToken = 'first-match';
+  await page.clock.fastForward(15_001);
+  const acknowledge = page.getByRole('checkbox', { name: /已核实/ });
+  await acknowledge.check();
+  latest.duplicateCheckToken = 'changed-match';
+  await page.clock.fastForward(15_001);
+  await page.waitForFunction(() => document.querySelector('.submission-warning input')?.checked === false);
+  await acknowledge.check();
+  hold = true;
+  await page.clock.fastForward(15_001);
+  await started.promise;
+  await page.getByRole('button', { name: '确认接单', exact: true }).click();
+  const link = page.getByRole('link', { name: '查看正式订单' });
+  await link.waitFor();
+  const read = page.waitForResponse(r => r.url().endsWith(submissionId) && r.request().method() === 'GET');
+  release.resolve();
+  await (await read).finished();
+  await page.clock.runFor(100);
+  assert.equal(await page.locator('h1').innerText(), '已确认填单');
+  assert.equal(await link.count(), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('待处理数读取失败后标明未知，恢复后区分零份与非零份，撤权时隐藏入口', async t => {
+  const { context, page, model, errors } = await submissionFixture(t);
+  let count = 0, status = 503;
+  await context.route('**/api/me', route => ok(route, { accountId: model.account, nickname: '合成客服', jobRoles: ['FRONT_DESK'],
+    access: { permissions: model.permissions.filter(p => status !== 403 || p !== 'CUSTOMER_SUBMISSION_PROCESS'), uiCapabilities: [] } }));
+  const pendingPath = '**/api/customer-submissions/pending-count';
+  await context.route(pendingPath, route => status === 200 ? ok(route, { count }) : fail(route, status, status === 403 ? 'FORBIDDEN' : 'SERVICE_UNAVAILABLE'));
+  const response = () => page.waitForResponse(r => r.url().endsWith('/pending-count'));
+  const first = response();
+  await page.goto(base + '/?case=pending-unknown#/');
+  await first;
+  await page.clock.runFor(6000);
+  const unknown = page.getByLabel('待处理填单数量暂不可用');
+  await unknown.waitFor({ timeout: 3000 });
+  const nav = page.locator('a[href="#/customer-submissions"]');
+  async function poll() {
+    const next = response();
+    await page.clock.fastForward(30_001);
+    await (await next).finished();
+    await page.clock.runFor(100);
+  }
+  status = 200;
+  await poll();
+  assert.equal(await nav.innerText(), '客户填单');
+  count = 7;
+  await poll();
+  await page.getByLabel('7 份待处理填单').waitFor();
+  status = 503;
+  await poll();
+  await page.clock.runFor(6000);
+  await unknown.waitFor();
+  assert.equal(await page.getByLabel('7 份待处理填单').count(), 0);
+  status = 403;
+  await poll();
+  await nav.waitFor({ state: 'detached' });
+  status = 200; count = 2;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.getByLabel('2 份待处理填单').waitFor();
+  assert.deepEqual(errors, []);
+});

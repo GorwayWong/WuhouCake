@@ -1,6 +1,6 @@
 import { useEmployeeOptions } from './EmployeeSelect';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, DownloadSimple, QrCode } from '@phosphor-icons/react';
 import { api, ApiError, creationResultUnknown, readQuery } from './api';
 import { Empty, ErrorNotice, Loading, money, Status, statusNames } from './ui';
@@ -167,6 +167,12 @@ function SubmissionDetailQuery({ id, accountId, canUpload, onDirtyChange, onWrit
   const client = useQueryClient();
   const [showDraft, setShowDraft] = useState(true);
   const query = useQuery({ queryKey: ['customer-submission', id], gcTime: 0, refetchInterval: 15000,
+    structuralSharing: (previous, incoming) => {
+      const cached = previous as SubmissionRead | undefined, next = incoming as SubmissionRead;
+      // 写入与轮询共用缓存；同版本的查重清单仍可能变化。
+      if (cached?.detail && next.detail && cached.detail.submission.version > next.detail.submission.version) return cached;
+      return replaceEqualDeep(previous, next);
+    },
     queryFn: async ({ signal }): Promise<SubmissionRead> => {
       try { return { detail: await readQuery<SubmissionDetail>(`/customer-submissions/${id}`, signal) }; }
       catch (error) {

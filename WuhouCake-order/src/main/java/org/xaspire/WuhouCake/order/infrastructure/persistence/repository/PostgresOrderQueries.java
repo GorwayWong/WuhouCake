@@ -56,7 +56,7 @@ public final class PostgresOrderQueries implements OrderQueries {
                 row.pickupAt(), row.plannedFinishAt(), row.itemCount(), row.quantity(),
                 row.firstItemId() == null ? null : UUID.fromString(row.firstItemId()), row.firstItemName(), row.firstProductType(),
                 CakeSpecifications.effective(row.firstProductType(), JsonSnapshot.object(json.read(row.firstAttributes(), Map.class))),
-                row.latestNote(), row.customerPhone(), row.deliveryAddressPreview())).toList();
+                row.latestNote(), row.customerPhone(), row.deliveryAddressPreview(), row.sortGroup())).toList();
     }
 
     @Override public long countScheduledProduction(Instant from, Instant to, Set<String> stages) {

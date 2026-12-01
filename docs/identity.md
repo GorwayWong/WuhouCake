@@ -113,6 +113,7 @@ Application 检测到 wuhoucake.identity.command 参数时自动使用非 Web �
 - 工号为 1–32 个字母、数字、下划线或短横线，规范化为大写且不可改；归档不释放工号。
 - 昵称去除两端空白后为 1–40 个 Unicode 码点，不允许控制字符；新密码为 8–128 个合法 Unicode 码点。
 - jobRoles 至少一项、最多六项，新岗位取 STORE_MANAGER、PASTRY_SUPERVISOR、FRONT_DESK_SUPERVISOR、DECORATOR、BAKER、FRONT_DESK_CLERK。含 STORE_MANAGER 时 systemRole 为 SUPER_ADMIN，其他新岗位为 STAFF；旧 MANAGER、FRONT_DESK、PASTRY_CHEF 保留用于待确认账号与历史解释。status 为 ACTIVE/ARCHIVED。
+- 员工列表同一响应中的员工资料、岗位和总数来自同一数据库快照。
 - page 从 1 开始，最大 1,000,000；size 为 1–100，默认 20。分页和枚举非法返回 VALIDATION_FAILED。
 - 禁止自行归档；至少保留一位 ACTIVE 超管。归档不物理删除账号，没有取消归档接口，也没有在线解锁/改工号接口。
 

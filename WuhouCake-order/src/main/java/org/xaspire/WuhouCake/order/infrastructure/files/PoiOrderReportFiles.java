@@ -53,7 +53,7 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
             header.setFont(font);
             var summary = book.createSheet("统计");
             row(summary, "日期口径", filter.allUnpaid() ? "所有历史未付款" : filter.dateBasis().equals("CREATED") ? "录单日期（北京时间）" : "取货日期"); row(summary, "开始日期", filter.from()); row(summary, "结束日期（含当天）", filter.to() == null ? "不限日期" : filter.to().minusDays(1));
-            row(summary, "订单状态", label(filter.status())); row(summary, "付款状态", label(filter.paymentStatus())); row(summary, "交接方式", label(filter.fulfillmentType()));
+            row(summary, "订单状态", filter.status() == null ? "全部" : OrderExportStatus.order(filter.status(), filter.fulfillmentType())); row(summary, "付款状态", label(filter.paymentStatus())); row(summary, "交接方式", label(filter.fulfillmentType()));
             if (continuationColumns(filter.size()) > 0)
                 longTextHeading(summary, header, "蛋糕尺寸", continuationColumns(filter.size()), "", "");
             rowWithLongText(summary, 1, "蛋糕尺寸", filter.size()); row(summary, "归属员工 ID", filter.creditedEmployeeId());
@@ -85,7 +85,7 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
                     "订单号", "取货日期", "状态", "付款", "客户", "电话", "归属工号", "归属员工", "创建员工 ID", "订单约定金额（元）", "匹配商品件数", "蛋糕件数", "匹配商品");
             for (var r : rows) {
                 checkDeadline.run();
-                rowWithLongText(sheet, 12, r.orderNo(), r.receiveDate(), label(r.status()), label(r.paymentStatus()), r.customerName(), r.phone(), r.employeeNumber(),
+                rowWithLongText(sheet, 12, r.orderNo(), r.receiveDate(), OrderExportStatus.order(r.status(), r.fulfillmentType()), label(r.paymentStatus()), r.customerName(), r.phone(), r.employeeNumber(),
                     r.employeeName() == null ? "未归属" : r.employeeName(), r.createdBy(), r.totalAmountCents() == null ? "" : BigDecimal.valueOf(r.totalAmountCents()).movePointLeft(2).toPlainString(),
                     r.matchingQuantity(), r.cakeQuantity(), r.products());
             }
@@ -185,9 +185,7 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
     private static String yuan(String cents) { return new BigDecimal(cents).movePointLeft(2).toPlainString(); }
     private static String label(String value) {
         if (value == null) return "全部";
-        return Map.ofEntries(Map.entry("CAKE_BASE", "出胚"), Map.entry("LAYER", "夹层"), Map.entry("FROSTING", "抹面"),
-                Map.entry("DECORATING", "装饰"), Map.entry("WAITING_DELIVERY", "待配送"), Map.entry("COMPLETED", "已配送"), Map.entry("CANCELLED", "已取消"),
-                Map.entry("PAID", "已付款"), Map.entry("UNPAID", "未付款"), Map.entry("PICKUP", "自提"), Map.entry("DELIVERY", "配送")).getOrDefault(value, value);
+        return Map.ofEntries(Map.entry("PAID", "已付款"), Map.entry("UNPAID", "未付款"), Map.entry("PICKUP", "自提"), Map.entry("DELIVERY", "配送")).getOrDefault(value, value);
     }
     private static org.apache.poi.ss.usermodel.Row row(Sheet sheet, Object... values) {
         int index = sheet.getLastRowNum() + 1;

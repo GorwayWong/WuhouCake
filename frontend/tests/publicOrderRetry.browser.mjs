@@ -326,7 +326,6 @@ test('会话存储恢复读取后保留旧提交键，明确恢复原提交前�
   const browser = await chromium.launch({ headless: true, channel: testBrowserChannel() });
   t.after(() => closeTestBrowser(browser));
   const page = await openTestPage(browser);
-  await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   const path = '**/api/public/order-entries/retry';
   const legacy = { key: '20000000-0000-4000-8000-000000000088', content: {
     phone: '13800000000', memberPhone: null, address: null, fulfillmentType: 'PICKUP',
@@ -378,7 +377,6 @@ test('会话存储恢复读取后保留旧提交键，明确恢复原提交前�
 
 async function editableDraftWithUnreadableLegacy(browser, attempts, expiredImage = false) {
   const page = await openTestPage(browser);
-  await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   const legacy = { key: '20000000-0000-4000-8000-000000000088', content: {
     phone: '13800000000', memberPhone: null, address: null, fulfillmentType: 'PICKUP',
     requestedReceiveAt: '2026-11-17T10:00:00Z',
@@ -787,7 +785,6 @@ test('待确认填单超过24小时后仍能跨标签页用同键和原内容确
   const browser = await chromium.launch({ headless: true, channel: testBrowserChannel() });
   t.after(() => closeTestBrowser(browser));
   const context = await openTestContext(browser);
-  await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   const attempts = [];
   const path = '**/api/public/order-entries/retry';
   await context.route(path, route => route.fulfill({ json: { success: true, data: { ownerName: '客服' } } }));

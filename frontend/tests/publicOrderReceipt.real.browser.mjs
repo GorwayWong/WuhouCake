@@ -10,6 +10,8 @@ test('真实扫码请求已提交但响应丢失，恢复后返回同一填单�
   const browser = await chromium.launch({ headless: true, channel: testBrowserChannel() });
   try {
     const context = await openTestContext(browser);
+    context.setDefaultTimeout(15_000);
+    context.setDefaultNavigationTimeout(30_000);
     const requests = [], receipts = [];
     await context.route(`**/api/public/order-entries/${token}/submissions`, async route => {
       const request = route.request();

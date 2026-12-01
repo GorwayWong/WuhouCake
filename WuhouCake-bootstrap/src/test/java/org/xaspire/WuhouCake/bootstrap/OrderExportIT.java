@@ -90,9 +90,10 @@ class OrderExportIT {
         var zip = staff.request("POST", LOAD_ZIP, LOAD_FILTER);
         assertEquals(200, zip.statusCode(), text(zip));
         assertEquals(100, entries(zip).size());
+        var customerSequence = new AtomicInteger();
         for (int round = 1; round <= 3; round++) {
-            exportLoadRound(staff, pool, round, false);
-            exportLoadRound(staff, pool, round, true);
+            exportLoadRound(staff, pool, round, false, customerSequence);
+            exportLoadRound(staff, pool, round, true, customerSequence);
         }
     }
 
@@ -109,7 +110,8 @@ class OrderExportIT {
         }
     }
 
-    private void exportLoadRound(Client staff, com.zaxxer.hikari.HikariPoolMXBean pool, int round, boolean withExport) throws Exception {
+    private void exportLoadRound(Client staff, com.zaxxer.hikari.HikariPoolMXBean pool, int round, boolean withExport,
+            AtomicInteger customerSequence) throws Exception {
         var writes = new ConcurrentLinkedQueue<Long>();
         var reads = new ConcurrentLinkedQueue<Long>();
         var exports = new ConcurrentLinkedQueue<Long>();
@@ -121,8 +123,11 @@ class OrderExportIT {
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         try (var workers = Executors.newVirtualThreadPerTaskExecutor();
              var scheduler = Executors.newScheduledThreadPool(1)) {
-            var writeRate = scheduler.scheduleAtFixedRate(() -> workers.submit(() -> sample(writes, errors, "create", 201,
-                    () -> staff.request("POST", "/api/orders", create("2026-10-17")))), 0, 250, TimeUnit.MILLISECONDS);
+            // Each timed write represents an independent customer placing an ordinary order.
+            var writeRate = scheduler.scheduleAtFixedRate(() -> workers.submit(() -> sample(writes, errors, "create", 201, () -> {
+                String phone = String.format(Locale.ROOT, "139%08d", customerSequence.incrementAndGet());
+                return staff.request("POST", "/api/orders", create("2026-10-17", phone));
+            })), 0, 250, TimeUnit.MILLISECONDS);
             var readRate = scheduler.scheduleAtFixedRate(() -> workers.submit(() -> sample(reads, errors, "workbench", 200,
                     () -> staff.request("GET", "/api/orders/workbench/cards?date=" + LOAD_DATE, null))), 0, 125, TimeUnit.MILLISECONDS);
             var pending = scheduler.scheduleAtFixedRate(() -> {
@@ -163,11 +168,20 @@ class OrderExportIT {
 
     @FunctionalInterface private interface LoadRequest { HttpResponse<byte[]> run() throws Exception; }
 
-    private static void sample(Queue<Long> samples, Queue<String> errors, String name, int expected, LoadRequest request) {
+    private void sample(Queue<Long> samples, Queue<String> errors, String name, int expected, LoadRequest request) {
         long start = System.nanoTime();
         try {
             var response = request.run();
-            if (response.statusCode() != expected) errors.add(name + " HTTP " + response.statusCode());
+            if (response.statusCode() != expected) {
+                String code = "";
+                try {
+                    var result = body(response);
+                    if (result != null && result.path("code").isTextual()) code = " " + result.path("code").asText();
+                } catch (IOException ignored) {
+                    // Preserve the HTTP status when the server returns a non-JSON error.
+                }
+                errors.add(name + " HTTP " + response.statusCode() + code);
+            }
             else samples.add(System.nanoTime() - start);
         } catch (Exception error) { errors.add(name + " " + error.getClass().getSimpleName()); }
     }
@@ -1175,7 +1189,10 @@ class OrderExportIT {
     private static String filename(JsonNode order) { return order.path("orderNo").asText() + ".xlsx"; }
     private static Map<String, Object> range() { return Map.of("from", "2026-10-01", "to", "2026-11-01"); }
     private static Map<String, Object> create(String date) {
-        return Map.of("customer", Map.of("customerName", "客户", "phone", "13800000000"), "totalAmountCents", 12345,
+        return create(date, "13800000000");
+    }
+    private static Map<String, Object> create(String date, String phone) {
+        return Map.of("customer", Map.of("customerName", "客户", "phone", phone), "totalAmountCents", 12345,
                 "fulfillment", Map.of("type", "DELIVERY", "address", "地址", "requestedReceiveDate", date, "plannedHandoffAt", date + "T10:00:00+08:00"),
                 "items", List.of(Map.of("name", "蛋糕", "quantity", 1, "unitPriceCents", 10000, "attributes", Map.of("size", "8", "nested", List.of(Map.of("flavor", "草莓")))),
                         Map.of("name", "纸杯", "quantity", 6)));

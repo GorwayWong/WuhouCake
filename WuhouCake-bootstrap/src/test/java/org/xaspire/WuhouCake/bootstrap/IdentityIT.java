@@ -77,6 +77,26 @@ class IdentityIT {
         java.nio.file.Files.deleteIfExists(SERVER_STATUS);
         java.nio.file.Files.deleteIfExists(SERVER_STATUS.getParent());
     }
+    @Test void employeePageKeepsItsTotalWhenAnEmployeeIsArchivedDuringTheRead() throws Exception {
+        Browser admin = administrator();
+        String id = provision(admin, "0002", "STAFF").at("/data/account/accountId").asText();
+        String path = "/api/admin/employees?employeeNumber=0002&status=ACTIVE&page=1&size=1";
+        doAnswer(read -> {
+            assertEquals(200, admin.request("POST", "/api/admin/employees/" + id + "/archive", null).status);
+            return read.callRealMethod();
+        }).doCallRealMethod().when(accounts).count(any());
+
+        var before = admin.request("GET", path, null);
+        assertEquals(200, before.status);
+        assertEquals(id, before.body.at("/data/items/0/accountId").asText());
+        assertEquals(1, before.body.at("/data/total").asInt());
+
+        var after = admin.request("GET", path, null);
+        assertEquals(200, after.status);
+        assertEquals(0, after.body.at("/data/items").size());
+        assertEquals(0, after.body.at("/data/total").asInt());
+    }
+
     @Test void accountLifecycleAndAuthorizationAreEnforced() throws Exception {
         Browser admin = administrator();
         var created = provision(admin, "0002", "STAFF");

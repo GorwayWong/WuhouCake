@@ -143,9 +143,9 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
             var info = sheet(book, "订单信息", "项目", "内容");
             info.setColumnWidth(0, 22 * 256); info.setColumnWidth(1, 64 * 256);
             row(info, "订单号", order.orderNo());
-            row(info, "订单状态", order.deletion() == null ? label(order.status()) : "已删除");
+            row(info, "订单状态", order.deletion() == null ? OrderExportStatus.order(order.status(), plan.type().name()) : "已删除");
             if (order.deletion() != null) {
-                row(info, "删除前状态", label(order.status()));
+                row(info, "删除前状态", OrderExportStatus.order(order.status(), plan.type().name()));
                 row(info, "删除时间", time(order.deletion().deletedAt())); row(info, "删除员工", order.deletion().employeeName());
                 row(info, "删除原因", order.deletion().reason());
             }
@@ -167,7 +167,7 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
             for (var item : order.activeItems()) {
                 itemNames.put(item.itemId(), "商品 " + (++sequence) + " · " + item.name());
                 row(items, sequence, item.name(), label(item.productType()), item.quantity(),
-                        CakeSpecifications.historicalSpecification(specifications(item.attributes()), item.unitPriceCents(), item.memberPriceCents()), label(item.productionStatus()));
+                        CakeSpecifications.historicalSpecification(specifications(item.attributes()), item.unitPriceCents(), item.memberPriceCents()), OrderExportStatus.item(item.productionStatus()));
             }
             var notes = sheet(book, "工作备注", "所属商品", "备注内容", "记录员工", "记录时间");
             notes.setColumnWidth(1, 64 * 256);
@@ -247,14 +247,11 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
     private static String label(String code) {
         if (code == null || code.isBlank()) return "未填写";
         return switch (code) {
-            case "CAKE_BASE" -> "出胚"; case "LAYER" -> "夹层"; case "FROSTING" -> "抹面"; case "DECORATING" -> "装饰";
-            case "WAITING_DELIVERY" -> "待配送"; case "COMPLETED" -> "已配送"; case "CANCELLED" -> "已取消";
             case "UNIONPAY" -> "银联"; case "MEMBER_CARD" -> "扣卡"; case "BANK_TRANSFER" -> "对公转账"; case "SERVICE_WECHAT" -> "客服微信"; case "CASH" -> "现金";
             case "WECHAT_PAY" -> "微信小程序"; case "DOUYIN_GROUP_BUY" -> "抖音团购"; case "MEITUAN_GROUP_BUY" -> "美团团购";
             case "PAID" -> "已付款"; case "UNPAID" -> "未付款";
             case "DELIVERY" -> "配送上门"; case "PICKUP" -> "门店自提";
 case "CAKE", "DONUT", "CUPCAKE", "BREAD", "DRINK", "OTHER", "TEA_BREAK", "COOKIE", "SNACK", "READY_BAKERY" -> ProductCategories.label(code);
-            case "NOT_STARTED" -> "未开始"; case "IN_PROGRESS" -> "制作中";
             default -> code;
         };
     }

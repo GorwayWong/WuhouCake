@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.xaspire.WuhouCake.audit.api.facade.AuditFacade;
 import org.xaspire.WuhouCake.identity.api.facade.IdentityFacade;
@@ -170,7 +171,7 @@ public class IdentityService implements IdentityFacade {
         accountChange("identity.account_created", actor, null, account);
         return new Provisioned(view(account), password);
     }
-    @Override @Transactional(readOnly = true)
+    @Override @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<AccountView> employees(Search query) {
         administrator();
         AccountValues.pagination(query.page(), query.size());

@@ -7,6 +7,7 @@ let sequence = 0;
 
 export async function openTestContext(browser, options) {
   const context = await browser.newContext(options);
+  await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   if (traceDirectory) {
     await context.tracing.start({ screenshots: true, snapshots: true });
     traced.add(context);

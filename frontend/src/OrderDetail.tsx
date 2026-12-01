@@ -11,7 +11,7 @@ import { readCalendarView } from './calendarView';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, CaretDown, Check, CheckCircle, Clock, NotePencil, ListBullets, Plus, Trash, XCircle } from '@phosphor-icons/react';
-import { api, ApiError, creationResultUnknown, readOrderDetail, isReadDenied, readQuery, writeRequest } from './api';
+import { ApiError, creationResultUnknown, readOrderDetail, isReadDenied, readQuery, writeRequest } from './api';
 import { synchronize } from './realtime';
 import { randomUUID } from './uuid';
 import { readPendingNotes, savePendingNote, clearPendingNote } from './pendingNote';
@@ -86,12 +86,12 @@ function ActivityFeed({ id, type, items, preview = false }: { id: string; type?:
 }
 
 function useOrderDetail(id: string) {
-  const { data, error, isPending, refetch } = useQuery({
+  const { data, error, isPending, isFetching, refetch } = useQuery({
     queryKey: ['order', id, 'detail'], queryFn: ({ signal }) => readOrderDetail(id, signal),
   });
   return data && 'denied' in data
-    ? { data: undefined, error: data.denied, isPending, refetch }
-    : { data, error, isPending, refetch };
+    ? { data: undefined, error: data.denied, isPending, isFetching, refetch }
+    : { data, error, isPending, isFetching, refetch };
 }
 
 export function OrderHistory({ account, id, initialType, returnToCalendar }: { account?: Account; id: string; initialType?: string; returnToCalendar?: string }) {
@@ -142,6 +142,37 @@ function ProductionProductFields({ item, completion, compact }: { item: Detail['
     </>}
     {fields['规格'] && <div className="wide"><dt>商品备注</dt><dd className="product-spec-text">{fields['规格']}</dd></div>}
   </dl>;
+}
+
+function OrderActionConfirmation({ action, order, reason, setReason, disabled, writing, onConfirm, children }: {
+  action: 'cancel' | 'delete'; order: Detail; reason: string; setReason: (reason: string) => void;
+  disabled: boolean; writing: boolean; onConfirm: (expectedVersion: number, reason: string) => void; children?: ReactNode;
+}) {
+  const [expectedVersion, setExpectedVersion] = useState<number | null>(null);
+  const open = expectedVersion !== null;
+  const stale = open && expectedVersion !== order.version;
+  const verb = action === 'cancel' ? '取消' : '删除';
+  return <section className="cancel-section">
+    <button type="button" className="danger-button" disabled={disabled} aria-expanded={open}
+      onClick={() => setExpectedVersion(open ? null : order.version)}>{verb}订单</button>
+    {open && <form onSubmit={event => {
+      event.preventDefault();
+      if (disabled || stale || !reason.trim()) return;
+      if (action === 'delete' && !window.confirm(`确认删除订单 #${order.orderNo}？将退出工作台和经营统计，恢复前仅可在已删除订单中查询。`)) return;
+      onConfirm(expectedVersion, reason.trim());
+    }}>
+      {children}
+      <label>{verb}原因{action === 'cancel'
+        ? <input value={reason} onChange={event => setReason(event.target.value)} required disabled={writing} />
+        : <textarea value={reason} maxLength={1000} required disabled={writing} onChange={event => setReason(event.target.value)} />}</label>
+      {stale && <div className="notice" role="status">
+        <p>订单已有更新，请核对当前订单后再确认{verb}。</p>
+        <button type="button" className="secondary" disabled={disabled}
+          onClick={() => setExpectedVersion(order.version)}>已核对，继续{verb}</button>
+      </div>}
+      <button className="danger-button" disabled={disabled || stale || !reason.trim()}>确认{verb}订单</button>
+    </form>}
+  </section>;
 }
 
 export function OrderDetail({ account, id, returnToCalendar, returnToOrders = false, onEditDirtyChange, onWritingChange }: { account?: Account; id: string; returnToOrders?: boolean; returnToCalendar?: string; onEditDirtyChange: (dirty: boolean) => void; onWritingChange: (pending: boolean) => void }) {
@@ -222,10 +253,12 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     return () => window.removeEventListener('storage', updateNotes);
   }, [noteKey]);
   const [reason, setReason] = useState('');
-  const [showCancel, setShowCancel] = useState(false);
-  const [showDelete, setShowDelete] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
   const [message, setMessage] = useState('');
+  const [readsBeforeUnknownWrite, setReadsBeforeUnknownWrite] = useState<number | 'checked' | null>(null);
+  const detailKey = ['order', id, 'detail'] as const;
+  const needsFreshDetail = typeof readsBeforeUnknownWrite === 'number';
+  const detailReads = client.getQueryState(detailKey)?.dataUpdateCount ?? 0;
   const [editing, setEditing] = useState<{ kind: 'information' | 'item' | 'amount'; order: Detail; itemId?: string; reopened?: Detail; compactPayment?: boolean } | null>(null);
   const imageActions = useRef<EditImageActions | null>(null);
   const { session: imageSession, ready: imageSessionReady } = useEditImageSession(account?.accountId || '', id);
@@ -241,10 +274,15 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const imageWritingChange = useCallback((pending: boolean) => { setImageWriting(pending); }, [onWritingChange]);
   const exportWritingChange = useCallback((pending: boolean) => { setExportWriting(pending); }, [onWritingChange]);
   const page = useRef<object | null>(null);
+  const discardUnverifiedDetailOnLeave = useRef(false);
   useEffect(() => {
     page.current = {};
-    return () => { page.current = null; onWritingChange(false); };
-  }, [onWritingChange]);
+    return () => {
+      page.current = null;
+      if (discardUnverifiedDetailOnLeave.current) client.removeQueries({ queryKey: ['order', id, 'detail'], exact: true });
+      onWritingChange(false);
+    };
+  }, [client, id, onWritingChange]);
   const removeNoteFromView = (requestId: string) => {
     setStoredNotes(readPendingNotes(noteKey));
     setMemoryNotes(notes => notes.filter(record => record.requestId !== requestId));
@@ -253,16 +291,18 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     retry: false,
     mutationFn: async ({ path, body, method = 'POST', noteRequest, addition }: { path: string; body: unknown; method?: string; noteRequest?: PendingNote; keepEditing?: boolean; addition?: { key: string; itemId: string } }) => {
       if (['information', '', 'items', 'images-only'].includes(path)) await imageActions.current?.validate();
-      if (path === 'images-only') return api<Detail>(`/orders/${id}`);
-      if (noteRequest) { await api(`/orders/${id}/notes`, { method, body, headers: { 'Idempotency-Key': noteRequest.requestId } }); return null; }
-      if (addition) return writeRequest<Detail>(`/orders/${id}/items`, {
-        method: 'POST', body, signal: new AbortController().signal, headers: { 'Idempotency-Key': addition.key },
+      const signal = new AbortController().signal;
+      if (path === 'images-only') return readQuery<Detail>(`/orders/${id}`, signal);
+      const key = noteRequest?.requestId ?? addition?.key;
+      const result = await writeRequest<Detail | null>(`/orders/${id}${path ? `/${path}` : ''}`, {
+        method, body, signal, headers: key ? { 'Idempotency-Key': key } : undefined,
       });
-      return api<Detail>(`/orders/${id}${path ? `/${path}` : ''}`, { method, body });
+      return noteRequest ? null : result;
     },
     onMutate: () => {
       if (!page.current) throw new DOMException('Aborted', 'AbortError');
       setMessage('');
+      setReadsBeforeUnknownWrite(null);
       const current = client.getQueryData<OrderDetailRead>(['order', id, 'detail']);
       return { page: page.current, previous: current && !('denied' in current) ? current : undefined };
     },
@@ -317,8 +357,8 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
         else setMessage('其他资料已保存，金额输入已保留。');
       }
       if (variables.noteRequest) removeNoteFromView(variables.noteRequest.requestId);
-      if (variables.path === 'cancel') { setReason(''); setShowCancel(false); }
-      if (variables.path === 'delete') { setDeleteReason(''); setShowDelete(false); setMessage('订单已删除，可在已删除订单中查询。'); }
+      if (variables.path === 'cancel') setReason('');
+      if (variables.path === 'delete') { setDeleteReason(''); setMessage('订单已删除，可在已删除订单中查询。'); }
       if (variables.path === 'restore') setMessage('订单已恢复。');
       await synchronize(client, id);
       if (context.page === page.current && isSingleJobDecorator && variables.path === 'production-actions'
@@ -337,18 +377,17 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
           setNote(variables.noteRequest.content); setItemId(variables.noteRequest.itemId || '');
           removeNoteFromView(variables.noteRequest.requestId);
         }
+        if (variables.path !== 'images-only' && creationResultUnknown(error)) {
+          discardUnverifiedDetailOnLeave.current = true;
+          setReadsBeforeUnknownWrite(client.getQueryState(detailKey)?.dataUpdateCount ?? 0);
+          void synchronize(client, id);
+          return;
+        }
         await synchronize(client, id);
         if (context?.page !== page.current) return;
-        if (variables.path === 'restore' && creationResultUnknown(error)) {
-          const latest = client.getQueryState<OrderDetailRead>(['order', id, 'detail']);
-          if (latest?.status === 'success' && latest.data && !('denied' in latest.data) && !latest.data.deletion && !latest.data.deleted) {
-            setMessage('订单已恢复。');
-            mutation.reset();
-          }
-        }
         if (variables.path === 'production-actions' && (variables.body as { action?: string }).action === 'COMPLETE_DECORATION'
           && error instanceof ApiError && ['OTHER_ITEMS_INCOMPLETE', 'CONCURRENT_MODIFICATION'].includes(error.code)) {
-          const refreshed = client.getQueryState<OrderDetailRead>(['order', id, 'detail']);
+          const refreshed = client.getQueryState<OrderDetailRead>(detailKey);
           if (refreshed?.status === 'success' && refreshed.data && !('denied' in refreshed.data) && refreshed.data.status === 'DECORATING'
             && !refreshed.data.deleted && !refreshed.data.deletion && showIncompleteItems(refreshed.data)) setHandledGateError(error);
         }
@@ -358,6 +397,23 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       if (variables.noteRequest) noteSending.current = false;
     },
   });
+  const restoreVersion = mutation.variables?.path === 'restore'
+    ? (mutation.variables.body as { expectedVersion: number }).expectedVersion : undefined;
+  const resetMutation = mutation.reset;
+  useEffect(() => {
+    if (typeof readsBeforeUnknownWrite !== 'number' || detailReads <= readsBeforeUnknownWrite ||
+      detail.isFetching || !detail.data || detail.error) return;
+    discardUnverifiedDetailOnLeave.current = false;
+    if (restoreVersion !== undefined && access.delete && access.deleted && detail.data.orderId === id &&
+      detail.data.version > restoreVersion && !detail.data.deletion && !detail.data.deleted) {
+      setMessage('订单已恢复。');
+      setReadsBeforeUnknownWrite(null);
+      resetMutation();
+    } else {
+      setReadsBeforeUnknownWrite('checked');
+    }
+  }, [readsBeforeUnknownWrite, detailReads, detail.isFetching, detail.data, detail.error, restoreVersion,
+    id, access.delete, access.deleted, resetMutation]);
   const writing = mutation.isPending || imageWriting || exportWriting || discardingImages;
   useEffect(() => { onWritingChange(writing); }, [writing, onWritingChange]);
   const canReturnAfterDecoration = isSingleJobDecorator && !editDirty && !editing && !reason.trim()
@@ -396,7 +452,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     setSelectedProductId(product.itemId);
   };
   const busy = discardingImages || mutation.isPending || Boolean(editing) || imageDraft || imageWriting || exportWriting;
-  const blocked = busy || readOnly;
+  const blocked = busy || readOnly || needsFreshDetail;
   const publishNote = (retry?: PendingNote) => {
     if (blocked || noteSending.current) return;
     const content = note.trim();
@@ -428,7 +484,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     if (imageActions.current?.hasImages()) await mutation.mutateAsync({ path: 'images-only', body: {}, method: 'GET', keepEditing });
     else if (!keepEditing && !await cancelEdit()) throw new Error('Could not close order editor');
   };
-  const editorBusy = mutation.isPending || imageWriting || discardingImages || readOnly;
+  const editorBusy = needsFreshDetail || mutation.isPending || imageWriting || discardingImages || readOnly;
   const draftAccess = [access.customer, access.amounts, access.phone, access.ordering] as const;
   const draftScope = editing ? editDraftKey(account.accountId, id, editing.kind, editing.itemId, draftAccess) : '';
   const canViewLockedDrafts = !editing && (order.deletion ? access.deleted : !readOnly && canEditProducts)
@@ -534,12 +590,12 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       <span>{currentComplete ? '已完成' : '未完成'}</span>
     </label>
   );
-  const images = <OrderImages key={id} order={order} itemId={currentProduct?.itemId} accountId={account?.accountId || ''} canUpload={hasPermissions(account, 'ORDER_IMAGE_UPLOAD')} canDelete={hasPermissions(account, 'ORDER_IMAGE_DELETE')} productionView={access.productionView} hideImageManagement={isSingleJobDecorator} compact ownerSession={imageSessionReady ? imageSession.current : undefined} editSession={editing ? imageSession.current : undefined} editActions={imageActions} recover={!readOnly && canEditInformation ? session => { imageSession.current = session; setEditing({ kind: 'information', order }); mutation.reset(); } : undefined} blocked={mutation.isPending || discardingImages || Boolean(editing?.kind === 'item' && !editing.itemId) || exportWriting || readOnly || informationEditRevoked} onDraftChange={imageDraftChange} onWritingChange={imageWritingChange} />;
+  const images = <OrderImages key={id} order={order} itemId={currentProduct?.itemId} accountId={account?.accountId || ''} canUpload={hasPermissions(account, 'ORDER_IMAGE_UPLOAD')} canDelete={hasPermissions(account, 'ORDER_IMAGE_DELETE')} productionView={access.productionView} hideImageManagement={isSingleJobDecorator} compact ownerSession={imageSessionReady ? imageSession.current : undefined} editSession={editing ? imageSession.current : undefined} editActions={imageActions} recover={!readOnly && canEditInformation ? session => { imageSession.current = session; setEditing({ kind: 'information', order }); mutation.reset(); } : undefined} blocked={needsFreshDetail || mutation.isPending || discardingImages || Boolean(editing?.kind === 'item' && !editing.itemId) || exportWriting || readOnly || informationEditRevoked} onDraftChange={imageDraftChange} onWritingChange={imageWritingChange} />;
   const paid = order.paymentStatus === 'PAID';
   const canRecordPayment = hasPermissions(account, 'ORDER_AMOUNT_READ', 'ORDER_PAYMENT_UPDATE');
   const editingManualAmount = order.pricingMode !== 'ITEM_SUM' && canEditInformation && informationEditing;
   const reversalBlocked = editingManualAmount
-    ? readOnly || discardingImages || mutation.isPending || imageWriting || exportWriting
+    ? needsFreshDetail || readOnly || discardingImages || mutation.isPending || imageWriting || exportWriting
     : blocked;
   const updatePayment = (paymentMethod: string) => mutation.mutate({
     path: 'payment-status', method: 'PATCH',
@@ -619,7 +675,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       <div className="badges"><Status order={order} />{access.amounts && <Payment status={order.paymentStatus} />}</div>
     </div>
     {access.customer && <CustomerOrderOrigin orderId={id} />}
-    {order.deletion && <div className="notice" role="status"><p>已删除 · {time(order.deletion.deletedAt, true)} · {order.deletion.employeeName}</p><p>删除原因：{order.deletion.reason}</p><p>恢复前不参与工作台和经营统计。</p>{access.delete && access.deleted && <button type="button" className="secondary" disabled={mutation.isPending || imageWriting || discardingImages || exportWriting || Boolean(editing)} onClick={() => {
+    {order.deletion && <div className="notice" role="status"><p>已删除 · {time(order.deletion.deletedAt, true)} · {order.deletion.employeeName}</p><p>删除原因：{order.deletion.reason}</p><p>恢复前不参与工作台和经营统计。</p>{access.delete && access.deleted && <button type="button" className="secondary" disabled={needsFreshDetail || mutation.isPending || imageWriting || discardingImages || exportWriting || Boolean(editing)} onClick={() => {
       const payment = order.paymentStatus === 'PAID' ? '已付款' : order.paymentStatus === 'UNPAID' ? '未付款' : '付款状态不可见';
       const status = statusLabel({ ...order, deletion: null, deleted: false });
       if (window.confirm(`确认恢复订单 #${order.orderNo}？将按「${status}」恢复，付款状态为「${payment}」。`))
@@ -631,13 +687,18 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       <button type="button" className="secondary" disabled={mutation.isPending || imageWriting || discardingImages} onClick={closeLockedEditor}>关闭编辑草稿</button>
     </div>}
     <ErrorNotice error={detail.error} retry={() => void detail.refetch()} />
+    {readsBeforeUnknownWrite !== null && <div className="notice" role="status">
+      {needsFreshDetail ? <>保存结果待核对，请先重新读取订单。你可以离开此页。
+        <button type="button" className="text-button" disabled={detail.isFetching} onClick={() => void synchronize(client, id)}>重新读取订单</button>
+      </> : <>已重新读取订单，请核对当前资料和操作记录后再操作。</>}
+    </div>}
     {canViewLockedDrafts && <LockedOrderDrafts accountId={account.accountId} order={order} access={draftAccess} canViewItems={access.business} />}
     <div className="feedback" aria-live="polite">{message && (!itemMutation || canEditItems(order)) && <div className="notice success"><CheckCircle />{message}<button type="button" className="text-button" aria-label="关闭操作提示" onClick={() => setMessage('')}>关闭</button></div>}<ErrorNotice error={mutation.error === handledGateError || editing || (mutation.variables?.noteRequest && pendingNotes.some(record => record.requestId === mutation.variables?.noteRequest?.requestId)) ? null : mutation.error} /></div>
     <div className="detail-summary">{unknownStatus && <p className="notice" role="alert">页面暂不识别此订单状态，订单仍可查看。请保存当前内容后刷新页面，更新前暂停业务操作。</p>}
     <section className="panel detail-status production-summary"><div className="section-heading"><h2><Clock />制作摘要</h2><span className="muted">{order.items.length} 项 · {order.items.reduce((sum, item) => sum + item.quantity, 0)} 件</span></div>
       <OrderProgress order={order} />
       <div className="actions">
-        {previous && hasPermissions(account, ...previous.permissions) && <button className="secondary" disabled={mutation.isPending || imageDraft || imageWriting || exportWriting || Boolean(editing && !(previous.action === 'REOPEN_PRODUCTION' && editing.kind === 'item'))} onClick={moveBack}><ArrowLeft />{previous.label}</button>}
+        {previous && hasPermissions(account, ...previous.permissions) && <button className="secondary" disabled={needsFreshDetail || mutation.isPending || imageDraft || imageWriting || exportWriting || Boolean(editing && !(previous.action === 'REOPEN_PRODUCTION' && editing.kind === 'item'))} onClick={moveBack}><ArrowLeft />{previous.label}</button>}
         {production && canUpdateProduction && (
           <button ref={productionButton} className="primary" disabled={blocked} onClick={() => {
             if (production === 'COMPLETE_DECORATION' && showIncompleteItems(order)) return;
@@ -761,8 +822,14 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     {order.status === 'CANCELLED' && <Empty>{access.history ? '订单已取消，历史记录保留。' : '订单已取消，制作资料保留。'}</Empty>}
     {!frontDeskView && paymentView}
     {access.history && <details className="panel operation-history" aria-label="操作记录"><summary>操作记录</summary><div className="section-heading"><h2><ListBullets />最近操作记录</h2><a className="text-button" href={orderHref(id, returnToCalendar, undefined, true)}>全部操作记录<ArrowRight /></a></div><ActivityFeed id={id} items={order.items} preview /></details>}
-    {!isSingleJobDecorator && hasPermissions(account, 'ORDER_CANCEL') && !readOnly && !['COMPLETED', 'CANCELLED'].includes(order.status) && <section className="cancel-section"><button className="danger-button" disabled={blocked} onClick={() => setShowCancel(!showCancel)} aria-expanded={showCancel}>取消订单</button>{showCancel && <form onSubmit={event => { event.preventDefault(); if (!blocked) mutation.mutate({ path: 'cancel', body: { expectedVersion: order.version, reason: reason.trim() } }); }}>{access.amounts && paid && <p className="form-help">此订单已登记付款，取消后请在线下核对款项。</p>}<label>取消原因<input value={reason} onChange={event => setReason(event.target.value)} required disabled={mutation.isPending} /></label><button className="danger-button" disabled={blocked || !reason.trim()}>确认取消订单</button></form>}</section>}
-    {access.delete && !readOnly && <section className="cancel-section"><button type="button" className="danger-button" disabled={blocked} aria-expanded={showDelete} onClick={() => setShowDelete(value => !value)}>删除订单</button>{showDelete && <form onSubmit={event => { event.preventDefault(); if (!blocked && deleteReason.trim() && window.confirm(`确认删除订单 #${order.orderNo}？将退出工作台和经营统计，恢复前仅可在已删除订单中查询。`)) mutation.mutate({ path: 'delete', body: { expectedVersion: order.version, reason: deleteReason.trim() } }); }}><label>删除原因<textarea value={deleteReason} maxLength={1000} required disabled={mutation.isPending} onChange={event => setDeleteReason(event.target.value)} /></label><button className="danger-button" disabled={blocked || !deleteReason.trim()}>确认删除订单</button></form>}</section>}
+    {!isSingleJobDecorator && hasPermissions(account, 'ORDER_CANCEL') && !readOnly && !['COMPLETED', 'CANCELLED'].includes(order.status) &&
+      <OrderActionConfirmation key="cancel" action="cancel" order={order} reason={reason} setReason={setReason} disabled={blocked} writing={mutation.isPending}
+        onConfirm={(expectedVersion, reason) => mutation.mutate({ path: 'cancel', body: { expectedVersion, reason } })}>
+        {access.amounts && paid && <p className="form-help">此订单已登记付款，取消后请在线下核对款项。</p>}
+      </OrderActionConfirmation>}
+    {access.delete && !readOnly &&
+      <OrderActionConfirmation key="delete" action="delete" order={order} reason={deleteReason} setReason={setDeleteReason} disabled={blocked} writing={mutation.isPending}
+        onConfirm={(expectedVersion, reason) => mutation.mutate({ path: 'delete', body: { expectedVersion, reason } })} />}
     {isDecorator && (frontDeskView || access.productionView) && <section className="panel" aria-labelledby="order-contact-title">
       <div className="section-heading"><h2 id="order-contact-title">客户与交接</h2></div>
       <dl className={frontDeskView ? 'front-order-grid' : 'production-order-fields production-order-contact'}>{orderContactFields}</dl>
