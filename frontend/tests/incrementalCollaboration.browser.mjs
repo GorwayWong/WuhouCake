@@ -83,7 +83,7 @@ test('远端付款锁住金额草稿，普通资料只提交非金额，撤销�
         model.order = { ...model.order, version: model.order.version + 1 };
         return route.fulfill({ status: 409, json: { success: false, code: 'CONCURRENT_MODIFICATION' } });
       }
-      model.order = { ...model.order, ...body, version: model.order.version + 1 };
+      model.order = { ...model.order, ...body, paymentMethod: 'UNPAID', paidAt: null, version: model.order.version + 1 };
       return route.fulfill({ json: { success: true, data: model.order } });
     });
     await context.route(`**/api/orders/${orderId}/customer-origin`, route => route.fulfill({ json: { success: true, data: null } }));
@@ -125,7 +125,9 @@ test('远端付款锁住金额草稿，普通资料只提交非金额，撤销�
     await reverse.click();
     await page.getByRole('button', { name: '核对后继续编辑', exact: true }).click();
     assert.equal(await page.locator('#edit-totalAmount').inputValue(), 'not-money');
-    assert.deepEqual(reversals, [2, 3].map(expectedVersion => ({ expectedVersion, paymentStatus: 'UNPAID', paymentMethod: 'UNPAID' })));
+    assert.deepEqual(reversals, [2, 3].map(expectedVersion => ({ expectedVersion, paymentStatus: 'UNPAID', paymentMethods: [] })));
+    assert.deepEqual(model.order.paymentMethods, []);
+    assert.equal(model.order.paidAt, null);
     await page.locator('#edit-totalAmount').fill('150');
     model.order = { ...model.order, version: 5, paymentStatus: 'PAID', paymentMethod: 'CASH' };
     await page.clock.fastForward(31_000); await page.getByRole('button', { name: '核对后继续编辑', exact: true }).click();
@@ -174,7 +176,7 @@ for (const automatic of [true, false]) test(`仅保存其他资料后保留${aut
     await context.route(`**/api/orders/${orderId}/payment-status`, route => {
       const body = route.request().postDataJSON();
       assert.equal(body.expectedVersion, model.order.version);
-      model.order = { ...model.order, paymentStatus: body.paymentStatus, paymentMethod: body.paymentMethod, version: model.order.version + 1 };
+      model.order = { ...model.order, paymentStatus: body.paymentStatus, paymentMethods: body.paymentMethods, paymentMethod: 'UNPAID', paidAt: null, version: model.order.version + 1 };
       return route.fulfill({ json: { success: true, data: model.order } });
     });
     await page.clock.install();

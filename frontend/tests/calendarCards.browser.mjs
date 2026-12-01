@@ -285,3 +285,60 @@ test('高峰日滚动加载，失败可重试且首批卡片和全日数量仍�
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+for (const scenario of ['第二行核款', '末页核款', '未填写金额', '只读账号']) {
+  test('手机未付款明细入口：' + scenario, async () => {
+    const { context, page, model } = await createOrderFixture(browser, base);
+    const date = '2026-11-20';
+    const lastPage = scenario === '末页核款';
+    const missingAmount = scenario === '未填写金额';
+    const readOnly = scenario === '只读账号';
+    const amount = missingAmount ? null : 8800;
+    const target = { orderId, orderNo: 'TEST-088', calendarDate: date, paymentStatus: 'UNPAID', status: 'CAKE_BASE',
+      amountCents: amount === null ? null : String(amount) };
+    const others = Array.from({ length: lastPage ? 10 : 1 }, (_, i) => ({ ...target, orderId: crypto.randomUUID(), orderNo: 'OTHER-' + i }));
+    try {
+      model.permissions = ['ORDER_READ', 'ORDER_AMOUNT_READ', 'ORDER_BUSINESS_DETAILS_READ', ...(readOnly ? [] : ['ORDER_PAYMENT_UPDATE'])];
+      model.order = { ...target, totalAmountCents: amount, version: 1, fulfillment: { type: 'PICKUP', requestedReceiveDate: date },
+        items: [{ itemId: crypto.randomUUID(), name: '核款蛋糕', productType: 'CAKE', quantity: 1, attributes: {}, recentNotes: [] }] };
+      await context.route('**/api/orders/workbench/payment-orders?**', route => {
+        const rows = model.order.paymentStatus === 'UNPAID' ? [...others, target] : others;
+        const requested = Number(new URL(route.request().url()).searchParams.get('page'));
+        const current = Math.min(requested, Math.ceil(rows.length / 10));
+        return route.fulfill({ json: { success: true, data: { page: current, total: rows.length, orders: rows.slice((current - 1) * 10, current * 10) } } });
+      });
+      const writes = [];
+      await context.route(`**/api/orders/${orderId}/payment-status`, route => {
+        const body = route.request().postDataJSON();
+        writes.push(body);
+        Object.assign(model.order, { paymentStatus: body.paymentStatus, paymentMethods: body.paymentMethods, version: 2 });
+        return route.fulfill({ json: { success: true, data: model.order } });
+      });
+      await page.goto(`${base}/#/payment-orders?date=${date}&kind=SHIPPING_UNPAID&page=${lastPage ? 2 : 1}`);
+      await page.reload();
+      const link = page.getByRole('link', { name: '未付款，查看订单 TEST-088', exact: true });
+      await link.scrollIntoViewIfNeeded();
+      assert.ok(await page.locator('.table-scroll').evaluate(el => el.scrollLeft > 0));
+      await link.click();
+      await page.getByText('核款蛋糕', { exact: true }).first().waitFor();
+      assert.deepEqual(writes, []);
+      const confirm = page.getByRole('button', { name: '确认已付款', exact: true });
+      if (readOnly) {
+        assert.equal(await confirm.count(), 0);
+      } else if (missingAmount) {
+        await page.getByText('请填写订单金额后再登记付款。').waitFor();
+        assert.ok(await confirm.isDisabled());
+      } else {
+        await page.getByRole('checkbox', { name: '现金', exact: true }).click();
+        await confirm.click();
+        await page.locator('.payment-panel').getByText('已付款', { exact: true }).waitFor();
+        assert.deepEqual(writes, [{ expectedVersion: 1, paymentStatus: 'PAID', paymentMethods: ['CASH'] }]);
+        await page.getByRole('link', { name: '返回付款订单列表' }).first().click();
+        await page.getByText(`共 ${others.length} 笔订单`).waitFor();
+        await page.getByText('第 1 / 1 页').waitFor();
+        assert.equal(await link.count(), 0);
+        assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('date'), date);
+      }
+    } finally { await context.close(); }
+  });
+}

@@ -175,6 +175,90 @@ class WorkflowManagementIT {
         }
     }
 
+    @Test void yinbaoPaymentCanBeRegisteredFilteredAndExportedIndependentlyOfOrderingMethod() throws Exception {
+        var input = new LinkedHashMap<>(create(a.id));
+        input.put("orderingMethod", "客服号");
+        input.put("paymentMethod", "YINBAO_PAY");
+        var first = a.data("POST", "/api/orders", input);
+        assertEquals("PAID", first.path("paymentStatus").asText());
+
+        input.put("orderingMethod", "到店");
+        input.remove("paymentMethod");
+        var second = a.data("POST", "/api/orders", input);
+        String path = "/api/orders/" + second.path("orderId").asText();
+        a.data("PATCH", path + "/payment-status", Map.of("expectedVersion", 0, "paymentStatus", "PAID", "paymentMethod", "YINBAO_PAY"));
+        var updated = a.data("GET", path, null);
+        assertEquals("到店", updated.path("orderingMethod").asText());
+        assertEquals("YINBAO_PAY", updated.path("paymentMethod").asText());
+
+        input.put("orderingMethod", "客服号");
+        input.put("paymentMethod", "CASH");
+        a.data("POST", "/api/orders", input);
+        String payment = "&paymentMethod=YINBAO_PAY";
+        String channel = "&orderingMethod=" + java.net.URLEncoder.encode("客服号", java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(2, admin.data("GET", search(payment), null).at("/totals/orderCount").asInt());
+        assertEquals(2, admin.data("GET", search(channel), null).at("/totals/orderCount").asInt());
+        var combined = admin.data("GET", search(channel + payment), null);
+        assertEquals(1, combined.at("/totals/orderCount").asInt());
+        assertEquals(first.path("orderId"), combined.at("/items/0/orderId"));
+        var summary = admin.raw("GET", search(channel + payment).replace("/api/admin/orders?", "/api/admin/orders/export?"), null);
+        var single = admin.raw("POST", path + "/exports/xlsx", null);
+        for (var response : List.of(summary, single)) {
+            assertEquals(200, response.statusCode());
+            try (var book = new XSSFWorkbook(new ByteArrayInputStream(response.body()))) {
+                var fields = new HashMap<String, String>();
+                for (var row : book.getSheetAt(0)) fields.put(row.getCell(0).toString(), row.getCell(1).toString());
+                assertEquals("银豹付", fields.get("支付方式"));
+                assertEquals(response == summary ? "客服号" : "到店", fields.get("下单方式"));
+            }
+        }
+        var zip = admin.raw("POST", "/api/admin/orders/exports/zip", Map.of("from", "2026-10-01", "to", "2026-11-01",
+                "paymentStatus", "PAID", "orderingMethod", "客服号", "paymentMethod", "YINBAO_PAY"));
+        assertEquals(200, zip.statusCode());
+        try (var archive = new java.util.zip.ZipInputStream(new ByteArrayInputStream(zip.body()))) {
+            assertTrue(archive.getNextEntry().getName().contains(first.path("orderNo").asText()));
+            assertNull(archive.getNextEntry());
+        }
+    }
+
+    @Test void mixedPaymentCountsOnceAndRetainsReceiptDate() throws Exception {
+        var input = new LinkedHashMap<>(create(a.id));
+        input.put("originalAmountCents", 20000);
+        input.put("memberAmountCents", 18000);
+        input.put("totalAmountCents", 18000);
+        input.put("paymentMethods", List.of("MEMBER_CARD", "CASH", "CASH"));
+        String requestId = UUID.randomUUID().toString();
+        var response = a.raw("POST", "/api/orders", input, requestId);
+        assertEquals(201, response.statusCode());
+        var order = json.readTree(response.body()).path("data");
+        assertEquals("多种支付方式（请刷新查看）", order.path("paymentMethod").asText());
+        input.put("paymentMethods", List.of("CASH", "MEMBER_CARD"));
+        var replay = a.raw("POST", "/api/orders", input, requestId);
+        assertEquals(order.path("orderId"), json.readTree(replay.body()).at("/data/orderId"));
+        var calendar = a.data("GET", "/api/orders/workbench/payment-summary?date=2026-10-17", null);
+        assertEquals(1, calendar.at("/paid/orderCount").asInt());
+        assertEquals("18000", calendar.at("/paid/amountCents").asText());
+        String path = "/api/orders/" + order.path("orderId").asText();
+        for (String filter : List.of("", "&paymentMethod=CASH", "&paymentMethod=MEMBER_CARD")) {
+            var report = admin.data("GET", search(filter), null);
+            assertEquals(1, report.at("/totals/orderCount").asInt());
+            assertEquals("18000", report.at("/employees/0/paidAmountCents").asText());
+        }
+        var export = admin.raw("POST", path + "/exports/xlsx", null);
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(export.body()))) {
+            var fields = new HashMap<String, String>();
+            for (var row : book.getSheetAt(0)) fields.put(row.getCell(0).toString(), row.getCell(1).toString());
+            assertEquals("扣卡、现金", fields.get("支付方式"));
+        }
+        assertEquals(409, a.raw("PATCH", path + "/payment-status", Map.of("expectedVersion", 0, "paymentStatus", "PAID", "paymentMethod", "CASH")).statusCode());
+        var corrected = a.data("PATCH", path + "/payment-status", Map.of("expectedVersion", 0, "paymentStatus", "PAID", "paymentMethods", List.of("MEMBER_CARD", "WECHAT_PAY")));
+        assertEquals(order.path("paidAt"), corrected.path("paidAt"));
+        assertEquals(0, admin.data("GET", search("&paymentMethod=CASH"), null).at("/totals/orderCount").asInt());
+        var revoked = a.data("PATCH", path + "/payment-status", Map.of("expectedVersion", 1, "paymentStatus", "UNPAID", "paymentMethods", List.of()));
+        assertEquals(0, revoked.path("paymentMethods").size());
+        assertTrue(revoked.path("paidAt").isNull());
+    }
+
     @Test void paymentMethodFiltersDistinguishLegacyPaymentsAndDeliveryOrders() throws Exception {
         var cash = new LinkedHashMap<>(create(a.id));
         cash.put("paymentMethod", "CASH");
@@ -759,6 +843,7 @@ class WorkflowManagementIT {
         var command = new LinkedHashMap<>(create(b.id));
         command.put("customer", Map.of("customerName", "隐私客户", "phone", "13900000000", "memberPhone", "13811112222", "buyerName", "隐私订购人"));
         command.put("orderingMethod", "到店");
+        command.put("paymentMethods", List.of("CASH", "MEMBER_CARD"));
         var order = a.data("POST", "/api/orders", command); String id = order.path("orderId").asText();
         for (String role : List.of("STORE_MANAGER", "FRONT_DESK_SUPERVISOR", "FRONT_DESK_CLERK", "PASTRY_SUPERVISOR", "DECORATOR", "BAKER")) {
             var current = admin.data("GET", "/api/admin/employees?employeeNumber=A001", null).at("/items/0");
@@ -770,6 +855,8 @@ class WorkflowManagementIT {
             assertEquals(production, detail.at("/customer/customerName").isNull()); assertEquals(production, detail.at("/customer/memberPhone").isNull());
             assertEquals("隐私订购人", detail.at("/customer/buyerName").asText()); assertEquals("到店", detail.path("orderingMethod").asText());
             assertEquals(production, detail.path("totalAmountCents").isNull());
+            assertEquals(production, detail.path("paymentMethods").isNull());
+            assertEquals(production, detail.path("paymentMethod").isNull());
             assertEquals("2026-10-17", detail.at("/fulfillment/requestedReceiveDate").asText());
             if (production) {
                 assertEquals(1, a.data("GET", search(""), null).at("/totals/orderCount").asInt());

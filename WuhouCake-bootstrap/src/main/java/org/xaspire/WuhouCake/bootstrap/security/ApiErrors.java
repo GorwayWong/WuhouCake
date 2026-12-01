@@ -38,7 +38,7 @@ public class ApiErrors {
             case "IMAGE_TOO_LARGE", "IMAGE_BATCH_TOO_LARGE", "EXPORT_FILE_TOO_LARGE", "EXPORT_CONTENT_TOO_LARGE", "WORKBENCH_RESULT_TOO_LARGE" -> 413;
             case "IMAGE_PROCESSING_BUSY", "IMAGE_PROCESSING_TIMEOUT", "IMAGE_PROCESSING_UNAVAILABLE", "EXPORT_TIMEOUT" -> 503;
             case "UNSUPPORTED_IMAGE_FORMAT" -> 415;
-            case "ORDER_QUOTE_INCOMPLETE", "ORDER_PAID_AMOUNT_LOCKED", "SUBMISSION_ITEM_ID_CONFLICT", "ITEM_ID_CONFLICT", "IMAGE_UPLOAD_REMOVED", "ORDER_DELETED", "PACKAGE_NAME_CONFLICT", "PACKAGE_CREATION_CONFLICT", "IDEMPOTENCY_KEY_CONFLICT", "CONCURRENT_MODIFICATION", "EXPORT_IMAGE_CHANGED", "INVALID_PRODUCTION_TRANSITION", "ORDER_NOT_EDITABLE",
+            case "ORDER_PAYMENT_CLIENT_UPDATE_REQUIRED", "ORDER_QUOTE_INCOMPLETE", "ORDER_PAID_AMOUNT_LOCKED", "SUBMISSION_ITEM_ID_CONFLICT", "ITEM_ID_CONFLICT", "IMAGE_UPLOAD_REMOVED", "ORDER_DELETED", "PACKAGE_NAME_CONFLICT", "PACKAGE_CREATION_CONFLICT", "IDEMPOTENCY_KEY_CONFLICT", "CONCURRENT_MODIFICATION", "EXPORT_IMAGE_CHANGED", "INVALID_PRODUCTION_TRANSITION", "ORDER_NOT_EDITABLE",
                     "INVALID_FULFILLMENT_TRANSITION", "ORDER_NOT_CANCELLABLE", "ORDER_IMAGE_LIMIT_EXCEEDED", "ORDER_IMAGE_COUNT_EXCEEDED", "ORDER_IMAGE_STORAGE_EXCEEDED", "ORDER_ITEM_LIMIT_EXCEEDED", "DUPLICATE_REVIEW_REQUIRED", "ORDER_CREATE_CLIENT_UPDATE_REQUIRED", "SUBMISSION_ATTRIBUTION_REFRESH_REQUIRED", "SUBMISSION_NOT_PENDING", "OTHER_ITEMS_INCOMPLETE" -> 409;
             default -> 400;
         };
@@ -48,6 +48,7 @@ public class ApiErrors {
             case "ORDER_ITEM_SPEC_TOO_LARGE" -> "当前商品规格过长，请精简后保存";
             case "ORDER_SPEC_TOO_LARGE" -> "订单内商品规格总量过大，请精简后保存";
             case "ORDER_FINISH_TOO_LATE" -> "出品时间须比取货时间至少提前 1 小时";
+            case "ORDER_PAYMENT_CLIENT_UPDATE_REQUIRED" -> "该订单使用了多种支付方式，请刷新页面后更正";
             case "ORDER_QUOTE_INCOMPLETE" -> "请填写订单金额后再登记付款";
             case "ORDER_PAID_AMOUNT_LOCKED" -> "已登记付款，请先撤销付款登记再改价";
             case "ORDER_DELETED" -> "订单已删除，请先由店长恢复后再修改";
@@ -75,7 +76,9 @@ public class ApiErrors {
             case "IMAGE_PROCESSING_UNAVAILABLE" -> "图片处理暂不可用，请稍后重试";
             default -> failure.code();
         };
-        return response(status, failure.code(), message);
+        String code = failure.code().equals("ORDER_PAYMENT_CLIENT_UPDATE_REQUIRED")
+                ? "ORDER_CREATE_CLIENT_UPDATE_REQUIRED" : failure.code();
+        return response(status, code, message);
     }
     @ExceptionHandler(TransferTimeout.class)
     ResponseEntity<ApiResponse<Void>> exportTransferTimeout(HttpServletRequest request, HttpServletResponse response) {

@@ -44,6 +44,24 @@ test('旧蛋糕草稿恢复独立报价并保留结果待确认载荷', () => {
   assert.deepEqual(restored.pending, saved.pending); assert.equal(restored.pending!.items[0].unitPriceCents, 12000);
   assert.equal(db.getItem(draftStorageKey('alice')), before);
 });
+test('v1 待确认请求保留原幂等键与单渠道载荷，恢复后再保存使用 v2', () => {
+  for (const method of ['CASH', 'UNPAID']) {
+    const slot = new OrderDraftSlot('alice', () => storage());
+    const record = freshOrderDraft('alice', '2026-11-04');
+    record.value = { ...record.value, phone: '13800000000', address: '自提', totalAmount: '180', paymentMethod: method };
+    record.value.items[0].name = '蛋糕';
+    record.pending = createOrderRequest(record.value).request!;
+    record.idempotencyKey = crypto.randomUUID();
+    const original = { ...slot.write(record), version: 1 };
+    const restored = decodeOrderDraft(JSON.stringify(original), 'alice')!;
+    assert.equal(restored.version, 2);
+    assert.equal(restored.requestId, original.requestId);
+    assert.equal(restored.idempotencyKey, original.idempotencyKey);
+    assert.equal(original.pending?.paymentMethod, method);
+    assert.deepEqual(restored.pending, original.pending);
+  }
+});
+
 test('草稿保存商品图片引用和已创建订单，不序列化文件，并兼容奶油默认来源', () => {
   const slot = new OrderDraftSlot('alice', () => storage());
   const record = freshOrderDraft('alice', '2026-11-04');
@@ -89,7 +107,7 @@ test('账号各自存储，清除草稿不会移除其他员工或其他应用�
 test('损坏、未知版本及无效嵌套结构只报告不可恢复，不自动删除', () => {
   const db = storage(), slot = new OrderDraftSlot('alice', () => db);
   const saved = slot.write(freshOrderDraft('alice', '2026-11-04'));
-  for (const raw of ['{', JSON.stringify({ ...saved, version: 2 }), JSON.stringify({ ...saved, value: { ...saved.value, items: [{}] } }),
+  for (const raw of ['{', JSON.stringify({ ...saved, version: 3 }), JSON.stringify({ ...saved, value: { ...saved.value, items: [{}] } }),
     JSON.stringify({ ...saved, editor: { ...saved.editor, feedback: { phone: {} } } }), JSON.stringify({ ...saved, pending: {} })]) {
     db.setItem(draftStorageKey('alice'), raw);
     assert.deepEqual(slot.read(), { record: null, invalid: true });

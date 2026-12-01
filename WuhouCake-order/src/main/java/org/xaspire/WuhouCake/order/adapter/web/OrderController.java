@@ -55,7 +55,7 @@ public class OrderController {
                     .body(ApiResponse.failure("ORDER_CREATE_CLIENT_UPDATE_REQUIRED", "录单页面需要更新，请刷新后继续核对原单"));
         }
         var account = (IdentityFacade.AccountView) authentication.getDetails();
-        boolean recordsPayment = command.paymentMethod() != null && !"UNPAID".equals(command.paymentMethod());
+        boolean recordsPayment = command.paymentMethods() != null && !command.paymentMethods().isEmpty() || command.paymentMethod() != null && !"UNPAID".equals(command.paymentMethod());
         requireAmountAccess(authentication, recordsPayment || command.totalAmountCents() != null
                 || command.originalAmountCents() != null || command.memberAmountCents() != null
                 || command.items().stream().anyMatch(OrderController::hasItemPrice));

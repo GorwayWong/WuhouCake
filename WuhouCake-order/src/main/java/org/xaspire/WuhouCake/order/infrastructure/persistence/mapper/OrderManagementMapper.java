@@ -26,7 +26,7 @@ public interface OrderManagementMapper {
             + "<choose><when test='filter.status == &quot;DELIVERY_VIEW&quot;'> AND " + OrderQueryMapper.DELIVERY_MATCH + "</when>"
             + "<when test='filter.status != null'> AND o.status=#{filter.status}</when></choose>"
             + "<if test='filter.status == null and !filter.includeCancelled'> AND o.status&lt;&gt;'CANCELLED'</if>"
-            + "<if test='filter.paymentMethod != null'> AND COALESCE(o.payment_method,CASE WHEN o.payment_status='PAID' THEN 'UNKNOWN' ELSE 'UNPAID' END)=#{filter.paymentMethod}</if>"
+            + "<if test='filter.paymentMethod != null'> AND (#{filter.paymentMethod}=ANY(o.payment_methods) OR (cardinality(o.payment_methods)=0 AND COALESCE(o.payment_method,CASE WHEN o.payment_status='PAID' THEN 'UNKNOWN' ELSE 'UNPAID' END)=#{filter.paymentMethod}))</if>"
             + "<if test='filter.paymentStatus != null'> AND o.payment_status=#{filter.paymentStatus}</if>"
             + "<if test='filter.fulfillmentType != null'> AND o.fulfillment_type=#{filter.fulfillmentType}</if>"
             + "<if test='filter.orderingMethod != null'> AND regexp_replace(o.ordering_method,'^[[:space:]]+|[[:space:]]+$','','g')=#{filter.orderingMethod}</if>"

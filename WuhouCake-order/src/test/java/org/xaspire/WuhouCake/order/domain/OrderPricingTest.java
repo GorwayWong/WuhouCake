@@ -18,7 +18,7 @@ class OrderPricingTest {
                 null, null, original, member, method);
     }
     @Test void memberQuoteWinsIncludingZeroAndAllPaymentChannelsRecordServerTime() {
-        for (String method : List.of("UNIONPAY", "MEMBER_CARD", "BANK_TRANSFER", "SERVICE_WECHAT", "WECHAT_PAY", "CASH", "DOUYIN_GROUP_BUY", "MEITUAN_GROUP_BUY")) {
+        for (String method : List.of("UNIONPAY", "MEMBER_CARD", "BANK_TRANSFER", "SERVICE_WECHAT", "WECHAT_PAY", "CASH", "DOUYIN_GROUP_BUY", "MEITUAN_GROUP_BUY", "YINBAO_PAY")) {
             var order = create(15800L, 12800L, method);
             assertEquals(12800L, order.totalAmountCents()); assertEquals(15800L, order.originalAmountCents());
             assertEquals(12800L, order.memberAmountCents()); assertEquals("PAID", order.paymentStatus());
@@ -31,6 +31,31 @@ class OrderPricingTest {
         assertThrows(OrderFailure.class, () -> create(null, 9007199254740992L, "CASH"));
         assertThrows(OrderFailure.class, () -> create(null, null, "INVALID"));
     }
+    @Test void correctingMixedChannelsPreservesReceiptAndIgnoresOrder() {
+        var order = create(20000L, 18000L, null);
+        assertTrue(order.changePaymentStatus("UNPAID", null, List.of(), NOW.plusSeconds(1)).isEmpty());
+        assertEquals(0, order.version());
+        assertEquals(NOW, order.updatedAt());
+        assertNull(order.paymentMethod());
+        var initial = List.of("MEMBER_CARD", "CASH");
+        order.changePaymentStatus("PAID", null, initial, NOW);
+        assertTrue(order.changePaymentStatus("PAID", null, List.of("CASH", "MEMBER_CARD", "CASH"), NOW.plusSeconds(1)).isEmpty());
+        assertEquals(1, order.version());
+        var tomorrow = NOW.plus(Duration.ofDays(1));
+        var corrected = List.of("MEMBER_CARD", "WECHAT_PAY");
+        var changes = order.changePaymentStatus("PAID", null, corrected, tomorrow);
+        assertEquals(initial, ((Map<?, ?>) changes.get("before")).get("paymentMethods"));
+        assertEquals(corrected, ((Map<?, ?>) changes.get("after")).get("paymentMethods"));
+        assertEquals(NOW, order.paidAt());
+        assertThrows(OrderFailure.class, () -> order.changePaymentStatus("PAID", "CASH", tomorrow));
+        assertThrows(OrderFailure.class, () -> order.changePaymentStatus("PAID", null, List.of(), tomorrow));
+        assertThrows(OrderFailure.class, () -> order.changePaymentStatus("PAID", null, List.of("CASH", "UNPAID"), tomorrow));
+        order.changePaymentStatus("UNPAID", null, List.of(), tomorrow);
+        assertNull(order.paidAt());
+        assertTrue(order.paymentMethods().isEmpty());
+        assertEquals(18000L, order.totalAmountCents());
+    }
+
     @Test void paidOrderLocksEffectiveAmountUntilPaymentIsRevoked() {
         var order = create(15800L, 12800L, "CASH");
         order.reviseInformation(Map.of("originalAmountCents", 16800), NOW.plusSeconds(1));

@@ -1,6 +1,6 @@
 import { itemTotals } from './itemPricing.ts';
 import { exactYuan } from './money.ts';
-import { paymentMethods, effectiveOrderAmount } from './orderPayment.ts';
+import { selectedMethods, validChannels, effectiveOrderAmount } from './orderPayment.ts';
 import { productionStatuses } from './orderStates.ts';
 import { pickupInstant, pickupDate, defaultFinishTime, finishTooLate, finishLeadTimeMessage } from './orderTimes.ts';
 import type { FinishTimeMode } from './orderTimes.ts';
@@ -35,7 +35,7 @@ export interface OrderDraft {
   creditedEmployeeId?: string;
   customerName: string; phone: string; memberPhone: string; buyerName: string;
   fulfillmentType: 'DELIVERY' | 'PICKUP'; explicitFulfillment?: true; address: string; requestedReceiveDate: string; requestedReceiveAt: string;
-  plannedHandoffAt: string; plannedFinishAt: string; finishTimeMode?: FinishTimeMode; totalAmount: string; memberAmount?: string; paymentMethod?: string; items: ItemDraft[];
+  plannedHandoffAt: string; plannedFinishAt: string; finishTimeMode?: FinishTimeMode; totalAmount: string; memberAmount?: string; paymentMethod?: string; paymentMethods?: string[]; items: ItemDraft[];
 }
 export function newItem(): ItemDraft {
   return { key: randomUUID(), name: '', productType: 'CAKE', quantity: '1', unitPrice: '', memberPrice: '',
@@ -259,8 +259,9 @@ export function createOrderRequest(draft: OrderDraft): { request: CreateOrderReq
   const original = amount(draft.totalAmount, 'totalAmount');
   const member = amount(draft.memberAmount || '', 'memberAmount');
   const method = draft.paymentMethod || 'UNPAID';
-  if (!Object.hasOwn(paymentMethods, method)) errors.paymentMethod = '请选择有效的支付方式。';
-  if (method !== 'UNPAID' && effectiveOrderAmount(original, member) === null) errors.paymentMethod = '请填写订单金额后再登记付款。';
+  const methods = selectedMethods(draft);
+  if (!validChannels(methods)) errors.paymentMethod = '请选择有效的支付方式。';
+  if (methods.length && effectiveOrderAmount(original, member) === null) errors.paymentMethod = '请填写订单金额后再登记付款。';
   const request: CreateOrderRequest = {
     pricingMode: 'MANUAL',
     orderingMethod: text((draft.orderingMethod || '').trim(), 'orderingMethod', '下单方式', 80),
@@ -283,7 +284,7 @@ export function createOrderRequest(draft: OrderDraft): { request: CreateOrderReq
       for (const [field, error] of Object.entries(result.errors)) errors[`items.${index}.${field}`] = error;
       return result.item ? { ...result.item, itemId: item.key } : result.item!;
     }),
-    originalAmountCents: original, memberAmountCents: member, paymentMethod: method,
+    originalAmountCents: original, memberAmountCents: member, ...(draft.paymentMethods ? { paymentMethods: methods } : { paymentMethod: method }),
     totalAmountCents: effectiveOrderAmount(original, member),
   };
   if (finishTooLate(receiveAt, request.fulfillment.plannedFinishAt)) errors.plannedFinishAt = finishLeadTimeMessage;

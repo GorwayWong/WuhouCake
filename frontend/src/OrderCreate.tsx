@@ -1,7 +1,8 @@
 import { PriceAmountHint, PriceReference, draftPriceItems } from './PriceReference';
 import { draftQuoteCents } from './orderForm';
 import { Select } from './Select';
-import { paymentMethods } from './orderPayment';
+import { PaymentChannels } from './PaymentChannels';
+import { selectedMethods } from './orderPayment';
 import { ProductFieldLabel, ProductFormFields } from './ProductFormFields';
 import { firstProductFormError, productFormRows } from './productFormLayout';
 import { DraftItemImages } from './DraftItemImages';
@@ -145,7 +146,7 @@ export function OrderCreate({ draft, initialDraft, onChange, onSubmit, busy, err
       if (unknownResult && submitted) { onSubmit(submitted); return; }
       if (!canUploadImages && draft.items.some(item => item.images?.length)) { setErrors({ images: '当前账号没有图片上传或订单查看权限，请移除已选图片后提交，或联系店长调整权限。' }); return; }
       const result = createOrderRequest(draft);
-      if (result.request?.paymentMethod && result.request.paymentMethod !== 'UNPAID' && !canRecordPayment) result.errors.paymentMethod = '当前账号不能登记已付款，请选择未付或联系店长。';
+      if (result.request && selectedMethods(result.request).length && !canRecordPayment) result.errors.paymentMethod = '当前账号不能登记已付款，请选择未付或联系店长。';
       setErrors(result.errors);
       if (result.request && !Object.keys(result.errors).length) {
         imageWriting(true);
@@ -221,9 +222,10 @@ export function OrderCreate({ draft, initialDraft, onChange, onSubmit, busy, err
           <div className="create-grid order-pricing-fields">
             <Field label="原价（元）" name="totalAmount" error={errors.totalAmount}><input {...inputProps('totalAmount')} inputMode="decimal" value={draft.totalAmount} onChange={event => change({ ...draft, totalAmount: event.target.value })} placeholder="未填写" /><PriceAmountHint items={draftPriceItems(draft.items)} kind="original" amount={original} /></Field>
             <Field label="会员价（元）" name="memberAmount" error={errors.memberAmount}><input {...inputProps('memberAmount')} inputMode="decimal" value={draft.memberAmount || ''} onChange={event => change({ ...draft, memberAmount: event.target.value })} placeholder="未填写" /><PriceAmountHint items={draftPriceItems(draft.items)} kind="member" amount={member} /></Field>
-            <Field label="支付方式" name="paymentMethod" error={errors.paymentMethod} wide><Select label="支付方式" id="paymentMethod" value={draft.paymentMethod || 'UNPAID'} disabled={editBlocked}
-              onChange={paymentMethod => change({ ...draft, paymentMethod })}>{Object.entries(paymentMethods).map(([value, label]) => <option key={value} value={value}
-                disabled={value !== 'UNPAID' && (!canRecordPayment || original === null && member === null)}>{label}</option>)}</Select></Field>
+            <div className="form-wide"><PaymentChannels errorId={errors.paymentMethod ? "paymentMethod-error" : undefined} value={selectedMethods(draft)} disabled={editBlocked} disableAdding={!canRecordPayment || original === null && member === null}
+              onChange={paymentMethods => change({ ...draft, paymentMethod: undefined, paymentMethods })} />
+              {errors.paymentMethod && <p id="paymentMethod-error" role="alert">{errors.paymentMethod}</p>}
+              <p className="form-help">整单已付清时勾选使用过的方式，留空记为未付。</p></div>
           </div>
           <p className="form-help">成交金额采用会员价，未填写会员价时采用原价。没有整单金额可以先录为未付。</p>
           <PriceReference inlineAmounts items={draftPriceItems(draft.items)} original={original} member={member}

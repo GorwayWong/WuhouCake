@@ -1956,6 +1956,10 @@ class OrderIT {
         bad.put("totalAmountCents", 12800); bad.put("paymentMethod", "OTHER"); assertEquals(400, staff.request("POST", "/api/orders", bad).status);
         doReturn(EmployeeAccess.of(Set.of(EmployeeAccess.Permission.ORDER_CREATE, EmployeeAccess.Permission.ORDER_CUSTOMER_READ, EmployeeAccess.Permission.ORDER_AMOUNT_READ))).when(employeeAccess).access(any());
         assertEquals(403, staff.request("POST", "/api/orders", input).status);
+        var mixed = new LinkedHashMap<>(input);
+        mixed.remove("paymentMethod");
+        mixed.put("paymentMethods", List.of("CASH", "MEMBER_CARD"));
+        assertEquals(403, staff.request("POST", "/api/orders", mixed).status);
         reset(employeeAccess);
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE order_id=?::uuid AND type='CREATED'", Integer.class, id));

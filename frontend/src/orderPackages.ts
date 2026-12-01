@@ -1,6 +1,6 @@
 import { draftQuantity, asOtherDraft, draftQuoteCents, moneyToCents, newItem } from './orderForm.ts';
 import type { ItemDraft, OrderDraft } from './orderForm.ts';
-import { effectiveOrderAmount } from './orderPayment.ts';
+import { selectedMethods, effectiveOrderAmount } from './orderPayment.ts';
 import { exactYuan } from './money.ts';
 import { normalizeProductType } from './productTypes.ts';
 import { randomUUID } from './uuid.ts';
@@ -85,7 +85,7 @@ export function previewPackage(draft: OrderDraft, value: OrderPackage, useSugges
   const original = occupied ? sumQuotes(beforeOriginal, packageOriginal) : packageOriginal;
   const member = beforeMember === null && packageMember === null ? null
     : occupied ? sumQuotes(beforeMember ?? beforeOriginal, packageMember ?? packageOriginal) : packageMember;
-  const resetPayment = useSuggestedPrice && Boolean(draft.paymentMethod && draft.paymentMethod !== 'UNPAID'
+  const resetPayment = useSuggestedPrice && Boolean(selectedMethods(draft).length
     && effectiveOrderAmount(beforeOriginal, beforeMember) !== effectiveOrderAmount(original, member));
   const items = hasItems(draft) ? [...draft.items] : [];
   const imageSources = new Map<string, PackageItem>();
@@ -113,6 +113,6 @@ export function previewPackage(draft: OrderDraft, value: OrderPackage, useSugges
       image: keepImage ? '保留已有图片' : source.imageId ? '带入套餐图片' : '无图片' };
   });
   return { beforeOriginal, beforeMember, original, member, changes, imageSources, resetPayment,
-    next: { ...draft, ...(resetPayment ? { paymentMethod: 'UNPAID' } : {}), items,
+    next: { ...draft, ...(resetPayment ? { paymentMethod: 'UNPAID', paymentMethods: undefined } : {}), items,
       ...(useSuggestedPrice ? { totalAmount: quoteText(original), memberAmount: quoteText(member) } : {}) } };
 }

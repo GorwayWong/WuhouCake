@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ApiError, authenticatedFetch, readQuery } from './api';
 import { businessDate, today, shiftDate } from './dates';
 import { calendarStatusOptions, calendarStatusCriteria } from './calendarFilters';
+import { OrderingMethodInput } from './OrderingMethodInput';
 import { paymentMethods, paymentMethodLabel } from './orderPayment';
 import { exportOptions, saveExportFile, exportFilename } from './exportFiles';
 import { defaultManagementDraft, exactYuan, managementQuery, orderPageSize, orderPagination } from './management';
@@ -127,12 +128,14 @@ export function AdminOrders({ canExport, canReadDeleted, initialView, onViewChan
           <option value="">全部</option>{Object.entries(exportOptions.fulfillmentType).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </Select></label>
         <label>蛋糕尺寸<input value={draft.sizeInches} placeholder="例如 6+8寸双层" onChange={e => change('sizeInches', e.target.value)} /></label>
+        <label>下单方式<OrderingMethodInput id="management-orderingMethod" disabled={busy} value={draft.orderingMethod || ''} custom={draft.orderingMethodCustom} emptyLabel="全部"
+          onChange={method => { setDraft(current => ({ ...current, ...method, allUnpaid: false })); setValidation(''); }} /></label>
         <label>支付方式<Select label="支付方式" id="management-paymentMethod" disabled={busy} value={draft.paymentMethod || ''} onChange={value => change('paymentMethod', value)}>
           <option value="">全部</option>{Object.entries(paymentMethods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           <option value="UNKNOWN">{paymentMethodLabel(null, 'PAID')}</option>
         </Select></label>
         <label>客户／电话<input value={draft.keyword} placeholder="客户姓名、电话或订单号" maxLength={100} onChange={e => change('keyword', e.target.value)} /></label>
-        <label className="management-filter-wide">商品名称<input value={draft.productName ?? ''} maxLength={100} onChange={e => change('productName', e.target.value)} /></label>
+        <label>商品名称<input value={draft.productName ?? ''} maxLength={100} onChange={e => change('productName', e.target.value)} /></label>
         <label className="check-label"><input type="checkbox" checked={draft.unassigned} onChange={e => change('unassigned', e.target.checked)} />仅未归属订单</label>
         <label className="check-label"><input type="checkbox" checked={draft.includeCancelled} onChange={e => change('includeCancelled', e.target.checked)} />包含已取消订单</label>
       </fieldset>
@@ -143,6 +146,7 @@ export function AdminOrders({ canExport, canReadDeleted, initialView, onViewChan
     {modified && <p className="notice" role="status">筛选已修改，查询后生效</p>}
     <ErrorNotice error={query.error} retry={() => void query.refetch()} /><ErrorNotice error={downloadError} />{notice && <p className="notice success" role="status">{notice}</p>}
     {query.isPending || outsidePage ? <Loading /> : query.data && <>{!applied.deleted && <><dl className="report-totals"><div><dt>匹配订单</dt><dd>{query.data.totals.orderCount} 单</dd></div><div><dt>订单总额</dt><dd>¥{exactYuan(query.data.totals.totalAmountCents)}</dd></div></dl>
+      {applied.paymentMethod && <p className="form-help">金额为匹配订单的整单成交额，各付款方式的查询结果不可相加。</p>}
       <p className="report-range">{applied.allUnpaid ? '所有历史未付款 · 不限日期 · 按下单时间从早到晚（含已取消订单）' : `${businessDate(applied.from)} 至 ${businessDate(applied.through)} · ${applied.dateBasis === 'CREATED' ? '录单日期' : '取货日期'}`}</p>
       <div className="report-payment-summary"><span>已付款订单总额 <strong>¥{exactYuan(query.data.totals.paidAmountCents)}</strong></span><span>未付款订单总额 <strong>¥{exactYuan(query.data.totals.unpaidAmountCents)}</strong></span>{query.data.totals.missingAmountOrders > 0 && <span>未报价 {query.data.totals.missingAmountOrders} 单</span>}</div>
       <details className="help-details"><summary>统计口径</summary><p>尺寸按填写文本精确匹配，商品数量仅统计匹配尺寸、商品名称的商品；金额按整单约定金额统计，不代表实收，不随商品筛选拆分。同一订单可计入多个尺寸组。{applied.allUnpaid ? '分组筛选需先选择日期范围。' : ''}</p></details>

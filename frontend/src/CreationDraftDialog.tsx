@@ -2,8 +2,8 @@ import { PackageDialog } from './PackageDialog';
 
 export type DraftLeaveGuard = (leave: () => void, stay: () => void) => boolean;
 
-export function RestoreCreationDraft({ restore, startFresh, cancel, busy = false, error = '' }: {
-  restore: () => void; startFresh: () => void; cancel: () => void; busy?: boolean; error?: string;
+export function RestoreCreationDraft({ restore, startFresh, discardDamaged, cancel, busy = false, error = '' }: {
+  restore: () => void; startFresh: () => void; discardDamaged?: () => void; cancel: () => void; busy?: boolean; error?: string;
 }) {
   return <PackageDialog title="继续填写草稿？" busy={busy} onCancel={cancel}>
     <p>上次保存的草稿还在。你也可以重新填写，原草稿会保留。</p>
@@ -11,6 +11,7 @@ export function RestoreCreationDraft({ restore, startFresh, cancel, busy = false
     <div className="actions">
       <button type="button" className="secondary" disabled={busy} onClick={cancel}>取消</button>
       <button type="button" className="secondary" disabled={busy} onClick={startFresh}>重新填写</button>
+      {discardDamaged && <button type="button" className="secondary" disabled={busy} onClick={discardDamaged}>放弃损坏草稿并重新填写</button>}
       <button type="button" className="primary" disabled={busy} onClick={restore}>{busy ? '正在读取…' : '继续填写'}</button>
     </div>
   </PackageDialog>;

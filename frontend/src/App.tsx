@@ -395,6 +395,7 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
   const cleanupNotice = drafts.cleanupFailed && <p className="notice error" role="alert">本机临时图片未能清理，可能仍占用浏览器存储空间。</p>;
   const draftControls = <>
     {cleanupNotice}
+    {drafts.readBlocked && <button type="button" onClick={drafts.retryRead}>重试读取草稿</button>}
     {draftError && !orderExit && !saved && <p className="notice error" role="alert">{draftError}</p>}
     {drafts.restored && <p className="draft-save-status" role="status">已恢复上次填写</p>}
     {draft && (draft.pending || draft.createdOrderId || draft.duplicateReview) && <OrderDraftDiscard compact key={draft.requestId}
@@ -402,7 +403,7 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
       warning={!draft.duplicateReview} discard={discard} />}
     {candidate && <OrderDraftRecovery candidate={candidate} blocked={false} accept={drafts.acceptLegacy} discard={discard}
       dismiss={() => { window.location.hash = calendarHref(calendarView); }} />}
-    {saved && <RestoreCreationDraft busy={draftBusy} error={draftError} restore={() => void drafts.accept()} startFresh={drafts.start}
+    {saved && <RestoreCreationDraft busy={draftBusy} error={draftError} restore={() => void drafts.accept()} discardDamaged={drafts.discardDamaged} startFresh={drafts.start}
       cancel={() => { window.location.hash = calendarHref(calendarView); }} />}
     {orderExit && <SaveCreationDraft hasSaved={Boolean(draft?.duplicateReview) || drafts.hasSaved} busy={draftBusy} error={orderExitError && draftError}
       stay={() => { setOrderExit(null); setOrderExitError(''); orderExit.stay(); }}

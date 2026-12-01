@@ -168,6 +168,7 @@ class EntryPage(HTMLParser):
         super().__init__()
         self.assets = {}
         self.has_entry = False
+        self.payment_methods = False
         self.order_submission_protocol = None
 
     def handle_starttag(self, tag, attributes):
@@ -177,6 +178,11 @@ class EntryPage(HTMLParser):
             if self.order_submission_protocol is not None or not valid_order_submission_protocol(declared):
                 raise ReleaseError("前端产物中的建单协议声明无效。")
             self.order_submission_protocol = declared
+            return
+        if tag == "meta" and attrs.get("name") == "wuhou-payment-methods":
+            if self.payment_methods or attrs.get("content") != "1":
+                raise ReleaseError("前端多渠道付款声明无效。")
+            self.payment_methods = True
             return
         is_entry = tag == "script" and attrs.get("type") == "module"
         relation = attrs.get("rel") if tag == "link" else None
@@ -224,7 +230,7 @@ def frontend(command, expected_directory=None):
     if not shutil.which("curl"):
         stop("网关前端检查需要 curl。")
 
-    return assets, public_ip, https_port, page.order_submission_protocol
+    return assets, public_ip, https_port, page.order_submission_protocol, page.payment_methods
 
 class ReleaseError(Exception):
     pass
@@ -249,7 +255,7 @@ def probe_application(command):
 
 
 def probe_gateway(site):
-    assets, public_ip, https_port, _ = site
+    assets, public_ip, https_port, _, _ = site
     for path, (source, media_types) in assets.items():
         failure = f"网关前端检查失败：{path}。请核对 HTTPS、发布目录及静态文件响应。"
         try:
@@ -313,6 +319,43 @@ def flyway_history():
     if value[0] != expected_cluster or not value[1] or not all(row["success"] for row in value[1]):
         raise ReleaseError("Flyway 历史或数据库集群标识不满足回退条件。")
     return value
+
+
+def require_compatible_frontend(previous, target):
+    if previous[4] and not target[4]:
+        raise ReleaseError("新版录单页已可能升级浏览器草稿库，不能切回旧录单页。请使用支持多渠道付款的前端。")
+
+
+def check_payment_schema(site, migrations, *, cold_start=False, allow_first_start=False):
+    if any(owner.startswith("WuhouCake-order-") and name == "db/migration/V44__order_payment_methods.sql"
+           for owner, name in migrations):
+        return None
+    if site[4]:
+        raise ReleaseError("该前端需要支持多渠道付款的应用镜像。")
+    running = checked(compose + ["ps", "--status", "running", "-q", "postgres"], "无法检查 PostgreSQL 运行状态。").strip()
+    if not running:
+        if not cold_start:
+            raise ReleaseError("无法核实付款迁移版本，请先执行 ./deploy-ip.sh postgres 再检查。")
+        checked(compose + ["up", "-d", "--no-deps", "--wait", "postgres"], "数据库启动失败。", timeout=200)
+    if allow_first_start:
+        sql = """SELECT json_build_array((SELECT system_identifier::text FROM pg_control_system()),
+          to_regclass('public.flyway_schema_history') IS NULL,
+          NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname NOT IN ('public','information_schema'))
+          AND EXISTS (SELECT FROM pg_namespace WHERE nspname='public')
+          AND NOT EXISTS (SELECT FROM pg_depend WHERE refclassid='pg_namespace'::regclass
+                          AND refobjid='public'::regnamespace)
+          AND NOT EXISTS (SELECT FROM pg_largeobject_metadata))"""
+        identity, missing, empty = json.loads(checked(compose + ["exec", "-T", "-u", "postgres", "postgres",
+            "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "wuhou", "-d", "wuhou", "-c", sql],
+            "无法核实目标数据库的初始化状态。"))
+        if identity != expected_cluster or missing and not empty:
+            raise ReleaseError("数据库集群不符或已有对象但缺少 Flyway 历史。")
+        if missing and empty:
+            return None
+    history = flyway_history()
+    if any(str(row["version"]) == "44" for row in history[1]):
+        raise ReleaseError("目标数据库已应用 V44，不能启动只能写入单值付款方式的镜像。请使用支持多渠道的版本前滚修复。")
+    return history
 
 
 def application_artifact(image, collect_migrations=False):
@@ -447,7 +490,8 @@ def recover_legacy_previous():
     if gateway_row["Id"] != evidence["gateway"]:
         raise ReleaseError(failure)
     site = frontend(compose, previous["directory"])
-    protocol, _ = application_artifact(previous_image)
+    protocol, migrations = application_artifact(previous_image, collect_migrations=True)
+    check_payment_schema(site, migrations)
     if protocol is not None or site[3] is not None or frontend_fingerprint(site) != evidence["frontend"]:
         raise ReleaseError(failure)
     probe_gateway(site)
@@ -476,13 +520,15 @@ def publish():
         raise ReleaseError("候选前端须使用新目录。")
     with candidate_config(new_id, directory) as (command, original, content):
         site = frontend(command, directory)
+        require_compatible_frontend(baseline_site, site)
         resolved = json.loads(checked(command + ["config", "--format", "json", "app", "image-worker"],
                                       "无法核对候选服务镜像。"))["services"]
         if any(resolved[name]["image"] != new_id for name in ("app", "image-worker")):
             raise ReleaseError("Compose 未选择指定的候选镜像。")
         inspect_migrations = rollback_safe or baseline_site[3] is None
-        new_protocol, new_migrations = application_artifact(new_id, collect_migrations=inspect_migrations)
+        new_protocol, new_migrations = application_artifact(new_id, collect_migrations=True)
         require_order_submission_protocol(site, new_protocol)
+        checked_history = check_payment_schema(site, new_migrations)
         history = None
         legacy_baseline = False
         if inspect_migrations:
@@ -491,7 +537,7 @@ def publish():
             if rollback_safe and not legacy_baseline and (old_protocol != new_protocol or baseline_site[3] != old_protocol):
                 raise ReleaseError("上一版缺少兼容的建单协议，不能自动回退。请去掉 --rollback-safe 后重新发布。")
             if (rollback_safe or legacy_baseline) and old_migrations == new_migrations:
-                history = flyway_history()
+                history = checked_history or flyway_history()
         if subprocess.run(["./backup-ip-database.sh", "predeploy"], timeout=1250).returncode:
             raise ReleaseError("发布前备份或校验失败。请查看 wuhou-backup 日志。")
         metadata = {"previous": old, "candidate": {"image": new_id, "directory": directory},
@@ -524,6 +570,9 @@ def publish():
                         or flyway_history() != history or Path(".env").read_bytes() != original
                         or image_id(environment["APP_IMAGE"]) != old["image"]):
                     raise ReleaseError("自动回退条件不满足，请执行人工恢复流程。")
+                if gateway_switch_started:
+                    require_compatible_frontend(site, baseline_site)
+                check_payment_schema(baseline_site, old_migrations)
                 start_release_application(compose)
                 if gateway_switch_started:
                     start_release_gateway(compose, baseline_site)
@@ -545,7 +594,8 @@ try:
     if check_only:
         if not services:
             site = frontend(compose)
-            protocol, _ = application_artifact(image_id(environment["APP_IMAGE"]))
+            protocol, migrations = application_artifact(image_id(environment["APP_IMAGE"]), collect_migrations=True)
+            check_payment_schema(site, migrations, allow_first_start=True)
             if protocol is None and site[3] is None:
                 print("前后端均无建单协议声明，可作为首次升级基线。普通启动不支持此组合。")
             else:
@@ -561,8 +611,9 @@ try:
         print("已恢复并验证网关切换前的旧版。")
     else:
         site = frontend(compose)
-        app_protocol, _ = application_artifact(image_id(environment["APP_IMAGE"]))
+        app_protocol, migrations = application_artifact(image_id(environment["APP_IMAGE"]), collect_migrations=True)
         require_order_submission_protocol(site, app_protocol)
+        check_payment_schema(site, migrations, cold_start=True, allow_first_start=True)
         checked(up, "容器启动失败，请核对 Compose 状态和服务日志。", timeout=200)
         probe(compose, site)
         print("应用 readiness 与网关前端检查通过。")

@@ -83,3 +83,15 @@ test('经营查询按工作台的交接状态筛选，并保留支付方式', ()
   assert.throws(() => managementQuery({ ...draft, paymentMethod: 'invalid' }));
   assert.equal(managementQuery({ ...draft, paymentMethod: 'CASH', allUnpaid: true }), 'allUnpaid=true');
 });
+
+test('自定义下单方式与支付方式及付款状态分别传递', () => {
+  const draft = { ...defaultManagementDraft('2026-12-01'), orderingMethodCustom: true,
+    orderingMethod: ' 电话预订 ', paymentMethod: 'YINBAO_PAY', paymentStatus: 'PAID' };
+  const query = new URLSearchParams(managementQuery(draft));
+  assert.equal(query.get('orderingMethod'), '电话预订');
+  assert.equal(query.get('paymentMethod'), 'YINBAO_PAY');
+  assert.equal(query.get('paymentStatus'), 'PAID');
+  assert.throws(() => managementQuery({ ...draft, orderingMethod: ' ' }));
+  assert.throws(() => managementQuery({ ...draft, paymentMethod: '客服号' }));
+  assert.equal(managementQuery({ ...draft, allUnpaid: true }), 'allUnpaid=true');
+});

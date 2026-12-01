@@ -223,18 +223,18 @@ DASHSCOPE_API_KEY 仅通过服务端受限配置注入；普通 .env 文件不�
 
 文字识别支持“规格（寸）”“规格(寸)”作为 size 标签，原“尺寸／蛋糕尺寸”继续可用；普通“规格”仍映射 specification，不根据寸数猜测商品分类。表单中的“蛋糕胚”仍对应 base，接口字段和历史数据格式保持。
 
-### 订购方式
+### 下单方式
 
 员工创建订单可选填顶层 `orderingMethod` 文本；资料修改使用 `changes.orderingMethod`。
-该字段独立于配送／自提和填单来源，去除首尾空白后最多 80 字符，空内容保存为 `null`。
-详情仅在具有 `ORDER_BUSINESS_DETAILS_READ` 权限时返回实际值；修改沿用 `expectedVersion` 和资料修改审计。
-旧请求可省略，历史订单保持空值；客户填单、识别和导出列不增加此字段。
+该字段独立于支付方式、配送／自提和填单来源，去除首尾空白后最多 80 字符，空内容保存为 `null`。
+详情在具有 `ORDER_BUSINESS_DETAILS_READ` 或 `ORDER_ORDERING_DETAILS_READ` 权限时返回实际值；修改沿用 `expectedVersion` 和资料修改审计。
+旧请求可省略。扫码填单不会自动写入“小程序”。订单信息工作表分别列出下单方式、付款状态和支付方式，经营查询及导出可组合筛选这三项。
 
 ### 整单双报价与支付登记
 
 `POST /api/orders` 新增可选 `originalAmountCents`、`memberAmountCents`、`paymentMethod`。金额为整数分，会员价非 null 时优先（包括 0），否则采用原价，成交金额继续通过 `totalAmountCents` 返回并用于汇总；同时传入不一致的成交金额会被拒绝。带有效建单协议头的请求可继续只传旧金额字段 `totalAmountCents`。
 
-方式为 `UNIONPAY`、`MEMBER_CARD`、`BANK_TRANSFER`、`SERVICE_WECHAT`（客服微信）、`WECHAT_PAY`（微信小程序）、`CASH`、`DOUYIN_GROUP_BUY`（抖音团购）、`MEITUAN_GROUP_BUY`（美团团购）、`UNPAID`。省略时沿用未付默认值，指定非未付方式需付款操作权限，创建事务内同时保存已付款和服务器时间。各方式用于人工登记付款。
+方式为 `UNIONPAY`、`MEMBER_CARD`、`BANK_TRANSFER`、`SERVICE_WECHAT`（客服微信）、`WECHAT_PAY`（微信小程序）、`CASH`、`DOUYIN_GROUP_BUY`（抖音团购）、`MEITUAN_GROUP_BUY`（美团团购）、`YINBAO_PAY`（银豹付）、`UNPAID`。省略时沿用未付默认值，指定非未付方式需付款操作权限，创建事务内同时保存已付款和服务器时间。各方式用于人工登记付款。
 
 `PATCH /api/orders/{id}/information` 可更正双报价，服务端重新计算成交金额；修改金额不改付款状态或付款时间。`PATCH /api/orders/{id}/payment-status` 支持同时传 `paymentMethod`，状态与方式必须一致。登记为已付款需要成交金额，零元是有效金额。已付款时只改方式保留原付款时间。两类写入沿用 `expectedVersion` 与审计，创建沿用幂等标识。V26 新增可空列，不回填历史订单渠道或报价。
 
@@ -250,3 +250,5 @@ DASHSCOPE_API_KEY 仅通过服务端受限配置注入；普通 .env 文件不�
 V31 为已有订单设置 `MANUAL`，不推算或分摊历史报价。V34 将自动合计订单切换为手填金额模式，保留原价、会员价和成交金额。新订单通过 `referenceUnitPriceCents`／`referenceMemberPriceCents` 保存可选的整数分单价。金额上限为 9007199254740991 分，数量为正 32 位整数，乘法与加法均检查溢出。
 
 旧客户端传 `ITEM_SUM` 新建订单时，服务端按商品计算一次报价，保存为 `MANUAL`。只有会员单价的商品可参与成交额合计，原价合计为空。后续通过资料接口修改整单报价，已付款订单须先撤销付款登记。登记付款时缺少成交额返回 `409 ORDER_QUOTE_INCOMPLETE`。配送与收款报表读取持久化的 `totalAmountCents`。
+
+整单付清后，建单和付款更新接口可传 `paymentMethods` 渠道数组；空数组表示未付，数组只含实际渠道。`paymentMethod` 兼容旧客户端的单渠道登记。更正多渠道订单须使用新接口字段；撤销整单登记同时清空方式和付款时间。V44 将历史渠道迁移至订单主表的 `payment_methods` 数组。逐单 Excel 在同一格列出所有渠道。

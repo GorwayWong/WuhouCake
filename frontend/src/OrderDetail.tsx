@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { useEditImageSession } from './editImageSession';
 import type { EditImageActions } from './OrderImages';
 import { OrderPaymentEditor } from './OrderPaymentEditor';
-import { paymentMethods, paymentMethodLabel } from './orderPayment';
+import { channelLabels, selectedMethods, paymentMethods, paymentMethodLabel } from './orderPayment';
 import { pickupInstant, pickupDate, pickupTimeLabel } from './orderTimes';
 import { orderHref } from './routes';
 import { readCalendarView } from './calendarView';
@@ -55,9 +55,10 @@ const historicalActionNames: Record<string, string> = {
   RESTART_CANCELLED: '恢复已取消订单至待制作', START_DELIVERY: '开始配送', COMPLETE_DELIVERY: '完成配送',
 };
 const activityNames: Record<string, string> = { CREATED: '创建订单', ITEM_CHANGED: '修改商品', NOTE: '添加备注', PAYMENT_STATUS_CHANGED: '更新付款状态', ORDER_PRODUCTION_CHANGED: '更新整单制作', ORDER_FULFILLMENT_CHANGED: '更新交付状态', ORDER_CANCELLED: '取消订单', ORDER_DELETED: '删除订单', ORDER_RESTORED: '恢复订单', ORDER_INFORMATION_CHANGED: '修改订单信息', ITEM_ADDED: '添加商品', ITEM_REMOVED: '移除商品', IMAGE_ADDED: '添加参考图片', IMAGE_REMOVED: '移除参考图片', ORDER_EXPORTED: '导出订单' };
-const fieldNames: Record<string, string> = { orderingMethod: '下单方式', status: '订单状态', currentStageCode: '制作阶段', paymentStatus: '付款状态', paidAt: '付款时间', customer: '客户', fulfillment: '交付', customerName: '客户姓名', phone: '联系电话', memberPhone: '会员手机', buyerName: '下单客户', creditedEmployeeId: '业绩归属员工 ID', creditedEmployeeName: '业绩归属员工', type: '方式', address: '地址', requestedReceiveDate: '取货日期', requestedReceiveAt: '原收货时间', plannedHandoffAt: '取货时间', plannedFinishAt: '出品时间', name: '商品名称', quantity: '数量', attributes: '商品要求', requirements: '下单备注（其他要求）', otherRequirements: '下单备注（其他要求）', totalAmountCents: '成交金额（分）', originalAmountCents: '原价（分）', memberAmountCents: '会员价（分）', paymentMethod: '支付方式', unitPriceCents: '单价（分）', memberPriceCents: '会员价（分）', productionStatus: '制作状态', productType: '商品类型' };
+const fieldNames: Record<string, string> = { orderingMethod: '下单方式', status: '订单状态', currentStageCode: '制作阶段', paymentStatus: '付款状态', paidAt: '付款时间', customer: '客户', fulfillment: '交付', customerName: '客户姓名', phone: '联系电话', memberPhone: '会员手机', buyerName: '下单客户', creditedEmployeeId: '业绩归属员工 ID', creditedEmployeeName: '业绩归属员工', type: '方式', address: '地址', requestedReceiveDate: '取货日期', requestedReceiveAt: '原收货时间', plannedHandoffAt: '取货时间', plannedFinishAt: '出品时间', name: '商品名称', quantity: '数量', attributes: '商品要求', requirements: '下单备注（其他要求）', otherRequirements: '下单备注（其他要求）', totalAmountCents: '成交金额（分）', originalAmountCents: '原价（分）', memberAmountCents: '会员价（分）', paymentMethods: '支付方式', paymentMethod: '支付方式', unitPriceCents: '单价（分）', memberPriceCents: '会员价（分）', productionStatus: '制作状态', productType: '商品类型' };
 function changeValue(value: unknown, historical: boolean, field?: string): string {
   if (value === null) return '未填写';
+  if (Array.isArray(value) && field === 'paymentMethods') return channelLabels(value) || '无';
   if (Array.isArray(value)) return value.map(item => changeValue(item, historical, field)).join('、');
   if (typeof value === 'string' && field === 'paymentMethod') return paymentMethods[value] || value;
   if (typeof value === 'string') return (historical && (field === 'status' || field === 'currentStageCode') ? historicalStatusNames[value] : undefined) || statusNames[value] || ({ PAID: '已付款', UNPAID: '未付款', DELIVERY: '配送', PICKUP: '自提', IN_PROGRESS: '制作中', NOT_STARTED: '未开始' } as Record<string, string>)[value] || value;
@@ -550,7 +551,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   </> : <>
     {access.ordering && <>
       <div><dt>下单客户</dt><dd>{order.customer?.buyerName || '未填写'}</dd></div>
-      <div><dt>订购方式</dt><dd>{order.orderingMethod || '未填写'}</dd></div>
+      <div><dt>下单方式</dt><dd>{order.orderingMethod || '未填写'}</dd></div>
     </>}
     {handoffField}
     {access.phone && <div><dt>客户手机号</dt><dd>{order.customer?.phone ? <a href={`tel:${order.customer.phone}`}>{order.customer.phone}</a> : '未填写'}</dd></div>}
@@ -608,9 +609,9 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const reversalBlocked = editingManualAmount
     ? needsFreshDetail || readOnly || discardingImages || mutation.isPending || imageWriting || exportWriting
     : blocked;
-  const updatePayment = (paymentMethod: string) => mutation.mutate({
+  const updatePayment = (paymentMethods: string[]) => mutation.mutate({
     path: 'payment-status', method: 'PATCH',
-    body: { expectedVersion: order.version, paymentStatus: paymentMethod === 'UNPAID' ? 'UNPAID' : 'PAID', paymentMethod },
+    body: { expectedVersion: order.version, paymentStatus: paymentMethods.length ? 'PAID' : 'UNPAID', paymentMethods },
   });
   const editAmountButton = canEditInformation && order.pricingMode !== 'ITEM_SUM' && !paid && !editing && (
     <button className="secondary compact" disabled={blocked} onClick={() => { mutation.reset(); setMessage(''); setEditing({ kind: 'amount', order, compactPayment: compactProduction }); }}><NotePencil />修改金额</button>
@@ -635,10 +636,10 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       </>}
       {paid && <p className="form-help">付款时间：{order.paidAt ? businessTime(order.paidAt) : '历史付款时间未记录'}</p>}
     </div>
-    {access.amounts && <Payment status={order.paymentStatus} />}<p>支付方式：{paymentMethodLabel(order.paymentMethod, order.paymentStatus)}</p>{paid && <div className="notice payment-lock">
+    {access.amounts && <Payment status={order.paymentStatus} />}<p>支付方式：{channelLabels(selectedMethods(order)) || paymentMethodLabel(order.paymentMethod, order.paymentStatus)}</p>{paid && <div className="notice payment-lock">
       <p>{order.status === 'CANCELLED' ? '此订单取消前已登记付款，请在线下核对款项。' : '已登记付款，请先撤销付款登记再改价。'}</p>
       {canRecordPayment && <button type="button" className="secondary" disabled={reversalBlocked} onClick={() => {
-        if (window.confirm('撤销后订单将改为未付款，当前付款时间会清除。确定撤销付款登记？')) updatePayment('UNPAID');
+        if (window.confirm('撤销后订单将改为未付款，当前付款时间会清除。确定撤销付款登记？')) updatePayment([]);
       }}>撤销付款登记</button>}
     </div>}
     {editingManualAmount && mutation.variables?.path === 'payment-status' && <ErrorNotice error={mutation.error} />}

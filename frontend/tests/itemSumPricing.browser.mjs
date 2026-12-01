@@ -14,9 +14,8 @@ test('新下单手填价格、参考合计、零价付款和草稿恢复', async
   try {
     model.permissions.push('ORDER_PAYMENT_UPDATE'); await page.reload(); await complete();
     assert.equal(await page.locator('#totalAmount').getAttribute('readonly'), null);
-    await page.locator('#paymentMethod').click();
-    for (const name of ['现金', '抖音团购', '美团团购']) {
-      assert.equal(await page.getByRole('option', { name, exact: true }).getAttribute('aria-disabled'), 'true');
+    for (const name of ['现金', '抖音团购', '美团团购', '银豹付']) {
+      assert.equal(await page.getByRole('checkbox', { name, exact: true }).isDisabled(), true);
     }
     await page.keyboard.press('Escape');
     await page.locator('[id="items.0.unitPrice"]').fill('10.01');
@@ -28,7 +27,7 @@ test('新下单手填价格、参考合计、零价付款和草稿恢复', async
     await page.locator('[id="items.0.memberPrice"]').fill('0');
     assert.equal(await page.locator('#memberAmount').inputValue(), '');
     await page.locator('#memberAmount').fill('0');
-    await page.locator('#paymentMethod').click(); await page.getByRole('option', { name: '抖音团购', exact: true }).click();
+    await page.getByRole('checkbox', { name: '抖音团购', exact: true }).click();
     await cycleOrderDraft(page);
     assert.equal(await page.locator('#totalAmount').inputValue(), '25');
     assert.equal(await page.locator('#memberAmount').inputValue(), '0');
@@ -44,7 +43,7 @@ test('新下单手填价格、参考合计、零价付款和草稿恢复', async
     await until(() => model.createCalls.length === 1);
     assert.equal(model.createCalls[0].input.pricingMode, 'MANUAL');
     assert.equal(model.createCalls[0].input.totalAmountCents, 0);
-    assert.equal(model.createCalls[0].input.paymentMethod, 'DOUYIN_GROUP_BUY');
+    assert.deepEqual(model.createCalls[0].input.paymentMethods, ['DOUYIN_GROUP_BUY']);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

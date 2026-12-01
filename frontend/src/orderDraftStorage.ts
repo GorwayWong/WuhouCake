@@ -1,4 +1,4 @@
-import { paymentMethods } from './orderPayment.ts';
+import { validChannels, paymentMethods } from './orderPayment.ts';
 import { newDraft, specificationFields, migrateOrderDraft } from './orderForm.ts';
 import type { OrderDraft } from './orderForm.ts';
 import type { RecognitionFeedbackMap } from './recognition.ts';
@@ -21,7 +21,7 @@ export interface DuplicateOrderMatch {
 type DuplicateOrderDraft = { state: 'REQUIRED'; request: CreateOrderRequest; match: DuplicateOrderMatch } | { state: 'EDITING' };
 
 export interface OrderDraftRecord {
-  version: 1; accountId: string; requestId: string; revision: string; updatedAt: string;
+  version: 2; accountId: string; requestId: string; revision: string; updatedAt: string;
   initial: OrderDraft; value: OrderDraft; editor: DraftEditor; pending?: CreateOrderRequest;
   pendingDuplicateCheck?: string;
   duplicateReview?: DuplicateOrderDraft;
@@ -38,7 +38,7 @@ export interface DraftCandidate {
 export const draftStorageKey = (accountId: string) => `wuhou:order-draft:v1:${accountId}`;
 export function freshOrderDraft(accountId: string, date: string): OrderDraftRecord {
   const value = newDraft(date);
-  return { version: 1, accountId, requestId: randomUUID(), revision: '', updatedAt: '', initial: value, value,
+  return { version: 2, accountId, requestId: randomUUID(), revision: '', updatedAt: '', initial: value, value,
     editor: { text: '', open: false, selectedItemKey: value.items[0].key, scrollY: 0, feedback: {}, manualFields: [] } };
 }
 export function hasDraftContent(record: OrderDraftRecord | null): boolean {
@@ -50,6 +50,7 @@ function form(value: unknown): value is OrderDraft {
   if (!object(value) || !strings(value, ['customerName', 'phone', 'memberPhone', 'buyerName', 'address', 'requestedReceiveDate', 'requestedReceiveAt', 'plannedHandoffAt', 'plannedFinishAt', 'totalAmount'])
     || value.pricingMode !== undefined && !['MANUAL', 'ITEM_SUM'].includes(String(value.pricingMode))
     || value.memberAmount !== undefined && typeof value.memberAmount !== 'string'
+    || value.paymentMethods !== undefined && !validChannels(value.paymentMethods)
     || value.paymentMethod !== undefined && (typeof value.paymentMethod !== 'string' || !Object.hasOwn(paymentMethods, value.paymentMethod))
     || value.orderingMethod !== undefined && typeof value.orderingMethod !== 'string'
     || value.orderingMethodCustom !== undefined && typeof value.orderingMethodCustom !== 'boolean'
@@ -94,6 +95,7 @@ function request(value: unknown): value is CreateOrderRequest {
     && money(value.totalAmountCents)
     && (value.originalAmountCents === undefined || money(value.originalAmountCents))
     && (value.memberAmountCents === undefined || money(value.memberAmountCents))
+    && (value.paymentMethods === undefined || validChannels(value.paymentMethods))
     && (value.paymentMethod === undefined || typeof value.paymentMethod === 'string' && Object.hasOwn(paymentMethods, value.paymentMethod)) && Array.isArray(value.items) && value.items.length > 0
     && value.items.every(item => object(item) && (item.itemId === undefined || typeof item.itemId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.itemId)) && typeof item.name === 'string' && nullableString(item.productType)
       && Number.isInteger(item.quantity) && Number(item.quantity) > 0 && money(item.unitPriceCents) && money(item.memberPriceCents) && (item.referenceUnitPriceCents === undefined || money(item.referenceUnitPriceCents)) && (item.referenceMemberPriceCents === undefined || money(item.referenceMemberPriceCents)) && object(item.attributes));
@@ -101,7 +103,7 @@ function request(value: unknown): value is CreateOrderRequest {
 export function decodeOrderDraft(raw: string, accountId: string): OrderDraftRecord | null {
   try {
     const value: unknown = JSON.parse(raw);
-    if (!object(value) || value.version !== 1 || value.accountId !== accountId || !strings(value, ['requestId', 'revision', 'updatedAt'])
+    if (!object(value) || (value.version !== 1 && value.version !== 2) || value.accountId !== accountId || !strings(value, ['requestId', 'revision', 'updatedAt'])
       || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value.requestId))
       || !value.revision || !Number.isFinite(Date.parse(String(value.updatedAt))) || !form(value.initial) || !form(value.value)
       || !object(value.editor) || !strings(value.editor, ['text', 'selectedItemKey']) || typeof value.editor.open !== 'boolean'
@@ -128,7 +130,7 @@ export function decodeOrderDraft(raw: string, accountId: string): OrderDraftReco
       return { ...migrated, explicitFulfillment: true, fulfillmentType: pickup ? 'PICKUP' : 'DELIVERY',
         address: pickup ? '' : migrated.address };
     };
-    return { ...record, initial: restore(record.initial), value: restore(record.value) };
+    return { ...record, version: 2, initial: restore(record.initial), value: restore(record.value) };
   } catch { return null; }
 }
 

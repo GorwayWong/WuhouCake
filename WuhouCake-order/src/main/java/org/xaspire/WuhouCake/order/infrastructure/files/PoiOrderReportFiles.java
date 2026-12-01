@@ -59,20 +59,15 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
             rowWithLongText(summary, 1, "蛋糕尺寸", filter.size()); row(summary, "业绩归属员工 ID", filter.creditedEmployeeId());
             row(summary, "仅未归属", filter.unassigned()); row(summary, "包含已取消", filter.includeCancelled()); row(summary, "搜索", filter.keyword());
             row(summary, "商品名称", filter.productName());
-            if (filter.orderingMethod() != null) row(summary, "下单方式", filter.orderingMethod());
-            row(summary, "支付方式", switch (filter.paymentMethod()) {
-                case null -> "全部";
-                case "UNKNOWN" -> "已付款（方式未记录）";
-                case "UNPAID" -> "未付";
-                default -> PoiOrderExportFiles.label(filter.paymentMethod());
-            });
+            row(summary, "下单方式", filter.orderingMethod() == null ? "全部" : filter.orderingMethod());
+            row(summary, "支付方式", filter.paymentMethod() == null ? "全部" : PoiOrderExportFiles.paymentMethodLabel(filter.paymentMethod()));
             row(summary, "订单数", totals.orderCount()); row(summary, "匹配商品件数", totals.matchingQuantity()); row(summary, "蛋糕件数", totals.cakeQuantity());
             row(summary, "尺寸未填写蛋糕件数", totals.unclassifiedCakeQuantity());
             row(summary, "匹配订单已填写的约定总额（元）", yuan(totals.totalAmountCents()));
             row(summary, "标记已付款订单约定金额（元）", yuan(totals.paidAmountCents()));
             row(summary, "标记未付款订单约定金额（元）", yuan(totals.unpaidAmountCents()));
             row(summary, "未填写金额订单数", totals.missingAmountOrders());
-            row(summary, "统计说明", "付款状态由员工手动标记；金额不等于实收。尺寸按填写文本精确匹配，尺寸和商品名称只统计匹配商品，不分摊整单金额。尺寸订单数为各组去重，混合尺寸订单会进入多组，不可相加。员工业绩按账号合并，名称为最近录单的归属快照；本表用于业绩核对。");
+            row(summary, "统计说明", "金额为匹配订单的整单成交额，各付款方式的查询结果不可相加。付款状态由员工手动标记；金额不等于实收。尺寸按填写文本精确匹配，尺寸和商品名称只统计匹配商品，不分摊整单金额。尺寸订单数为各组去重，混合尺寸订单会进入多组，不可相加。员工业绩按账号合并，名称为最近录单的归属快照；本表用于业绩核对。");
             var sizeSheet = book.createSheet("尺寸统计");
             int sizeColumns = longTextHeading(sizeSheet, header, "蛋糕尺寸",
                     sizes.stream().mapToInt(r -> continuationColumns(r.size())).max().orElse(0),

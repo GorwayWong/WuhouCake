@@ -191,6 +191,69 @@ class DeployPreflight(unittest.TestCase):
                     self.assertEqual(["https://192.0.2.1/", "https://192.0.2.1/assets/main.js",
                                       "https://192.0.2.1/assets/main.css"], [call[-2] for call in probes])
 
+    def test_frontend_payment_capability(self):
+        for failure, ok in (("payment_mismatch", False), ("payment_both", True), ("payment_compatible", True), ("", True)):
+            result, commands = self.run_preflight(failure=failure, args=["--release"])
+            self.assertEqual(ok, result.returncode == 0, result.stderr)
+            if not ok:
+                self.assertIn("前端需要支持多渠道付款", result.stderr)
+                self.assertFalse(any("up" in call or "stop" in call for call in commands))
+
+    def test_payment_frontend_transitions(self):
+        for baseline, candidate in ((False, False), (False, True), (True, True), (True, False)):
+            with self.subTest(baseline=baseline, candidate=candidate):
+                result, commands = self.run_preflight(args=["--release"], payment_sites=(baseline, candidate))
+                if baseline and not candidate:
+                    self.assertIn("旧录单页", result.stderr)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(any("up" in call or "stop" in call or "backup" in call for call in commands))
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_payment_frontend_rollback_boundary(self):
+        for failure, expected in (("readiness_down", "rolled-back"), ("gateway_404", "manual-recovery")):
+            result, commands = self.run_preflight(failure, args=["--release", "--rollback-safe"], payment_sites=(False, True))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((self.pending or self.receipt)["state"], expected)
+            self.assertFalse(any("up" in call and ".env" in call and call[-1] == "gateway" for call in commands))
+
+    def test_first_start_requires_verified_empty_database(self):
+        for failure, ok in (("fresh_db", True), ("missing_history", False), ("empty_history", False), ("failed_history", False)):
+            result, commands = self.run_preflight(failure=failure)
+            self.assertEqual(ok, result.returncode == 0, result.stderr)
+            self.assertEqual(ok, any("up" in call for call in commands))
+
+    def test_payment_schema_at_startup(self):
+        for args in ([], ["--check"]):
+            result, commands = self.run_preflight(failure="payment_downgrade", args=args)
+            self.assertIn("已应用 V44", result.stderr)
+            self.assertNotEqual(0, result.returncode)
+            self.assertFalse(any("up" in call for call in commands))
+            result, commands = self.run_preflight(failure="payment_compatible", args=args)
+            self.assertEqual(0, result.returncode, result.stderr)
+        result, commands = self.run_preflight(failure="cold_database", args=["--check"])
+        self.assertIn("先执行 ./deploy-ip.sh postgres", result.stderr)
+        self.assertFalse(any("up" in call for call in commands))
+        result, commands = self.run_preflight(failure="cold_database")
+        self.assertEqual(0, result.returncode, result.stderr)
+        starts = [i for i, call in enumerate(commands) if "up" in call]
+        query = next(i for i, call in enumerate(commands) if "psql" in call)
+        self.assertEqual(2, len(starts))
+        self.assertEqual("postgres", commands[starts[0]][-1])
+        self.assertLess(starts[0], query)
+        self.assertLess(query, starts[1])
+
+    def test_payment_migration_boundary(self):
+        result, commands = self.run_preflight(failure="payment_downgrade", args=["--release"])
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("已应用 V44", result.stderr)
+        self.assertFalse(any("up" in call or "stop" in call for call in commands))
+        result, _ = self.run_preflight(failure="payment_compatible", args=["--release"])
+        self.assertEqual(0, result.returncode, result.stderr)
+        result, commands = self.run_preflight(failure="payment_upgrade_failed", args=["--release", "--rollback-safe"])
+        self.assertEqual("manual-recovery", self.pending["state"])
+        self.assertFalse(any("up" in call and ".env" in call for call in commands))
+
     def test_verified_failures_roll_back_without_touching_database(self):
         for failure in ("up_failed", "readiness_down", "gateway_404"):
             with self.subTest(failure=failure):
@@ -223,7 +286,7 @@ class DeployPreflight(unittest.TestCase):
                 self.assertIsNone(self.receipt)
 
     def run_preflight(self, failure="", pitr=False, args=(), *, baseline_protocol="2",
-                      candidate_protocol="2", candidate_web_protocol="2", recover=None):
+                      candidate_protocol="2", candidate_web_protocol="2", recover=None, payment_sites=None):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory).resolve()
             shutil.copy(SCRIPT, work)
@@ -247,6 +310,8 @@ class DeployPreflight(unittest.TestCase):
             for root, protocol in ((dist, baseline_web_protocol), (candidate / "dist", candidate_web_protocol)):
                 index = root / "index.html"
                 if protocol is not None and index.exists():
+                    if (payment_sites and payment_sites[int(root != dist)]) or (root == candidate / "dist" and failure in ("payment_both", "payment_mismatch")):
+                        index.write_text('<meta name="wuhou-payment-methods" content="1">' + index.read_text())
                     index.write_text(f'<meta name="wuhou-order-submission-protocol" content="{protocol}">' + index.read_text())
             (work / ".env").write_text(f"APP_IMAGE=old-app\nRELEASE_DIR={work}\n")
             if failure == "interrupted":
@@ -259,6 +324,8 @@ class DeployPreflight(unittest.TestCase):
                     if protocol is not None:
                         module = BytesIO()
                         with zipfile.ZipFile(module, "w") as order:
+                            if payment_sites or failure in ("payment_compatible", "payment_both") or failure == "payment_upgrade_failed" and reference == NEW:
+                                order.writestr("db/migration/V44__order_payment_methods.sql", "SELECT 1")
                             order.writestr("order/submission-protocol.txt", protocol + "\n")
                         jar.writestr("BOOT-INF/lib/WuhouCake-order-test.jar", module.getvalue())
             if args and args[0] == "--release":
@@ -370,11 +437,17 @@ elif args[0] == "run":
         print(fixture["cluster"])
         print("Database system identifier: " + fixture["identifier"])
 elif "ps" in args:
+    if args[-1] == "postgres" and "--status" in args:
+        print("" if failure == "cold_database" else "existing-postgres")
+        sys.exit(0)
     print("existing-gateway" if args[-2:] == ["-q", "gateway"] else "existing-app existing-worker existing-gateway")
 elif "exec" in args:
     if "psql" in args:
+        if "to_regclass" in args[-1]:
+            print(json.dumps([fixture["identifier"], failure in ("fresh_db", "missing_history"), failure == "fresh_db"]))
+            sys.exit(0)
         history_changed = failure == "schema_changed" or switched and failure in ("history_changed", "history_changed_before_gateway")
-        print(json.dumps([fixture["identifier"], [{"success": True, "version": 2 if history_changed else 1}]]))
+        print(json.dumps([fixture["identifier"], [] if failure == "empty_history" else [{"success": failure != "failed_history", "version": 44 if failure in ("payment_downgrade", "payment_compatible") else 2 if history_changed else 1}]]))
     else:
         if switched and failure == "readiness_missing":
             sys.exit(1)
@@ -410,7 +483,7 @@ with Path("commands.jsonl").open("a") as log:
     log.write(json.dumps(["curl", *args, *(["candidate-dir"] if candidate else [])]) + "\n")
 failure = json.loads(Path("fixture.json").read_text())["failure"] if candidate else ""
 path = urlsplit(args[-1]).path.lstrip("/")
-if failure in ("gateway_404", "migration_changed", "history_changed", "rollback_failed"):
+if failure in ("gateway_404", "migration_changed", "history_changed", "rollback_failed", "payment_upgrade_failed"):
     sys.exit(22)
 dist = Path("candidate-dir/dist" if candidate else "dist")
 index = (dist / "index.html").read_bytes()

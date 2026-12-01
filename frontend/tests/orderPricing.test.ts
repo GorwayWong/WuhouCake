@@ -19,6 +19,7 @@ test('整单原价与会员价精确到分，零元会员价优先，支付方�
   assert.equal(effectiveOrderAmount(null, 0), 0);
   assert.equal(paymentMethodLabel(null, 'PAID'), '已付款（方式未记录）');
   assert.equal(createOrderRequest({ ...draft, orderingMethod: '小程序', paymentMethod: 'WECHAT_PAY' }).request?.paymentMethod, 'WECHAT_PAY');
+  assert.equal(paymentMethodLabel('YINBAO_PAY', 'PAID'), '银豹付');
   assert.equal(paymentMethodLabel('WECHAT_PAY', 'PAID'), '微信小程序');
   assert.equal(paymentMethodLabel('DOUYIN_GROUP_BUY', 'PAID'), '抖音团购');
   assert.equal(paymentMethodLabel('MEITUAN_GROUP_BUY', 'PAID'), '美团团购');

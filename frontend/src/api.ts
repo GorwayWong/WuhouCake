@@ -27,7 +27,7 @@ export function errorText(error: unknown): string {
   return ({
     READ_TIMEOUT: '读取超时，当前资料可能不是最新的，请重试',
     AUTH_TIMEOUT: '连接登录服务超时，请稍后重试。当前填写内容请先保留。',
-    ORDER_CREATE_CLIENT_UPDATE_REQUIRED: '录单页面需要更新。原提交已保留，请刷新后继续核对。',
+    ORDER_CREATE_CLIENT_UPDATE_REQUIRED: '订单页面需要更新，请刷新后继续核对。',
     WRITE_TIMEOUT: '保存结果尚未确认，当前输入已保留，请核对结果后重试。',
     IMAGE_PROCESSING_BUSY: '图片正在处理中，请稍后重试。',
     IMAGE_PROCESSING_TIMEOUT: '图片处理超时，请换用较小图片后重试。',

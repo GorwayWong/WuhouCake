@@ -38,7 +38,7 @@ public final class OrderViewAccess {
                 source.updatedAt(), source.items().stream().map(item -> new OrderViews.Item(item.itemId(), item.name(), item.productType(),
                         item.quantity(), amount ? item.unitPriceCents() : null, amount ? item.memberPriceCents() : null,
                         item.attributes(), item.productionStatus(), item.currentStageCode(), business ? item.createdAt() : null, item.updatedAt(), item.recentNotes())).toList(),
-                business ? source.creditedEmployee() : null, amount ? source.paidAt() : null, source.deletion(), business || ordering ? source.orderingMethod() : null, amount ? source.originalAmountCents() : null, amount ? source.memberAmountCents() : null, amount ? source.paymentMethod() : null, source.pricingMode());
+                business ? source.creditedEmployee() : null, amount ? source.paidAt() : null, source.deletion(), business || ordering ? source.orderingMethod() : null, amount ? source.originalAmountCents() : null, amount ? source.memberAmountCents() : null, amount ? source.paymentMethod() : null, source.pricingMode(), amount ? source.paymentMethods() : null);
     }
 
     public static List<OrderQueryViews.CalendarDay> calendar(List<OrderQueryViews.CalendarDay> source, EmployeeAccess access) {

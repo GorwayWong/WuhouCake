@@ -149,8 +149,11 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
                 row(info, "删除时间", time(order.deletion().deletedAt())); row(info, "删除员工", order.deletion().employeeName());
                 row(info, "删除原因", order.deletion().reason());
             }
+            row(info, "下单方式", order.orderingMethod());
             row(info, "付款状态", label(order.paymentStatus()));
-            row(info, "支付方式", order.paymentMethod() == null ? (order.paymentStatus().equals("PAID") ? "已付款（方式未记录）" : "未付") : label(order.paymentMethod()));
+            var method = order.paymentMethod();
+            if (method == null) method = "PAID".equals(order.paymentStatus()) ? "UNKNOWN" : "UNPAID";
+            row(info, "支付方式", order.paymentMethods().isEmpty() ? paymentMethodLabel(method) : order.paymentMethods().stream().map(PoiOrderExportFiles::paymentMethodLabel).collect(java.util.stream.Collectors.joining("、")));
             row(info, "客户姓名", customer.customerName()); row(info, "客户手机号", customer.phone()); row(info, "会员手机号", customer.memberPhone());
             row(info, "下单客户", customer.buyerName()); row(info, "交付方式", label(plan.type().name())); row(info, "配送地址", plan.address());
             row(info, "取货时间", plan.pickupAt() == null ? plan.pickupDate() + " · 时刻待定" : time(plan.pickupAt()));
@@ -244,10 +247,18 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
     private static String money(Long cents) { return cents == null ? "未填写" : BigDecimal.valueOf(cents, 2).toPlainString(); }
     private static String time(Instant instant) { return instant == null ? "未填写" : TIME.format(instant); }
     private static String scope(UUID itemId, Map<UUID, String> names) { return itemId == null ? "整张订单" : names.getOrDefault(itemId, "历史商品"); }
-    static String label(String code) {
+    static String paymentMethodLabel(String method) {
+        return switch (method) {
+            case "UNKNOWN" -> "已付款（方式未记录）";
+            case "UNPAID" -> "未付";
+            default -> label(method);
+        };
+    }
+    private static String label(String code) {
         if (code == null || code.isBlank()) return "未填写";
         return switch (code) {
             case "UNIONPAY" -> "银联"; case "MEMBER_CARD" -> "扣卡"; case "BANK_TRANSFER" -> "对公转账"; case "SERVICE_WECHAT" -> "客服微信"; case "CASH" -> "现金";
+            case "YINBAO_PAY" -> "银豹付";
             case "WECHAT_PAY" -> "微信小程序"; case "DOUYIN_GROUP_BUY" -> "抖音团购"; case "MEITUAN_GROUP_BUY" -> "美团团购";
             case "PAID" -> "已付款"; case "UNPAID" -> "未付款";
             case "DELIVERY" -> "配送上门"; case "PICKUP" -> "门店自提";

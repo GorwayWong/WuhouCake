@@ -29,6 +29,7 @@ public final class Order {
     private Long originalAmountCents;
     private Long memberAmountCents;
     private String paymentMethod;
+    private List<String> paymentMethods;
     private final String pricingMode;
     private final UUID createdBy;
     private Attribution creditedEmployee;
@@ -92,6 +93,7 @@ public final class Order {
         this.pricingMode = ItemPricing.mode(pricingMode);
         this.originalAmountCents = money(originalAmountCents); this.memberAmountCents = money(memberAmountCents);
         this.paymentMethod = normalizePaymentMethod(paymentMethod);
+        this.paymentMethods = channels(paymentMethod, null);
         if (this.paymentMethod != null && !paymentStatus.equals(this.paymentMethod.equals("UNPAID") ? "UNPAID" : "PAID")) throw invalid();
         if ((originalAmountCents != null || memberAmountCents != null) && !Objects.equals(totalAmountCents, memberAmountCents != null ? memberAmountCents : originalAmountCents)) throw invalid();
         this.orderingMethod = normalizeOrderingMethod(orderingMethod);
@@ -189,6 +191,21 @@ public final class Order {
     }
     public Long originalAmountCents() { return originalAmountCents; }
     public Long memberAmountCents() { return memberAmountCents; }
+    public static List<String> channels(String legacy, List<String> methods) {
+        if (methods == null) {
+            var single = normalizePaymentMethod(legacy);
+            return single == null || single.equals("UNPAID") ? List.of() : List.of(single);
+        }
+        if (legacy != null || methods.stream().anyMatch(m -> m == null || "UNPAID".equals(m) || !PAYMENT_METHODS.contains(m))) throw invalid();
+        return PAYMENT_METHOD_ORDER.stream().filter(methods::contains).toList();
+    }
+    public void initializeChannels(List<String> methods) {
+        var normalized = channels(null, methods);
+        if (!normalized.isEmpty() && !"PAID".equals(paymentStatus)) throw invalid();
+        paymentMethods = normalized;
+        if (!normalized.isEmpty()) paymentMethod = normalized.size() == 1 ? normalized.get(0) : null;
+    }
+    public List<String> paymentMethods() { return paymentMethods; }
     public String paymentMethod() { return paymentMethod; }
     private static String normalizePaymentMethod(String value) {
         if (value == null) return null;
@@ -427,20 +444,31 @@ public final class Order {
         return changePaymentStatus(paymentStatus, null, now);
     }
     public Map<String, Object> changePaymentStatus(String paymentStatus, String method, Instant now) {
+        return changePaymentStatus(paymentStatus, method, null, now);
+    }
+    public Map<String, Object> changePaymentStatus(String paymentStatus, String method, List<String> methods, Instant now) {
         requireWritable();
+        if (methods == null && paymentMethods.size() > 1) throw new OrderFailure("ORDER_PAYMENT_CLIENT_UPDATE_REQUIRED");
         if (paymentStatus == null || !Set.of("UNPAID", "PAID").contains(paymentStatus)) throw invalid();
-        var nextMethod = normalizePaymentMethod(method);
-        if (nextMethod == null) nextMethod = this.paymentStatus.equals(paymentStatus) ? paymentMethod
+        var nextChannels = channels(method, methods);
+        if (methods != null && nextChannels.isEmpty() != "UNPAID".equals(paymentStatus)) throw invalid();
+        var nextMethod = methods == null ? normalizePaymentMethod(method)
+                : nextChannels.isEmpty() ? "UNPAID" : nextChannels.size() == 1 ? nextChannels.get(0) : null;
+        if (methods == null && nextMethod == null) nextMethod = this.paymentStatus.equals(paymentStatus) ? paymentMethod
                 : paymentStatus.equals("UNPAID") ? (paymentMethod == null ? null : "UNPAID") : "UNPAID".equals(paymentMethod) ? null : paymentMethod;
         if (nextMethod != null && !paymentStatus.equals(nextMethod.equals("UNPAID") ? "UNPAID" : "PAID")) throw invalid();
         if (paymentStatus.equals("PAID") && !this.paymentStatus.equals(paymentStatus) && totalAmountCents == null)
             throw new OrderFailure("ORDER_QUOTE_INCOMPLETE");
-        if (this.paymentStatus.equals(paymentStatus) && Objects.equals(paymentMethod, nextMethod)) return Map.of();
+        if (methods == null) nextChannels = channels(nextMethod, null);
+        if (this.paymentStatus.equals(paymentStatus) && paymentMethods.equals(nextChannels)
+                && (methods != null || Objects.equals(paymentMethod, nextMethod))) return Map.of();
         requireNextVersion();
-        var before = new LinkedHashMap<String, Object>(); if (totalAmountCents != null) before.put("totalAmountCents", totalAmountCents); before.put("paymentStatus", this.paymentStatus); before.put("paidAt", paidAt == null ? null : paidAt.toString()); if (!Objects.equals(paymentMethod, nextMethod)) before.put("paymentMethod", paymentMethod);
+        var before = new LinkedHashMap<String, Object>(); if (totalAmountCents != null) before.put("totalAmountCents", totalAmountCents); before.put("paymentStatus", this.paymentStatus); before.put("paidAt", paidAt == null ? null : paidAt.toString());
         if (!this.paymentStatus.equals(paymentStatus)) paidAt = "PAID".equals(paymentStatus) ? now : null;
+        before.put("paymentMethods", paymentMethods);
+        paymentMethods = nextChannels;
         this.paymentStatus = paymentStatus; this.paymentMethod = nextMethod; version++; updatedAt = now;
-        var after = new LinkedHashMap<String, Object>(); if (totalAmountCents != null) after.put("totalAmountCents", totalAmountCents); after.put("paymentStatus", paymentStatus); after.put("paidAt", paidAt == null ? null : paidAt.toString()); if (before.containsKey("paymentMethod")) after.put("paymentMethod", paymentMethod);
+        var after = new LinkedHashMap<String, Object>(); if (totalAmountCents != null) after.put("totalAmountCents", totalAmountCents); after.put("paymentStatus", paymentStatus); after.put("paidAt", paidAt == null ? null : paidAt.toString()); after.put("paymentMethods", paymentMethods);
         return JsonSnapshot.object(Map.of("before", before, "after", after));
     }
     public Map<String, Object> applyProductionAction(String action, Instant now) {

@@ -5,11 +5,53 @@ import type { OrderDraft } from './orderForm';
 import type { CreateOrderRequest } from './types';
 import { localImageError, removeDraftImage, removeDraftImages, restoreWorkingDraftImages, snapshotDraftImages, persistDraftImages } from './draftImages';
 import type { StoredImage } from './draftImages';
-import { CreationDraftConflict, readCreationDraft, removeCreationDraft, saveCreationDraft } from './creationDraftStorage';
+import { CreationDraftConflict, readCreationDraft, removeCreationDraft, updateCreationDraft, DraftUpgradeBlocked } from './creationDraftStorage';
 import type { SavedCreationDraft } from './creationDraftStorage';
 import { randomUUID } from './uuid';
 
 type SavedOrder = SavedCreationDraft<{ record: OrderDraftRecord; images: StoredImage[] }>;
+const unreadableMessage = '当前页面无法读取已有草稿或图片。原记录已保留。请从“继续填写”恢复并重选异常图片。若草稿版本较新，请刷新页面。';
+class UnreadableSavedOrder extends Error {}
+function decodeSavedBody(record: unknown, accountId: string) {
+  try {
+    return decodeOrderDraft(JSON.stringify(record), accountId);
+  } catch {
+    return null;
+  }
+}
+function hasDamagedBody(saved: SavedOrder, owner: string) {
+  const record = saved.value?.record;
+  return typeof saved.revision === 'string' && Boolean(saved.revision) && record?.accountId === owner
+    && [1, 2].includes(record.version) && !decodeSavedBody(record, owner);
+}
+function readableRecord(value: SavedOrder['value'] | undefined, accountId: string, allowImageRepair = false) {
+  const record = decodeSavedBody(value?.record, accountId);
+  if (!record) return null;
+  if (!Array.isArray(value?.images)) return allowImageRepair ? { record, images: [] } : null;
+  const expected = new Map(record.value.items.flatMap(item => (item.images ?? []).map(image =>
+    [JSON.stringify([item.key, image.id]), image] as const)));
+  const images: StoredImage[] = [];
+  for (const row of value.images) {
+    const key = JSON.stringify([row?.itemId, row?.id]);
+    const image = expected.get(key);
+    if (!image || !(row.file instanceof Blob) || row.accountId !== accountId || image.name !== row.name || image.type !== row.type
+      || image.size !== row.size || row.file.size !== image.size || row.file.type !== image.type) {
+      if (allowImageRepair) continue;
+      return null;
+    }
+    expected.delete(key);
+    images.push(row);
+  }
+  if (expected.size && !allowImageRepair) return null;
+  return { record, images };
+}
+async function saveOrderSnapshot(accountId: string, revision: string | null, value: SavedOrder['value'], restoredRevision?: string) {
+  await updateCreationDraft<SavedOrder['value']>(key(accountId), current => {
+    if (current && !readableRecord(current.value, accountId, current.revision === restoredRevision)) throw new UnreadableSavedOrder();
+    if ((current?.revision ?? null) !== revision) throw new CreationDraftConflict();
+    return { revision: randomUUID(), value };
+  });
+}
 const key = (accountId: string) => `order:${accountId}`;
 const content = (record: OrderDraftRecord) => JSON.stringify([record.value, record.editor.text]);
 const imageRefs = (draft: OrderDraft) => new Map(draft.items.flatMap(item =>
@@ -18,11 +60,13 @@ const conflictMessage = '其他标签页已更新草稿。再次保存将使用�
 const storageMessage = '草稿保存失败。请保留当前页面，检查浏览器存储空间后重试。';
 
 export function useOrderDraft() {
+  const [readBlocked, setReadBlocked] = useState(false);
   const [cleanupFailed, setCleanupFailed] = useState(false);
   const [draft, setDraft] = useState<OrderDraftRecord | null>(null);
   const draftRef = useRef<OrderDraftRecord | null>(null);
   const [candidate, setCandidate] = useState<DraftCandidate | null>(null);
   const [saved, setSaved] = useState<SavedOrder | null>(null);
+  const [damagedDraft, setDamagedDraft] = useState<SavedOrder | null>(null);
   const [error, setError] = useState('');
   const [restored, setRestored] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -46,7 +90,7 @@ export function useOrderDraft() {
   const leave = useCallback(() => {
     generation.current++;
     entered.current = false;
-    setSaved(null); setCandidate(null); setRestored(false);
+    setDamagedDraft(null); setSaved(null); setCandidate(null); setRestored(false);
     const current = draftRef.current;
     setLocal(null);
     if (current?.duplicateReview) {
@@ -56,11 +100,11 @@ export function useOrderDraft() {
     } else if (current && !current.pending && !current.createdOrderId) deleteWorkingImages(current);
     savedReviewImages.current.clear();
   }, [setLocal, deleteWorkingImages]);
-  const suspend = useCallback(() => { entered.current = false; generation.current++; setSaved(null); setCandidate(null); }, []);
+  const suspend = useCallback(() => { entered.current = false; generation.current++; setDamagedDraft(null); setSaved(null); setCandidate(null); }, []);
   const start = useCallback(() => {
     const value = freshOrderDraft(accountId.current, date.current);
     baseline.current = content(value);
-    setSaved(null); setCandidate(null); setRestored(false); setLocal(value);
+    setDamagedDraft(null); setSaved(null); setCandidate(null); setRestored(false); setLocal(value);
   }, [setLocal]);
 
   const open = useCallback((id: string, canEnter: boolean, selectedDate?: string) => {
@@ -70,15 +114,18 @@ export function useOrderDraft() {
       setError(''); setCleanupFailed(false);
     }
     if (!canEnter || selectedDate === undefined || entered.current) return;
+    setReadBlocked(false);
     entered.current = true; date.current = selectedDate;
     const run = ++generation.current;
     if (draftRef.current) return; // 同账号登录恢复时保留当前页的输入。
+    setError('');
     const pendingSlot = slot.current!;
     void (async () => {
       let legacy: DraftCandidate | undefined;
       try {
         try { legacy = await pendingSlot.read(); }
-        catch {
+        catch (failure) {
+          if (failure instanceof DraftUpgradeBlocked) throw failure;
           if (generation.current !== run) return;
           setError('本机提交恢复记录无法读取，提交前请检查浏览器存储权限。');
         }
@@ -100,7 +147,7 @@ export function useOrderDraft() {
           // 旧版本的本机自动草稿迁移到同账号的新建槽。
           const images = await snapshotDraftImages(record);
           if (generation.current !== run) return;
-          try { await saveCreationDraft(key(id), null, { record, images }); }
+          try { await saveOrderSnapshot(id, null, { record, images }); }
           catch (failure) { if (!(failure instanceof CreationDraftConflict)) throw failure; }
           found = await readCreationDraft<SavedOrder['value']>(key(id));
           if (found?.value.record.requestId === record.requestId) {
@@ -112,25 +159,58 @@ export function useOrderDraft() {
         keyRevision.current = found?.revision ?? null;
         if (found) setSaved(found);
         else start();
-      } catch {
+      } catch (failure) {
         if (generation.current !== run) return;
-        if (legacy?.record) setCandidate(legacy);
+        if (failure instanceof DraftUpgradeBlocked) setReadBlocked(true);
+        else if (legacy?.record) setCandidate(legacy);
         else start();
-        setError('本机草稿无法读取，请检查浏览器存储权限。');
+        setError(failure instanceof DraftUpgradeBlocked ? failure.message : '本机草稿无法读取，请检查浏览器存储权限。');
       }
     })();
   }, [leave, start, setLocal, deleteWorkingImages]);
 
   const accept = useCallback(() => {
     if (active.current || !saved) return;
-    const { record, images } = saved.value || {};
-    const validated = decodeOrderDraft(JSON.stringify(record), accountId.current);
-    if (!validated || !Array.isArray(images)) { setError('草稿内容无法读取，可重新填写。'); return; }
-    const copy = { ...validated, requestId: randomUUID(), idempotencyKey: validated.idempotencyKey || validated.requestId, savedRevision: saved.revision };
+    const validated = readableRecord(saved.value, accountId.current, true);
+    if (!validated) {
+      if (hasDamagedBody(saved, accountId.current)) {
+        setDamagedDraft(saved);
+        setError('这份草稿的表单内容已损坏，无法恢复。');
+      } else setError(unreadableMessage);
+      return;
+    }
+    const { record, images } = validated;
+    const copy = { ...record, requestId: randomUUID(), idempotencyKey: record.idempotencyKey || record.requestId, savedRevision: saved.revision };
     restoreWorkingDraftImages(copy, images);
     baseline.current = content(copy);
     setLocal(copy); setSaved(null); setRestored(true); setError('');
   }, [saved, setLocal]);
+  const discardDamaged = async () => {
+    if (!saved || damagedDraft !== saved || active.current) return;
+    if (!window.confirm('确定放弃这份损坏的草稿及其参考图片，重新填写订单？')) return;
+    const owner = accountId.current;
+    const run = generation.current;
+    active.current = true; setBusy(true);
+    try {
+      const latest = await updateCreationDraft<SavedOrder['value']>(key(owner), current => {
+        if (current && current.revision === saved.revision && hasDamagedBody(current, owner)) return null;
+        return current;
+      });
+      if (generation.current !== run) return;
+      setDamagedDraft(null);
+      keyRevision.current = latest?.revision ?? null;
+      if (latest) {
+        setSaved(latest);
+        setError('其他标签页已更新草稿，请重新核对。');
+      } else {
+        setError('');
+        start();
+      }
+    } catch {
+      if (generation.current === run) setError('未能清除损坏的草稿，请重试。');
+    } finally { active.current = false; setBusy(false); }
+  };
+
   const acceptLegacy = useCallback(() => {
     const record = candidate?.record;
     if (!record) return;
@@ -160,7 +240,7 @@ export function useOrderDraft() {
       setLocal(next); setError('');
       return true;
     } catch (failure) {
-      setError(failure instanceof DraftConflict ? '此账号另有订单结果待确认，请回到原标签页核对。' : '本机提交记录保存失败，请检查浏览器存储后重试。');
+      setError(failure instanceof DraftUpgradeBlocked ? failure.message : failure instanceof DraftConflict ? '此账号另有订单结果待确认，请回到原标签页核对。' : '本机提交记录保存失败，请检查浏览器存储后重试。');
       return false;
     }
   }, [setLocal]);
@@ -180,7 +260,7 @@ export function useOrderDraft() {
       if (run !== generation.current) return false;
       const record = { ...current, revision: randomUUID(), updatedAt: new Date().toISOString(), idempotencyKey: randomUUID(), savedRevision: undefined,
         editor: { ...current.editor, scrollY: window.scrollY } };
-      await saveCreationDraft(key(current.accountId), revision, { record, images });
+      await saveOrderSnapshot(current.accountId, revision, { record, images }, current.savedRevision);
       return run === generation.current;
     } catch (failure) {
       if (run !== generation.current) return false;
@@ -188,12 +268,17 @@ export function useOrderDraft() {
         try {
           const latest = await readCreationDraft(key(current.accountId));
           if (run !== generation.current) return false;
+          if (latest && !readableRecord(latest.value as SavedOrder['value'], current.accountId)) {
+            setError('其他标签页保存了当前页面无法读取的草稿，请更新页面。');
+            return false;
+          }
           keyRevision.current = latest?.revision ?? null;
           setError(conflictMessage);
           return false;
         } catch { /* 输入仍保留在页面。 */ }
       }
-      setError(failure instanceof DOMException ? storageMessage : localImageError(failure));
+      setError(failure instanceof UnreadableSavedOrder ? unreadableMessage : failure instanceof DraftUpgradeBlocked ? failure.message
+        : failure instanceof DOMException ? storageMessage : localImageError(failure));
       return false;
     } finally { active.current = false; setBusy(false); }
   }, [persist]);
@@ -273,6 +358,7 @@ export function useOrderDraft() {
     return true;
   }, [candidate, deleteWorkingImages, removePending, open, setLocal]);
 
-  return { restored, draft, draftRef, candidate, saved, error, cleanupFailed, busy, open, leave, suspend, start, accept, acceptLegacy,
+  const retryRead = () => { entered.current = false; open(accountId.current, true, date.current); };
+  return { discardDamaged: saved && saved === damagedDraft ? discardDamaged : undefined, readBlocked, retryRead, restored, draft, draftRef, candidate, saved, error, cleanupFailed, busy, open, leave, suspend, start, accept, acceptLegacy,
     save, needsSave, change, changeEditor, prepare, requireDuplicateReview, created, clear, rejected, discard, hasSaved: keyRevision.current !== null };
 }

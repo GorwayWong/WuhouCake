@@ -366,7 +366,7 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       await open();
       await checkProgress();
       assert.equal(await page.locator('[aria-current="step"] .progress-label').textContent(), '装饰');
-      await checkContacts(['下单客户', '订购方式', '交接方式', '客户手机号']);
+      await checkContacts(['下单客户', '下单方式', '交接方式', '客户手机号']);
       await contacts.getByText('测试订购人', { exact: true }).waitFor();
       assert.equal(await page.getByText('合成取货地址', { exact: false }).count(), 0);
       await checkProductFields(false);
@@ -753,8 +753,7 @@ for (const scenario of ['已收款', '未收款', '补读失败', '补读挂起'
       async function pay() {
         const confirm = page.getByRole('button', { name: '确认已付款', exact: true });
         if (await confirm.isDisabled()) {
-          await page.locator('[data-control-label="支付方式"] button').click();
-          await page.getByRole('option', { name: '现金', exact: true }).click();
+          await page.getByRole('checkbox', { name: '现金', exact: true }).click();
         }
         const sent = page.waitForRequest(r => new URL(r.url()).pathname === endpoint + '/payment-status');
         await confirm.click();

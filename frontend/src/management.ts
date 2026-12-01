@@ -2,9 +2,10 @@ import { validDate } from './orderForm.ts';
 import { shiftDate } from './dates.ts';
 import { exportOptions } from './exportFiles.ts';
 import { calendarStatusOptions, calendarStatusCriteria } from './calendarFilters.ts';
+import { orderingMethodError, type OrderingMethodDraft } from './orderingMethod.ts';
 import { paymentMethods } from './orderPayment.ts';
 
-export interface ManagementDraft { from: string; through: string; status: string; paymentStatus: string; fulfillmentType: string;
+export interface ManagementDraft extends OrderingMethodDraft { from: string; through: string; status: string; paymentStatus: string; fulfillmentType: string;
   sizeInches: string; creditedEmployeeId: string; unassigned: boolean; includeCancelled: boolean; keyword: string; productName?: string; paymentMethod?: string; dateBasis: string; allUnpaid?: boolean; deleted?: boolean }
 export interface ManagementView { draft: ManagementDraft; applied: ManagementDraft; page: number }
 export const orderPageSize = 10;
@@ -22,7 +23,7 @@ export function orderPagination(total: number, page: number) {
 }
 export function defaultManagementDraft(date: string): ManagementDraft {
   return { from: date.slice(0, 8) + '01', through: date, status: '', paymentStatus: '', fulfillmentType: '',
-    sizeInches: '', creditedEmployeeId: '', unassigned: false, includeCancelled: false, keyword: '', productName: '', paymentMethod: '', dateBasis: 'CREATED' };
+    sizeInches: '', creditedEmployeeId: '', unassigned: false, includeCancelled: false, keyword: '', productName: '', orderingMethod: '', paymentMethod: '', dateBasis: 'CREATED' };
 }
 export function managementQuery(draft: ManagementDraft): string {
   if (draft.allUnpaid && !draft.deleted) return new URLSearchParams({ allUnpaid: 'true' }).toString();
@@ -53,6 +54,9 @@ export function managementQuery(draft: ManagementDraft): string {
   const productName = draft.productName?.trim();
   if (productName && productName.length > 100) throw new Error('商品名称最多填写 100 字。');
   if (productName) query.set('productName', productName);
+  const channelError = orderingMethodError(draft);
+  if (channelError) throw new Error(channelError);
+  if (draft.orderingMethod?.trim()) query.set('orderingMethod', draft.orderingMethod.trim());
   if (draft.paymentMethod) {
     if (draft.paymentMethod !== 'UNKNOWN' && !Object.hasOwn(paymentMethods, draft.paymentMethod)) throw new Error('请选择有效的支付方式。');
     query.set('paymentMethod', draft.paymentMethod);

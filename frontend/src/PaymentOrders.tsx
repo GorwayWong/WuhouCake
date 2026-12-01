@@ -32,7 +32,21 @@ export function PaymentOrders({ route }: { route: PaymentListRoute }) {
       <p>共 {result.total} 笔订单</p>
       <div className="table-scroll" tabIndex={0} role="region" aria-label="付款订单明细，可左右滚动">
         <table className="management-table"><thead><tr><th>订单号</th><th>下单时间</th><th>客户取货日期</th><th>付款时间</th><th>订单总金额</th><th>付款状态</th><th>订单状态</th></tr></thead>
-          <tbody>{result.orders.map(o => <tr key={o.orderId}><td><a href={orderHref(o.orderId, href)}>{o.orderNo}</a></td><td>{o.createdAt ? businessTime(o.createdAt) : '—'}</td><td>{businessDate(o.calendarDate)}</td><td>{o.paidAt ? businessTime(o.paidAt) : '未记录'}</td><td>{o.amountCents === null ? '未填写金额' : `¥${exactYuan(o.amountCents)}`}</td><td><Payment status={o.paymentStatus} /></td><td><Status order={o} /></td></tr>)}</tbody>
+          <tbody>{result.orders.map(o => {
+            const detailHref = orderHref(o.orderId, href);
+            const payment = <Payment status={o.paymentStatus} />;
+            return <tr key={o.orderId}>
+              <td><a href={detailHref}>{o.orderNo}</a></td>
+              <td>{o.createdAt ? businessTime(o.createdAt) : '—'}</td>
+              <td>{businessDate(o.calendarDate)}</td>
+              <td>{o.paidAt ? businessTime(o.paidAt) : '未记录'}</td>
+              <td>{o.amountCents === null ? '未填写金额' : `¥${exactYuan(o.amountCents)}`}</td>
+              <td>{kind === 'SHIPPING_UNPAID' && o.paymentStatus === 'UNPAID'
+                ? <a className="payment-detail-link" href={detailHref} aria-label={`未付款，查看订单 ${o.orderNo}`}>{payment}</a>
+                : payment}</td>
+              <td><Status order={o} /></td>
+            </tr>;
+          })}</tbody>
         </table>
       </div>
       {!result.total && <p>暂无匹配订单。</p>}

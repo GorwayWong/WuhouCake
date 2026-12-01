@@ -36,6 +36,8 @@
 
 ## 前端更新规则
 
+在“当天出货未付款订单”中，点击对应行的“未付款”可打开订单详情。核对商品和金额后，有收款权限的员工可选择支付方式并点击“确认已付款”。未填写金额的订单需先补齐金额。返回列表后，已收款的订单移出未付款列表。
+
 工作台保留已付款和未付款两个明细入口，分别打开当天出货已付款订单、当天出货未付款订单列表；原有当天付款订单（`RECEIPT`）路由仍可访问。列表每页 10 条，显示订单号、下单时间（需要业务资料读取权限）、出货日期、付款时间、整单金额及当前付款和订单状态。左上角逐级返回列表、原工作台，保留日期、视图、筛选、页码和滚动位置；业务数据继续刷新。
 
 `GET /api/orders/workbench/payment-orders?date=YYYY-MM-DD&kind=RECEIPT&page=1` 要求 `ORDER_READ` 与 `ORDER_AMOUNT_READ`。kind 为 `RECEIPT`、`SHIPPING_PAID` 或 `SHIPPING_UNPAID`；page 从 1 开始，返回 date、kind、实际 page、total 和 orders。订单行的 `fulfillmentType` 用于区分配送和自提状态。请求页超过末页时返回末页。
@@ -73,6 +75,10 @@ RECEIPT 使用北京时间当天的左闭右开付款时间范围，当前仍为
 
 `totalAmountCents` 是成交金额：会员价 `memberAmountCents` 非空时优先采用（0 是有效金额），否则采用原价 `originalAmountCents`。旧订单两项新报价均未记录时保留原总金额。所有金额仍按整数分保存；业务汇总、付款及欠款列表继续读取成交金额，不按商品价格求和。
 
-`paymentMethod` 为 `UNIONPAY`（银联）、`MEMBER_CARD`（扣卡）、`BANK_TRANSFER`（对公转账）、`SERVICE_WECHAT`（客服微信）、`WECHAT_PAY`（微信小程序）、`CASH`（现金）、`DOUYIN_GROUP_BUY`（抖音团购）、`MEITUAN_GROUP_BUY`（美团团购）或 `UNPAID`（未付），仅人工登记。新单登记付款渠道需 `ORDER_PAYMENT_UPDATE`，同时原子保存已付款与服务器付款时间；未提供字段的新单仍默认未付款。已付款仅更正渠道不改变 `paid_at`，也不重复计入收款。更改成交额前须撤销付款登记，撤销时清空 `paid_at`，重新登记按新的付款日期计入。登记为已付款必须已有成交金额，零元金额有效。历史渠道为空时保留原记录。
+`paymentMethod` 为 `UNIONPAY`（银联）、`MEMBER_CARD`（扣卡）、`BANK_TRANSFER`（对公转账）、`SERVICE_WECHAT`（客服微信）、`WECHAT_PAY`（微信小程序）、`CASH`（现金）、`DOUYIN_GROUP_BUY`（抖音团购）、`MEITUAN_GROUP_BUY`（美团团购）、`YINBAO_PAY`（银豹付）或 `UNPAID`（未付），仅人工登记。新单登记付款渠道需 `ORDER_PAYMENT_UPDATE`，同时原子保存已付款与服务器付款时间；未提供字段的新单仍默认未付款。已付款仅更正渠道不改变 `paid_at`，也不重复计入收款。更改成交额前须撤销付款登记，撤销时清空 `paid_at`，重新登记按新的付款日期计入。登记为已付款必须已有成交金额，零元金额有效。历史渠道为空时保留原记录。
 
 新增 V26 可空列，不回填历史数据。旧单金额请求保持兼容；旧客户端不能用不同的单一总金额覆盖已记录会员报价的订单。新付款请求同时传付款状态和方式，不一致时拒绝保存。
+
+整单付清后，建单和付款更新接口可传 `paymentMethods` 渠道数组；空数组表示未付，数组只含实际渠道。`paymentMethod` 兼容旧客户端的单渠道登记。更正多渠道订单须使用新接口字段；撤销整单登记同时清空方式和付款时间。V44 将历史渠道迁移至订单主表的 `payment_methods` 数组。逐单 Excel 在同一格列出所有渠道。
+
+多渠道订单详情在旧字段 `paymentMethod` 中返回只读提示“多种支付方式（请刷新查看）”，新页面读取 `paymentMethods`。浏览器本地订单草稿数据库以 IndexedDB 版本 2 原地保留普通草稿、图片和待确认记录。旧标签页无法打开升级后的数据库；升级受到阻塞时关闭其他录单标签页后重试。草稿格式 v2 可恢复 v1 记录。结果待确认的建单请求仍使用首次提交的请求体和幂等标识。

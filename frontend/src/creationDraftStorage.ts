@@ -3,23 +3,28 @@ import { randomUUID } from './uuid.ts';
 export type SavedCreationDraft<T> = { revision: string; value: T };
 export class CreationDraftConflict extends Error {}
 
+export class DraftUpgradeBlocked extends Error {
+  constructor() { super('请先保存其他录单页中正在填写的订单，再关闭其他录单标签页，然后重试。'); }
+}
+
 let database: Promise<IDBDatabase> | undefined;
 function open() {
   if (database) return database;
   const opening = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('wuhou-create-drafts', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('drafts');
+    const request = indexedDB.open('wuhou-create-drafts', 2);
+    request.onupgradeneeded = event => { if (event.oldVersion === 0) request.result.createObjectStore('drafts'); };
     request.onsuccess = () => {
       const db = request.result;
-      if (database !== opening) { db.close(); return; }
-      db.onversionchange = () => { db.close(); if (database === opening) database = undefined; };
+      database = Promise.resolve(db);
+      db.onversionchange = () => { db.close(); database = undefined; };
       resolve(db);
     };
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error('草稿存储暂不可用。'));
+    request.onerror = () => { database = undefined; reject(request.error); };
+    request.onblocked = () => reject(new DraftUpgradeBlocked());
   });
   database = opening;
-  void opening.catch(() => { if (database === opening) database = undefined; });
+  // A blocked request stays queued in IndexedDB. Reuse its rejection until onsuccess.
+  void opening.catch(error => { if (!(error instanceof DraftUpgradeBlocked) && database === opening) database = undefined; });
   return opening;
 }
 

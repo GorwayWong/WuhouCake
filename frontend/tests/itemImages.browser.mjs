@@ -115,26 +115,71 @@ test('创建及上传响应丢失不重复建单传图，失败队列刷新后�
   } finally { await context.close(); }
 });
 
-test('本机图片缺失阻止提交，可移除后重新选图并保存', async () => {
+test('恢复草稿保留表单和正常图片，缺失、损坏图片可移除后重新选图并保存', async () => {
   const { context, page, select, saved, complete, model } = await fixture();
   try {
-    await complete(); await select(['missing.png']); await page.getByAltText('missing.png', { exact: true }).waitFor();
+    await complete(); await select(['missing.png', 'damaged.png', 'original.png']);
+    await page.getByAltText('original.png', { exact: true }).waitFor();
     await saveOrderDraftAndExit(page);
     await page.evaluate(async () => {
       const { readCreationDraft, saveCreationDraft } = await import('/src/creationDraftStorage.ts');
       const saved = await readCreationDraft('order:alice');
-      await saveCreationDraft('order:alice', saved.revision, { ...saved.value, images: [] });
+      const images = saved.value.images.filter(image => image.name !== 'missing.png');
+      images.find(image => image.name === 'damaged.png').size++;
+      await saveCreationDraft('order:alice', saved.revision, { ...saved.value, images });
     });
     await openOrderDraft(page);
-    await page.getByText('本机图片缺失，请移除后重新选择。', { exact: true }).waitFor();
+    await page.getByAltText('original.png', { exact: true }).waitFor();
+    assert.equal(await page.locator('#phone').inputValue(), '13800000000');
+    for (const name of ['missing.png', 'damaged.png']) {
+      await page.locator('li.reference-image').filter({ hasText: name }).getByText('本机图片缺失，请移除后重新选择。', { exact: true }).waitFor();
+    }
     await page.getByRole('button', { name: '创建订单', exact: true }).click();
     await page.getByText(/在本机缺失/).waitFor(); assert.equal(model.createCalls.length, 0);
     await page.getByRole('button', { name: '移除已选图片：missing.png', exact: true }).click();
+    await page.getByRole('button', { name: '移除已选图片：damaged.png', exact: true }).click();
     await select(['kept.png']); await page.getByAltText('kept.png', { exact: true }).waitFor();
     await cycleOrderDraft(page);
-    assert.deepEqual((await saved()).value.items[0].images.map(image => image.name), ['kept.png']);
+    assert.deepEqual((await saved()).value.items[0].images.map(image => image.name), ['original.png', 'kept.png']);
+    await page.getByAltText('original.png', { exact: true }).waitFor();
   } finally { await context.close(); }
 });
+
+for (const damage of ['missing', 'null']) {
+  test('图片清单损坏时保护原草稿，恢复后可补图：' + damage, async () => {
+    const { context, page, select, complete } = await fixture();
+    try {
+      await complete();
+      await select(['cake.png']);
+      await page.getByAltText('cake.png', { exact: true }).waitFor();
+      await saveOrderDraftAndExit(page);
+      await page.evaluate(async damage => {
+        const { updateCreationDraft } = await import('/src/creationDraftStorage.ts');
+        await updateCreationDraft('order:alice', current => {
+          if (damage === 'missing') delete current.value.images;
+          else current.value.images = null;
+          return { ...current };
+        });
+      }, damage);
+      await page.getByRole('link', { name: '新建订单', exact: true }).click();
+      await page.getByRole('button', { name: '重新填写', exact: true }).click();
+      await complete();
+      await page.getByRole('link', { name: '退出下单', exact: true }).click();
+      await page.getByRole('button', { name: '保存草稿并退出', exact: true }).click();
+      await page.getByText(/当前页面无法读取已有草稿或图片/).waitFor();
+      await page.getByRole('button', { name: '不保存并退出', exact: true }).click();
+      await openOrderDraft(page);
+      assert.equal(await page.locator('#phone').inputValue(), '13800000000');
+      await page.locator('li.reference-image').filter({ hasText: 'cake.png' }).getByText('本机图片缺失，请移除后重新选择。').waitFor();
+      await page.getByRole('button', { name: '移除已选图片：cake.png' }).click();
+      await select(['replacement.png']);
+      await page.getByAltText('replacement.png', { exact: true }).waitFor();
+      await cycleOrderDraft(page);
+      await page.getByAltText('replacement.png', { exact: true }).waitFor();
+      assert.equal(await page.locator('#phone').inputValue(), '13800000000');
+    } finally { await context.close(); }
+  });
+}
 
 test('创建成功后队列保存失败保留订单标识，旧页放弃记录后新版仍可补传且图片按账号隔离', async () => {
   const f = await fixture(), { context, page, model, select, saved, queue, complete } = f;

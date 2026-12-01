@@ -1044,7 +1044,7 @@ test('建单协议过期时提示刷新，原提交可用同键恢复', async ()
     await complete(page);
     model.protocolOutdated = true;
     await button(page, '创建订单').click();
-    await page.getByText('录单页面需要更新。原提交已保留，请刷新后继续核对。').waitFor();
+    await page.getByText('订单页面需要更新，请刷新后继续核对。').waitFor();
     assert.equal(await page.locator('#phone').inputValue(), '13800000000');
     assert.equal(model.orders.size, 0);
 

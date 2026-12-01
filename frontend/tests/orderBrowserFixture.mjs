@@ -71,7 +71,7 @@ export async function seedLegacyOrderDraft(page) {
     const key = 'order:alice';
     const { readCreationDraft, removeCreationDraft } = await import('/src/creationDraftStorage.ts');
     const saved = await readCreationDraft(key);
-    localStorage.setItem('wuhou:order-draft:v1:alice', JSON.stringify(saved.value.record));
+    localStorage.setItem('wuhou:order-draft:v1:alice', JSON.stringify({ ...saved.value.record, version: 1 }));
     await removeCreationDraft(key, saved.revision);
   });
 }

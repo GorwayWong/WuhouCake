@@ -16,7 +16,9 @@ public final class OrderValues {
     public static final Set<String> ORDER_STATUSES = Set.of("CAKE_BASE", "LAYER", "FROSTING", "DECORATING",
             "WAITING_DELIVERY", "COMPLETED", "CANCELLED");
 
-    public static final Set<String> PAYMENT_METHODS = Set.of("UNIONPAY", "MEMBER_CARD", "BANK_TRANSFER", "SERVICE_WECHAT", "WECHAT_PAY", "CASH", "DOUYIN_GROUP_BUY", "MEITUAN_GROUP_BUY", "UNPAID");
+    public static final java.util.List<String> PAYMENT_METHOD_ORDER = java.util.List.of("UNIONPAY", "MEMBER_CARD", "BANK_TRANSFER", "SERVICE_WECHAT", "WECHAT_PAY", "CASH", "DOUYIN_GROUP_BUY", "MEITUAN_GROUP_BUY", "YINBAO_PAY", "UNPAID");
+
+    public static final Set<String> PAYMENT_METHODS = Set.copyOf(PAYMENT_METHOD_ORDER);
 
     public enum FulfillmentType { DELIVERY, PICKUP }
 

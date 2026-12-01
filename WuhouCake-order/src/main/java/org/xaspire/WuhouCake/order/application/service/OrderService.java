@@ -84,6 +84,7 @@ public class OrderService {
         checkOrderSpecSize(items);
         var employee = submission == null ? selectEmployee(actor.accountId()) : credited;
         var reviewedOrders = new ArrayList<String>();
+        var channels = Order.channels(command.paymentMethod(), command.paymentMethods());
         var order = Order.createWithOrderNumber(ids.nextId(), () -> {
             if (submission == null) {
                 var group = new DuplicateGroup(contact.phone(), plan.pickupDate());
@@ -92,13 +93,15 @@ public class OrderService {
             }
             return orders.nextNumber();
         }, contact, plan, money(command.totalAmountCents()), items, actor.accountId(), now, employee, command.orderingMethod(),
-                money(command.originalAmountCents()), money(command.memberAmountCents()), command.paymentMethod(), command.pricingMode());
+                money(command.originalAmountCents()), money(command.memberAmountCents()), channels.isEmpty() ? command.paymentMethod() : channels.get(0), command.pricingMode());
+        order.initializeChannels(channels);
         orders.create(order);
         var creation = new LinkedHashMap<String, Object>();
+        creation.put("paymentMethods", channels);
         creation.put("pricingMode", order.pricingMode());
         creation.put("status", order.status()); creation.put("paymentStatus", order.paymentStatus());
         creation.put("originalAmountCents", order.originalAmountCents()); creation.put("memberAmountCents", order.memberAmountCents());
-        creation.put("totalAmountCents", order.totalAmountCents()); creation.put("paymentMethod", order.paymentMethod());
+        creation.put("totalAmountCents", order.totalAmountCents());
         creation.put("paidAt", order.paidAt() == null ? null : order.paidAt().toString());
         creation.put("creditedEmployeeId", employee.accountId().toString()); creation.put("creditedEmployeeName", employee.nickname());
         if (!reviewedOrders.isEmpty()) creation.put("duplicateReview",
@@ -275,7 +278,7 @@ public class OrderService {
         if (order.version() != expected) throw new OrderFailure("CONCURRENT_MODIFICATION");
         var now = now();
         var previousStatus = order.paymentStatus();
-        var changed = order.changePaymentStatus(command.paymentStatus(), command.paymentMethod(), now);
+        var changed = order.changePaymentStatus(command.paymentStatus(), command.paymentMethod(), command.paymentMethods(), now);
         if (changed.isEmpty()) orders.verifyVersion(id, expected);
         else {
             orders.changePaymentStatus(order, expected);
@@ -480,6 +483,7 @@ public class OrderService {
                 order.creditedEmployee() == null ? null : new OrderViews.Employee(order.creditedEmployee().accountId(),
                         order.creditedEmployee().employeeNumber(), order.creditedEmployee().nickname()), order.paidAt(),
                 order.deletion() == null ? null : new OrderViews.Deletion(order.deletion().deletedAt(), order.deletion().deletedBy(),
-                        order.deletion().employeeName(), order.deletion().reason(), null), order.orderingMethod(), order.originalAmountCents(), order.memberAmountCents(), order.paymentMethod(), order.pricingMode());
+                        order.deletion().employeeName(), order.deletion().reason(), null), order.orderingMethod(), order.originalAmountCents(), order.memberAmountCents(), order.paymentMethods().size() > 1 ? "多种支付方式（请刷新查看）" : order.paymentMethod(),
+                order.pricingMode(), order.paymentMethods());
     }
 }

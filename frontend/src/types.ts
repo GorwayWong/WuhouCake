@@ -46,12 +46,12 @@ export interface Detail extends OrderStatus {
   orderingMethod?: string | null;
   createdBy?: string | null; creditedEmployee?: { accountId: string; employeeNumber: string; nickname: string } | null;
   orderId: string; orderNo: string; version: number; customer: Customer | null; fulfillment: Fulfillment;
-  originalAmountCents?: number | null; memberAmountCents?: number | null; paymentMethod?: string | null;
+  originalAmountCents?: number | null; memberAmountCents?: number | null; paymentMethods?: string[]; paymentMethod?: string | null;
   totalAmountCents: number | null; paidAt?: string | null; createdAt: string | null; updatedAt: string; items: Item[];
 }
 export interface CreateOrderRequest {
   pricingMode?: 'MANUAL' | 'ITEM_SUM';
-  originalAmountCents?: number | null; memberAmountCents?: number | null; paymentMethod?: string;
+  originalAmountCents?: number | null; memberAmountCents?: number | null; paymentMethods?: string[]; paymentMethod?: string;
   orderingMethod?: string | null;
   creditedEmployeeId?: string;
   customer: Customer;

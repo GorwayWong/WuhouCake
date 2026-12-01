@@ -34,7 +34,14 @@ public final class OrderCommands {
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Number originalAmountCents,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Number memberAmountCents,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String paymentMethod,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String pricingMode) {
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String pricingMode,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) List<String> paymentMethods) {
+        public Create {
+            if (paymentMethods != null && paymentMethods.stream().noneMatch(Objects::isNull)) paymentMethods = paymentMethods.stream().distinct().sorted().toList();
+        }
+        public Create(Customer customer, Fulfillment fulfillment, List<Item> items, Number totalAmountCents, UUID creditedEmployeeId, String orderingMethod, Number originalAmountCents, Number memberAmountCents, String paymentMethod, String pricingMode) {
+            this(customer, fulfillment, items, totalAmountCents, creditedEmployeeId, orderingMethod, originalAmountCents, memberAmountCents, paymentMethod, pricingMode, null);
+        }
         public Create(Customer customer, Fulfillment fulfillment, List<Item> items, Number totalAmountCents, UUID creditedEmployeeId, String orderingMethod, Number originalAmountCents, Number memberAmountCents, String paymentMethod) {
             this(customer, fulfillment, items, totalAmountCents, creditedEmployeeId, orderingMethod, originalAmountCents, memberAmountCents, paymentMethod, null);
         }
@@ -52,7 +59,8 @@ public final class OrderCommands {
     public record Information(@NotNull Number expectedVersion, @NotEmpty Map<String, Object> changes) { }
     public record AddItem(@NotNull Number expectedVersion, @NotNull @Valid Item item) { }
     public record RemoveItem(@NotNull Number expectedVersion) { }
-    public record PaymentStatus(@NotNull Number expectedVersion, @NotBlank String paymentStatus, String paymentMethod) {
+    public record PaymentStatus(@NotNull Number expectedVersion, @NotBlank String paymentStatus, String paymentMethod, List<String> paymentMethods) {
+        public PaymentStatus(Number expectedVersion, String paymentStatus, String paymentMethod) { this(expectedVersion, paymentStatus, paymentMethod, null); }
         public PaymentStatus(Number expectedVersion, String paymentStatus) { this(expectedVersion, paymentStatus, null); }
     }
     public record ProductionAction(@NotNull Number expectedVersion, @NotBlank String action) { }
