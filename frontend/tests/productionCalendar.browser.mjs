@@ -322,6 +322,12 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       const times = await information.locator('dd').allTextContents();
       assert.match(times[0], /^(?:2026年)?11月5日 · 时刻待定$/);
       assert.match(times[1], /^(?:2026年)?11月5日 16:10$/);
+      const highlighted = information.locator('strong').filter({ hasText: '16:10' });
+      assert.deepEqual(await highlighted.allTextContents(), ['16:10']);
+      const [clockSize, dateSize] = await highlighted.evaluate(clock => [
+        parseFloat(getComputedStyle(clock).fontSize), parseFloat(getComputedStyle(clock.previousElementSibling).fontSize),
+      ]);
+      assert.ok(clockSize >= 24 && clockSize > dateSize);
       assert.deepEqual(await contacts.locator('dt').allTextContents(), fields);
       assert.equal(await contacts.locator('a[href="tel:13800000000"]').count(), 1);
       assert.ok(await contacts.evaluate(section => section === section.parentElement.lastElementChild));

@@ -150,6 +150,8 @@ public class CustomerSubmissionService {
         var me = staff(); var submission = require(id, true); submission.requirePending(nonNegativeInteger(command.expectedVersion()));
         if (command.review() == null) throw invalid();
         var previous = submission.reviewed();
+        if (previous != null && previous.attributionMode() != null && command.review().attributionMode() == null)
+            throw new OrderFailure("ORDER_CREATE_CLIENT_UPDATE_REQUIRED");
         var review = reviewForWrite(command.review(), previous, submission.original());
         if (review.content().items().stream().anyMatch(item -> item.imageIds() != null && !item.imageIds().isEmpty()))
             images.retain(null, id, review.content());
@@ -179,8 +181,13 @@ public class CustomerSubmissionService {
             return view(submission, true);
         }
         submission.requirePending(expected);
-        var review = submission.reviewed(); if (review == null) throw new OrderFailure("SUBMISSION_REVIEW_REQUIRED"); review.requireConfirmation();
-        var employee = orders.selectEmployee(review.creditedEmployeeId());
+        if (!Boolean.TRUE.equals(command.attributionV2())) throw new OrderFailure("ORDER_CREATE_CLIENT_UPDATE_REQUIRED");
+        var review = submission.reviewed();
+        if (review == null) throw new OrderFailure("SUBMISSION_REVIEW_REQUIRED");
+        if (review.attributionMode() == null) throw new OrderFailure("SUBMISSION_ATTRIBUTION_REFRESH_REQUIRED");
+        review.requireConfirmation();
+        var employee = orders.selectEmployee(review.attributionMode() == CustomerSubmission.AttributionMode.CONFIRMER
+                ? me.accountId() : review.creditedEmployeeId());
         submissions.lockDuplicateGroup(submission);
         var duplicates = submissions.duplicates(submission).stream().map(CustomerSubmissions.DuplicateMatch::record).toList();
         boolean requiresAcknowledgement = duplicates.stream().anyMatch(CustomerSubmissions.Duplicate::requiresAcknowledgement);
@@ -196,8 +203,8 @@ public class CustomerSubmissionService {
         }
         var create = new OrderCommands.Create(new OrderCommands.Customer(null, content.phone(), content.memberPhone(), null),
                 new OrderCommands.Fulfillment(content.fulfillmentType(), content.address(), content.requestedDate(), review.plannedHandoffAt(), review.plannedFinishAt(), content.requestedReceiveAt()),
-                items, review.totalAmountCents(), review.creditedEmployeeId());
-        var order = orders.createCustomer(create, new OrderCommands.Operator(me.accountId(), me.nickname()), id, employee);
+                items, review.totalAmountCents(), employee.accountId());
+        var order = orders.createCustomer(create, new OrderCommands.Operator(me.accountId(), me.nickname()), submission, employee);
         for (int i = 0; i < items.size(); i++) {
             if (items.get(i).itemId() != null)
                 images.copyToOrder(id, content.items().get(i), order.orderId(), items.get(i).itemId(), me.accountId(), me.nickname());
@@ -206,7 +213,8 @@ public class CustomerSubmissionService {
         submissions.markOrder(order.orderId(), submission);
         var confirmation = new LinkedHashMap<String, Object>();
         confirmation.put("orderId", order.orderId()); confirmation.put("source", "CUSTOMER_SUBMITTED");
-        confirmation.put("creditedEmployeeId", review.creditedEmployeeId()); confirmation.put("creditedEmployeeName", order.creditedEmployee().nickname());
+        confirmation.put("attributionMode", review.attributionMode().name());
+        confirmation.put("creditedEmployeeId", employee.accountId()); confirmation.put("creditedEmployeeName", order.creditedEmployee().nickname());
         if (requiresAcknowledgement) {
             confirmation.put("duplicateReview", Map.of("decision", "CONFIRMED_INDEPENDENT_ORDER", "records", duplicates));
         }
@@ -305,8 +313,16 @@ public class CustomerSubmissionService {
         if ((legacyRequest || prior.stream().anyMatch(row -> row.product().itemId() == null)) &&
                 prior.stream().anyMatch(row -> row.hasQuote() && !retained.contains(row)))
             throw new OrderFailure("SUBMISSION_ITEM_ID_CONFLICT");
+        var mode = switch (command.attributionMode()) {
+            case null -> null;
+            case "CONFIRMER" -> CustomerSubmission.AttributionMode.CONFIRMER;
+            case "MANUAL" -> CustomerSubmission.AttributionMode.MANUAL;
+            default -> throw invalid();
+        };
+        if (mode != null && (mode == CustomerSubmission.AttributionMode.MANUAL) != (command.creditedEmployeeId() != null))
+            throw invalid();
         return new CustomerSubmission.Review(withProducts(content, products), prices, money(command.totalAmountCents()),
-                command.creditedEmployeeId(), command.plannedHandoffAt(), command.plannedFinishAt());
+                command.creditedEmployeeId(), command.plannedHandoffAt(), command.plannedFinishAt(), mode);
     }
 
     private record ReviewedProduct(CustomerSubmission.Product product, CustomerSubmission.Price price) {

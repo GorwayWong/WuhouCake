@@ -106,6 +106,7 @@ export function errorText(error: unknown): string {
     ORDER_FINISH_TOO_LATE: '出品时间须比取货时间至少提前 1 小时。',
     ORDER_QUOTE_INCOMPLETE: '请填写订单金额后再登记付款。',
     ORDER_PAID_AMOUNT_LOCKED: '已登记付款，请先撤销付款登记再改价。',
+    SUBMISSION_ATTRIBUTION_REFRESH_REQUIRED: '请刷新页面，核对业绩归属后再确认接单。',
     SUBMISSION_REVIEW_REQUIRED: '请先保存核对结果，再确认接单。',
     SUBMISSION_FORBIDDEN: '仅前台和管理人员可以处理客户填单。',
     SUBMISSION_TOO_LARGE: '填写内容过长，请精简商品需求后再提交。',

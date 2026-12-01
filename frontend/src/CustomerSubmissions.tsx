@@ -54,7 +54,7 @@ export function SubmissionHistory({ data }: { data: SubmissionDetail }) {
 }
 function ReviewSummary({ value }: { value: unknown }) {
   const review = value as (Partial<SubmissionReview> & { creditedEmployeeName?: string }) | null;
-  return review?.content ? <><ContentSummary historical content={{ ...review.content, requestedReceiveAt: review.plannedHandoffAt || review.content.requestedReceiveAt }} />{review.plannedHandoffAt && Date.parse(review.plannedHandoffAt) !== Date.parse(review.content.requestedReceiveAt) && <p className="notice">历史原客户收货时间：{time(review.content.requestedReceiveAt, true)}；原到店取货时间：{time(review.plannedHandoffAt, true)}，请核对。</p>}<p>整单金额：{review.totalAmountCents == null ? '未填写' : `${exactYuan(review.totalAmountCents)} 元`}</p><p>出品时间：{review.plannedFinishAt ? time(review.plannedFinishAt, true) : '待定'}</p><p>业绩归属员工：{review.creditedEmployeeName || '未填写'}</p></> : <p>未填写</p>;
+  return review?.content ? <><ContentSummary historical content={{ ...review.content, requestedReceiveAt: review.plannedHandoffAt || review.content.requestedReceiveAt }} />{review.plannedHandoffAt && Date.parse(review.plannedHandoffAt) !== Date.parse(review.content.requestedReceiveAt) && <p className="notice">历史原客户收货时间：{time(review.content.requestedReceiveAt, true)}；原到店取货时间：{time(review.plannedHandoffAt, true)}，请核对。</p>}<p>整单金额：{review.totalAmountCents == null ? '未填写' : `${exactYuan(review.totalAmountCents)} 元`}</p><p>出品时间：{review.plannedFinishAt ? time(review.plannedFinishAt, true) : '待定'}</p><p>业绩归属员工：{review.attributionMode === 'CONFIRMER' ? '跟随确认员工' : review.creditedEmployeeName || '未填写'}</p></> : <p>未填写</p>;
 }
 function DuplicateRecords({ records, historical = false }: { records: SubmissionDuplicate[]; historical?: boolean }) {
   return <ul className="duplicate-records">{records.map(record => <li key={`${record.kind}:${record.id}`}>
@@ -148,7 +148,8 @@ interface SavedReviewDraft {
   basis: SubmissionDraft;
   value: SubmissionDraft;
   stableItems: boolean;
-  employeeChosen: boolean;
+  attributionV2?: true;
+  legacyEmployeeId?: string;
   copiedItems?: string;
 }
 
@@ -159,11 +160,11 @@ type SubmissionRead = { detail: SubmissionDetail; denied?: never } | { denied: A
 
 export function CustomerSubmissionDetail({ id, account, onDirtyChange, onWritingChange }: { id: string; account?: Account; onDirtyChange: (dirty: boolean) => void; onWritingChange: (busy: boolean) => void }) {
   return <><a className="back-link" href="#/customer-submissions"><ArrowLeft />返回客户填单</a>{!account ? <Loading />
-    : canHandleSubmissions(account) ? <SubmissionDetailQuery key={`${account.accountId}:${id}`} accountId={account.accountId} canUpload={hasPermissions(account, 'ORDER_IMAGE_UPLOAD')} id={id} onDirtyChange={onDirtyChange} onWritingChange={onWritingChange} />
+    : canHandleSubmissions(account) ? <SubmissionDetailQuery key={`${account.accountId}:${id}`} accountId={account.accountId} accountName={account.nickname} canUpload={hasPermissions(account, 'ORDER_IMAGE_UPLOAD')} id={id} onDirtyChange={onDirtyChange} onWritingChange={onWritingChange} />
     : <Empty>当前账号不能查看客户填单。</Empty>}</>;
 }
 
-function SubmissionDetailQuery({ id, accountId, canUpload, onDirtyChange, onWritingChange }: { id: string; accountId: string; canUpload: boolean; onDirtyChange: (dirty: boolean) => void; onWritingChange: (busy: boolean) => void }) {
+function SubmissionDetailQuery({ id, accountId, accountName, canUpload, onDirtyChange, onWritingChange }: { id: string; accountId: string; accountName: string; canUpload: boolean; onDirtyChange: (dirty: boolean) => void; onWritingChange: (busy: boolean) => void }) {
   const client = useQueryClient();
   const [showDraft, setShowDraft] = useState(true);
   const query = useQuery({ queryKey: ['customer-submission', id], gcTime: 0, refetchInterval: 15000,
@@ -190,7 +191,7 @@ function SubmissionDetailQuery({ id, accountId, canUpload, onDirtyChange, onWrit
   return <><ErrorNotice error={query.data?.denied ?? query.error} retry={() => void query.refetch()} />{detail
     ? showDraft ? <EditDraftRecovery<SavedReviewDraft> scope={JSON.stringify(['submission-review', accountId, id])}
         openStored={detail.submission.status !== 'PENDING'} onClose={() => setShowDraft(false)}>
-        {(draft, writer) => <SubmissionEditor initial={detail} latest={detail} recovered={draft} writer={writer} canUpload={canUpload}
+        {(draft, writer) => <SubmissionEditor initial={detail} latest={detail} recovered={draft} writer={writer} accountName={accountName} canUpload={canUpload}
           onDirtyChange={onDirtyChange} onWritingChange={onWritingChange} />}
       </EditDraftRecovery>
       : <><section className="panel"><h2>客户原始填写</h2><ContentSummary content={detail.submission.original} /><OriginalSubmissionImages submission={detail.submission} />
@@ -198,16 +199,20 @@ function SubmissionDetailQuery({ id, accountId, canUpload, onDirtyChange, onWrit
       </section><SubmissionHistory data={detail} /></>
     : query.isPending && <Loading />}</>;
 }
-function SubmissionEditor({ initial, latest, recovered, writer, canUpload, onDirtyChange, onWritingChange }: {
-  initial: SubmissionDetail; latest: SubmissionDetail; canUpload: boolean; recovered?: SavedReviewDraft; writer: EditDraftWriter<SavedReviewDraft>;
+function SubmissionEditor({ initial, latest, recovered, writer, accountName, canUpload, onDirtyChange, onWritingChange }: {
+  initial: SubmissionDetail; latest: SubmissionDetail; canUpload: boolean; recovered?: SavedReviewDraft; writer: EditDraftWriter<SavedReviewDraft>; accountName: string;
   onDirtyChange: (dirty: boolean) => void; onWritingChange: (busy: boolean) => void;
 }) {
   const client = useQueryClient();
   const { pending: imagesPending, markPending } = useSubmissionImagePending();
   const [baseline, setBaseline] = useState(initial);
   const [version, setVersion] = useState(recovered?.version ?? initial.submission.version);
-  const [basis, setBasis] = useState(() => recovered?.basis ?? draftFromSubmission(initial.submission));
-  const [draft, setDraft] = useState(recovered?.value ?? basis);
+  const recoverAttribution = (value: SubmissionDraft) => recovered?.attributionV2
+    ? value : { ...value, creditedEmployeeId: '' };
+  const [basis, setBasis] = useState(() => recovered ? recoverAttribution(recovered.basis) : draftFromSubmission(initial.submission));
+  const [draft, setDraft] = useState(() => recovered ? recoverAttribution(recovered.value) : basis);
+  const [legacyDraftEmployeeId, setLegacyDraftEmployeeId] = useState(recovered?.attributionV2
+    ? recovered.legacyEmployeeId : recovered?.value.creditedEmployeeId);
   const [basisHasStableItems, setBasisHasStableItems] = useState(recovered?.stableItems ?? stableItems(initial));
   const [copiedItems, setCopiedItems] = useState(recovered?.copiedItems);
   const [durable, setDurable] = useState(Boolean(recovered));
@@ -223,10 +228,8 @@ function SubmissionEditor({ initial, latest, recovered, writer, canUpload, onDir
   useEffect(() => { setAcknowledge(null); }, [latest.duplicateCheckToken]);
   const dirty = JSON.stringify(draft) !== JSON.stringify(basis), submission = baseline.submission;
   const employees = useEmployeeOptions(false, submission.status === 'PENDING');
-  const [employeeChosen, setEmployeeChosen] = useState(recovered?.employeeChosen ?? false);
-  const ownerEligible = employees.data?.some(employee => employee.accountId === submission.ownerId && employee.status !== 'ARCHIVED');
-  const defaultEmployee = !employeeChosen && ownerEligible ? submission.ownerId : '';
-  const effectiveDraft = { ...draft, creditedEmployeeId: draft.creditedEmployeeId || defaultEmployee };
+  const legacyEmployeeIds = [...new Set([legacyDraftEmployeeId,
+    submission.reviewed?.attributionMode == null ? submission.reviewed?.creditedEmployeeId : null].filter((id): id is string => Boolean(id)))];
   const stale = latest.submission.version !== version;
   const detailKey = ['customer-submission', submission.id];
   const currentDetail = () => client.getQueryData<SubmissionRead>(detailKey)?.detail;
@@ -251,14 +254,12 @@ function SubmissionEditor({ initial, latest, recovered, writer, canUpload, onDir
     if (busy || !proposal || proposal.conflicts.some(conflict => !choices[conflict.id])) return;
     const current = currentDetail();
     if (!current || current.submission.version !== latest.submission.version || current.submission.status !== 'PENDING') return;
-    const selectedEmployee = proposal.value.creditedEmployeeId !== latestBasis.creditedEmployeeId
-      ? employeeChosen : Boolean(latestBasis.creditedEmployeeId);
     const copy = proposal.copiedItems ?? copiedItems;
     setBaseline(latest); setVersion(latest.submission.version); setBasis(latestBasis); setBasisHasStableItems(stableItems(latest));
-    setDraft(proposal.value); setEmployeeChosen(selectedEmployee); setCopiedItems(copy);
+    setDraft(proposal.value); setCopiedItems(copy);
     setReviewing(false); setSelection(undefined); setErrors({}); setError(null); setAcknowledge(null);
     void persist({ version: latest.submission.version, basis: latestBasis, value: proposal.value,
-      stableItems: stableItems(latest), employeeChosen: selectedEmployee, copiedItems: copy });
+      stableItems: stableItems(latest), attributionV2: true, legacyEmployeeId: legacyDraftEmployeeId, copiedItems: copy });
   }
 
   useEffect(() => {
@@ -271,20 +272,24 @@ function SubmissionEditor({ initial, latest, recovered, writer, canUpload, onDir
     if (active && active.submission.version > data.submission.version) data = active;
     const next = draftFromSubmission(data.submission);
     setBaseline(data); setVersion(data.submission.version); setBasis(next); setBasisHasStableItems(stableItems(data));
-    setDraft(next); setEmployeeChosen(false); setCopiedItems(undefined); setReviewing(false); setErrors({});
+    setDraft(next); setLegacyDraftEmployeeId(undefined); setCopiedItems(undefined); setReviewing(false); setErrors({});
     client.setQueryData<SubmissionRead>(detailKey, { detail: data }); setAcknowledge(null);
     return true;
+  };
+  const updateDraft = (value: SubmissionDraft) => {
+    setDraft(value); setErrors({}); setError(null); setMessage('');
+    void persist({ version, basis, value, stableItems: basisHasStableItems, attributionV2: true,
+      legacyEmployeeId: legacyDraftEmployeeId, copiedItems });
   };
   const act = async (action: 'save' | 'confirm' | 'delete') => {
     if (writing.current || imagesPending || stale || reviewing || itemIdConflict || currentDetail()?.submission.status !== 'PENDING') return;
     if (action === 'delete' && !window.confirm('将此填单移出待确认列表？原始内容和删除记录仍会保留。')) return;
     let body: unknown = { expectedVersion: version };
-    const needsSave = action === 'save' || action === 'confirm' && (dirty || !submission.reviewed || Boolean(defaultEmployee && !submission.reviewed.creditedEmployeeId));
+    const needsSave = action === 'save' || action === 'confirm' && (dirty || !submission.reviewed || !submission.reviewed.attributionMode);
     if (needsSave || action === 'confirm') {
-      const result = submissionRequest(effectiveDraft, true);
+      const result = submissionRequest(draft, true);
       if (action === 'confirm') {
         if (result.review.totalAmountCents == null) result.errors.totalAmount ||= '请填写整单约定金额。';
-        if (!result.review.creditedEmployeeId) result.errors.creditedEmployeeId = '请选择业绩归属员工。';
       }
       setErrors(result.errors);
       if (Object.keys(result.errors).length) { setError(null); focusFormField(form.current, firstProductFormError(result.errors, draft.items)!); return; }
@@ -308,7 +313,7 @@ function SubmissionEditor({ initial, latest, recovered, writer, canUpload, onDir
         }
         data = await api<SubmissionDetail>(path + '/confirm', { method: 'POST', body: {
           expectedVersion: saved?.submission.version ?? version,
-          duplicateCheckToken: saved ? null : acknowledge,
+          duplicateCheckToken: saved ? null : acknowledge, attributionV2: true,
         } });
       } else {
         data = await api<SubmissionDetail>(path, { method: action === 'save' ? 'PATCH' : 'DELETE', body });
@@ -374,13 +379,14 @@ function SubmissionEditor({ initial, latest, recovered, writer, canUpload, onDir
     <section className="panel"><h2>客户原始填写</h2><ContentSummary content={submission.original} /><OriginalSubmissionImages submission={submission} /></section>
     {duplicates.length > 0 && editable && <section className="panel submission-warning" aria-label="疑似重复记录"><h2>疑似重复记录（{duplicates.length}）</h2><p>请核对以下同电话、同取货日的记录是否重复。</p><DuplicateRecords records={duplicates} />{requiresAcknowledgement && <label className="check-label"><input type="checkbox" checked={acknowledge === latest.duplicateCheckToken} disabled={busy || stale || dirty || creationResultUnknown(error)} onChange={e => setAcknowledge(e.target.checked ? latest.duplicateCheckToken : null)} />已核实，这是独立订单，继续接单。</label>}</section>}
     {displayed.orderId && <a className="primary" href={`#/orders/${displayed.orderId}`}>查看正式订单<ArrowRight /></a>}
-    {editable && <form ref={form} noValidate onSubmit={event => { event.preventDefault(); void act('save'); }}><h2>客服核对结果</h2>{reviewed?.plannedHandoffAt && Date.parse(reviewed.plannedHandoffAt) !== Date.parse(reviewed.content.requestedReceiveAt) && <p className="notice">历史时间不同，请核对：原到店取货时间 {businessTime(reviewed.plannedHandoffAt)}；原客户收货时间 {businessTime(reviewed.content.requestedReceiveAt)}。修改取货时间后两项将同步。</p>}<SubmissionFields staff original={submission.original} imageScope={{ base: `/customer-submissions/${submission.id}`, allowUpload: canUpload }} markImagePending={markPending} draft={effectiveDraft} onChange={value => {
-      const changedEmployee = value.creditedEmployeeId !== effectiveDraft.creditedEmployeeId;
-      const chosen = employeeChosen || changedEmployee;
-      const next = { ...value, creditedEmployeeId: changedEmployee ? value.creditedEmployeeId : draft.creditedEmployeeId };
-      setEmployeeChosen(chosen); setDraft(next); setErrors({}); setError(null); setMessage('');
-      void persist({ version, basis, value: next, stableItems: basisHasStableItems, employeeChosen: chosen, copiedItems });
-    }} errors={errors} busy={busy || stale || reviewing || itemIdConflict || creationResultUnknown(error)} />
+    {editable && <form ref={form} noValidate onSubmit={event => { event.preventDefault(); void act('save'); }}><h2>客服核对结果</h2>{reviewed?.plannedHandoffAt && Date.parse(reviewed.plannedHandoffAt) !== Date.parse(reviewed.content.requestedReceiveAt) && <p className="notice">历史时间不同，请核对：原到店取货时间 {businessTime(reviewed.plannedHandoffAt)}；原客户收货时间 {businessTime(reviewed.content.requestedReceiveAt)}。修改取货时间后两项将同步。</p>}<SubmissionFields staff original={submission.original} imageScope={{ base: `/customer-submissions/${submission.id}`, allowUpload: canUpload }} markImagePending={markPending} draft={draft} onChange={updateDraft} confirmerName={accountName} errors={errors} busy={busy || stale || reviewing || itemIdConflict || creationResultUnknown(error)} />
+      {legacyEmployeeIds.map(id => {
+        const employee = employees.data?.find(option => option.accountId === id);
+        const name = employee ? `${employee.nickname} · ${employee.employeeNumber}` : id;
+        return <div key={id} className="notice"><span>旧核对归属：{name}。当前默认跟随确认员工。</span>
+          {employee && <button className="text-button" type="button" disabled={busy || stale || reviewing || itemIdConflict || creationResultUnknown(error) || draft.creditedEmployeeId === id}
+            onClick={() => updateDraft({ ...draft, creditedEmployeeId: id })}>手动指定给 {employee.nickname}</button>}</div>;
+      })}
       <ErrorNotice error={error} />{message && <p className="notice success" role="status">{message}</p>}{creationResultUnknown(error) && <p className="notice">结果未确认，输入已保留。请先核对最新结果，再决定是否重试。<button className="text-button" type="button" disabled={busy} onClick={() => void client.invalidateQueries({ queryKey: detailKey, exact: true }, { throwOnError: true }).then(() => {
         const refreshed = currentDetail();
         if (!mounted.current || !refreshed) return;
@@ -402,7 +408,7 @@ function SubmissionEditor({ initial, latest, recovered, writer, canUpload, onDir
   </div>;
 }
 export function CustomerOrderOrigin({ orderId }: { orderId: string }) {
-  const origin = useQuery({ queryKey: ['customer-origin', orderId], queryFn: ({ signal }) => api<SubmissionOrigin | null>(`/orders/${orderId}/customer-origin`, { signal }) });
+  const origin = useQuery({ queryKey: ['customer-origin', orderId], queryFn: ({ signal }) => readQuery<SubmissionOrigin | null>(`/orders/${orderId}/customer-origin`, signal) });
   const me = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => api<Account>('/me', { signal }) });
   if (origin.error) return <ErrorNotice error={origin.error} retry={() => void origin.refetch()} />;
   return origin.data ? <div className="notice customer-origin"><span>来源：用户填写 · 发码客服 {origin.data.entryOwnerName}</span>{canHandleSubmissions(me.data) && <a className="text-button" href={`#/customer-submissions/${origin.data.submissionId}`}>查看原始填写与处理记录<ArrowRight /></a>}</div> : null;

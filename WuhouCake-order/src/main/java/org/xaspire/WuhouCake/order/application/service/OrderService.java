@@ -16,6 +16,7 @@ import org.xaspire.WuhouCake.order.api.command.OrderCommands.Operator;
 import org.xaspire.WuhouCake.order.api.dto.OrderViews;
 import org.xaspire.WuhouCake.order.application.event.OrderChanged;
 import org.xaspire.WuhouCake.order.domain.model.aggregate.Order;
+import org.xaspire.WuhouCake.order.domain.model.aggregate.CustomerSubmission;
 import org.xaspire.WuhouCake.order.domain.model.entity.*;
 import org.xaspire.WuhouCake.order.domain.model.valobj.OrderFailure;
 import org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.*;
@@ -55,10 +56,10 @@ public class OrderService {
         return createInternal(command, operator, null, null, reviewDuplicates);
     }
     @Transactional
-    public OrderViews.Detail createCustomer(OrderCommands.Create command, Operator operator, UUID submissionId, Attribution employee) {
-        return createInternal(command, operator, submissionId, employee, group -> List.of());
+    public OrderViews.Detail createCustomer(OrderCommands.Create command, Operator operator, CustomerSubmission submission, Attribution employee) {
+        return createInternal(command, operator, submission, employee, group -> List.of());
     }
-    private OrderViews.Detail createInternal(OrderCommands.Create command, Operator operator, UUID submissionId,
+    private OrderViews.Detail createInternal(OrderCommands.Create command, Operator operator, CustomerSubmission submission,
             Attribution credited, Function<DuplicateGroup, List<String>> reviewDuplicates) {
         var actor = actor(operator); var now = now();
         if (command.customer() == null || command.fulfillment() == null || command.items() == null || command.items().isEmpty()) throw invalid();
@@ -78,13 +79,13 @@ public class OrderService {
             if (item == null) throw invalid();
             var itemId = item.itemId() == null ? ids.nextId() : item.itemId();
             if (!itemIds.add(itemId)) throw invalid();
-            return createItem(item, itemId, now, submissionId != null, "ITEM_SUM".equals(command.pricingMode()));
+            return createItem(item, itemId, now, submission != null, "ITEM_SUM".equals(command.pricingMode()));
         }).toList();
         checkOrderSpecSize(items);
-        var employee = submissionId == null ? selectEmployee(actor.accountId()) : credited;
+        var employee = submission == null ? selectEmployee(actor.accountId()) : credited;
         var reviewedOrders = new ArrayList<String>();
         var order = Order.createWithOrderNumber(ids.nextId(), () -> {
-            if (submissionId == null) {
+            if (submission == null) {
                 var group = new DuplicateGroup(contact.phone(), plan.pickupDate());
                 submissions.lockOrderDuplicateGroup(group);
                 reviewedOrders.addAll(reviewDuplicates.apply(group));
@@ -102,8 +103,13 @@ public class OrderService {
         creation.put("creditedEmployeeId", employee.accountId().toString()); creation.put("creditedEmployeeName", employee.nickname());
         if (!reviewedOrders.isEmpty()) creation.put("duplicateReview",
                 Map.of("decision", "CONFIRMED_INDEPENDENT_ORDER", "orderIds", reviewedOrders));
-        if (submissionId != null) { creation.put("source", "CUSTOMER_SUBMITTED"); creation.put("submissionId", submissionId.toString()); }
-        activities.append(OrderActivity.append(order.id(), null, "CREATED", submissionId == null ? "创建订单" : "确认客户填单 · 来源：用户填写", creation, actor, now));
+        if (submission != null) {
+            creation.put("source", "CUSTOMER_SUBMITTED");
+            creation.put("submissionId", submission.id().toString());
+            creation.put("entryOwnerId", submission.ownerId().toString());
+            creation.put("entryOwnerName", submission.ownerName());
+        }
+        activities.append(OrderActivity.append(order.id(), null, "CREATED", submission == null ? "创建订单" : "确认客户填单 · 来源：用户填写", creation, actor, now));
         changed(order, null, OrderChanged.Type.CREATED);
         notice(order, actor.accountId(), OrderChanged.Type.CREATED);
         return detail(order, List.of());

@@ -13,7 +13,7 @@ export interface SubmissionContent {
 }
 export interface SubmissionReview {
   content: SubmissionContent; prices: { unitPriceCents: number | null; memberPriceCents: number | null }[];
-  totalAmountCents: number | null; creditedEmployeeId: string | null; plannedHandoffAt: string | null; plannedFinishAt?: string | null;
+  totalAmountCents: number | null; creditedEmployeeId: string | null; attributionMode?: 'CONFIRMER' | 'MANUAL' | null; plannedHandoffAt: string | null; plannedFinishAt?: string | null;
 }
 export interface Submission {
   id: string; entryId: string; ownerId: string; ownerName: string; version: number; status: 'PENDING' | 'CONFIRMED' | 'DELETED';
@@ -59,7 +59,7 @@ export function draftFromSubmission(submission: Submission): SubmissionDraft {
   const amount = (value: number | null | undefined) => value == null ? '' : exactYuan(value);
   return { ...draftFromSubmissionContent(content),
     requestedReceiveAt: localTime(review?.plannedHandoffAt || content.requestedReceiveAt), totalAmount: amount(review?.totalAmountCents),
-    creditedEmployeeId: review?.creditedEmployeeId || '', plannedHandoffAt: localTime(review?.plannedHandoffAt || null), plannedFinishAt: localTime(review?.plannedFinishAt || null) || (!review ? defaultFinishTime(localTime(content.requestedReceiveAt)) : ''), finishTimeMode: review?.plannedFinishAt ? 'MANUAL' : 'AUTO',
+    creditedEmployeeId: submission.status === 'PENDING' && review?.attributionMode !== 'MANUAL' ? '' : review?.creditedEmployeeId || '', plannedHandoffAt: localTime(review?.plannedHandoffAt || null), plannedFinishAt: localTime(review?.plannedFinishAt || null) || (!review ? defaultFinishTime(localTime(content.requestedReceiveAt)) : ''), finishTimeMode: review?.plannedFinishAt ? 'MANUAL' : 'AUTO',
     ...(review ? { originalTime: { requestedReceiveAt: content.requestedReceiveAt, plannedHandoffAt: review.plannedHandoffAt, plannedFinishAt: review.plannedFinishAt || null,
       pickupTime: localTime(review.plannedHandoffAt || content.requestedReceiveAt) } } : {}) };
 }
@@ -113,6 +113,7 @@ export function submissionRequest(draft: SubmissionDraft, staff = false) {
   let totalAmountCents: number | null = null;
   if (staff) { try { totalAmountCents = moneyToCents(draft.totalAmount); } catch (error) { errors.totalAmount = (error as Error).message; } }
   const review: SubmissionReview = { content, totalAmountCents, creditedEmployeeId: draft.creditedEmployeeId || null,
+    attributionMode: draft.creditedEmployeeId ? 'MANUAL' : 'CONFIRMER',
     prices: items.filter(item => item !== null).map(item => ({ unitPriceCents: item.unitPriceCents, memberPriceCents: item.memberPriceCents })),
     plannedHandoffAt: staff ? unchangedTime ? draft.originalTime!.plannedHandoffAt : pickupAt || null : null,
     plannedFinishAt: staff ? draft.originalTime && unchangedTime && (draft.finishTimeMode !== 'AUTO' || !draft.originalTime.plannedFinishAt)

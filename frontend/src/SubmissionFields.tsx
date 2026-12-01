@@ -17,8 +17,8 @@ import type { SubmissionContent, SubmissionItemDraft } from './customerSubmissio
 
 const ignoreImagePending = () => {};
 
-export function SubmissionFields({ draft, onChange, errors, busy, staff = false, imageScope, original, markImagePending = ignoreImagePending }: {
-  draft: SubmissionDraft; onChange: (value: SubmissionDraft) => void; errors: Record<string, string>; busy: boolean; staff?: boolean;
+export function SubmissionFields({ draft, onChange, errors, busy, staff = false, confirmerName, imageScope, original, markImagePending = ignoreImagePending }: {
+  draft: SubmissionDraft; onChange: (value: SubmissionDraft) => void; errors: Record<string, string>; busy: boolean; staff?: boolean; confirmerName?: string;
   imageScope: SubmissionImageScope; original?: SubmissionContent; markImagePending?: (item: string, active: boolean) => void;
 }) {
   const latest = useRef({ draft, onChange });
@@ -66,7 +66,7 @@ export function SubmissionFields({ draft, onChange, errors, busy, staff = false,
     </section>
     {staff && <section className="panel create-group"><h2>接单信息</h2><div className="create-grid">
       <label>整单约定金额（元） *<input {...props('totalAmount')} inputMode="decimal" value={draft.totalAmount} onChange={e => onChange({ ...draft, totalAmount: e.target.value })} />{issue('totalAmount')}</label>
-      <label>业绩归属员工 *<EmployeeSelect id="creditedEmployeeId" name="creditedEmployeeId" label="业绩归属员工" emptyLabel="请选择业绩归属员工" value={draft.creditedEmployeeId} disabled={busy} onChange={value => onChange({ ...draft, creditedEmployeeId: value })} />{issue('creditedEmployeeId')}</label>
+      <label>业绩归属员工<EmployeeSelect id="creditedEmployeeId" name="creditedEmployeeId" label="业绩归属员工" emptyLabel={`跟随确认员工${confirmerName ? `（当前：${confirmerName}）` : ''}`} value={draft.creditedEmployeeId} disabled={busy} onChange={value => onChange({ ...draft, creditedEmployeeId: value })} />{issue('creditedEmployeeId')}</label>
       <label className="form-wide">出品时间（选填）<DateInput {...props('plannedFinishAt')} type="datetime-local" label="出品时间" value={draft.plannedFinishAt} disabled={busy} onChange={value => onChange(changeFinishTime(draft, value))} />{issue('plannedFinishAt')}<FinishTimeHelp draft={draft} error={errors.plannedFinishAt} disabled={busy} onChange={onChange} /></label>
     </div></section>}
   </fieldset>;

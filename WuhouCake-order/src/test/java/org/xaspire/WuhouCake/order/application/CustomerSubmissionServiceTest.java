@@ -37,7 +37,7 @@ class CustomerSubmissionServiceTest {
         var content = new CustomerSubmission.Content("13800000000", null, "PICKUP", null, NOW,
                 List.of(new CustomerSubmission.Product("蛋糕", "CAKE", 1, Map.of("size", "8"))));
         var submission = new CustomerSubmission(id, UUID.randomUUID(), owner, "客服", 1, "PENDING", content,
-                new CustomerSubmission.Review(content, null, 100L, owner, NOW), null, NOW, NOW);
+                new CustomerSubmission.Review(content, null, 100L, owner, NOW, null, CustomerSubmission.AttributionMode.MANUAL), null, NOW, NOW);
         when(store.find(eq(id), anyBoolean())).thenReturn(submission);
         when(store.duplicates(submission)).thenReturn(List.of(match(0, "CAKE_BASE", "PICKUP")));
     }
@@ -77,16 +77,16 @@ class CustomerSubmissionServiceTest {
         assertEquals(original, changedDisplay.duplicateCheckToken());
         when(store.duplicates(submission)).thenReturn(List.of(match(1, "CAKE_BASE", "DELIVERY")));
         assertNotEquals(original, service.detail(id).duplicateCheckToken());
-        assertRejected(new SubmissionCommands.Confirm(1, original, null));
+        assertRejected(new SubmissionCommands.Confirm(1, original, null, true));
         when(store.duplicates(submission)).thenReturn(List.of(match(1, "CANCELLED", "DELIVERY")));
-        assertRejected(new SubmissionCommands.Confirm(1, original, null));
+        assertRejected(new SubmissionCommands.Confirm(1, original, null, true));
         when(store.duplicates(submission)).thenReturn(List.of());
-        assertRejected(new SubmissionCommands.Confirm(1, original, null));
+        assertRejected(new SubmissionCommands.Confirm(1, original, null, true));
         verify(orders, never()).createCustomer(any(), any(), any(), any());
     }
     @Test void oldSingleIdAndMissingAcknowledgementsCannotCreateAnOrder() {
-        assertRejected(new SubmissionCommands.Confirm(1, null, candidate));
-        assertRejected(new SubmissionCommands.Confirm(1, null, null));
+        assertRejected(new SubmissionCommands.Confirm(1, null, candidate, true));
+        assertRejected(new SubmissionCommands.Confirm(1, null, null, true));
         verify(orders, never()).createCustomer(any(), any(), any(), any());
         verify(store, never()).update(any(), any(), anyString(), any(), any());
     }

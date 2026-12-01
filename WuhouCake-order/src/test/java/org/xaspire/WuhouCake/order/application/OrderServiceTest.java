@@ -84,12 +84,18 @@ class OrderServiceTest {
         var command = new OrderCommands.Create(new OrderCommands.Customer("客户", "13800000000", null, null),
                 new OrderCommands.Fulfillment("PICKUP", null, LocalDate.of(2026, 10, 16), NOW.plusSeconds(3600), null),
                 List.of(new OrderCommands.Item("蛋糕", null, 1, null, null, Map.of())), null, reviewedEmployee);
-        var result = service.createCustomer(command, operator, submissionId, new Attribution(command.creditedEmployeeId(), "0002", "归属员工"));
+        var qrOwner = UUID.randomUUID();
+        var submission = mock(org.xaspire.WuhouCake.order.domain.model.aggregate.CustomerSubmission.class);
+        when(submission.id()).thenReturn(submissionId);
+        when(submission.ownerId()).thenReturn(qrOwner);
+        when(submission.ownerName()).thenReturn("发码员工");
+        var result = service.createCustomer(command, operator, submission, new Attribution(command.creditedEmployeeId(), "0002", "归属员工"));
         assertEquals(reviewedEmployee, result.creditedEmployee().accountId());
         assertEquals(operator.accountId(), result.createdBy());
         var logged = ArgumentCaptor.forClass(OrderActivity.class); verify(activities).append(logged.capture());
         assertEquals(reviewedEmployee.toString(), logged.getValue().details().get("creditedEmployeeId"));
         assertEquals(submissionId.toString(), logged.getValue().details().get("submissionId"));
+        assertEquals(qrOwner.toString(), logged.getValue().details().get("entryOwnerId"));
     }
     @Test void itemAndPaymentChangesPublishTheirCommittedVersions() {
         var order = loaded(10000L); var itemId = order.activeItems().getFirst().itemId();

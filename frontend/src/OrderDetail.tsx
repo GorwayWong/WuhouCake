@@ -18,6 +18,7 @@ import { readPendingNotes, savePendingNote, clearPendingNote } from './pendingNo
 import type { PendingNote } from './pendingNote';
 import type { Account, Activity, Detail, Page } from './types';
 import { CustomerOrderOrigin } from './CustomerSubmissions';
+import type { SubmissionOrigin } from './customerSubmission';
 import { businessDate, businessTime, time } from './dates';
 import { Empty, ErrorNotice, Loading, money, orderStatusIcon, Payment, Product, RecentProductNotes, Status, statusLabel, statusNames, valueText } from './ui';
 import { InformationEdit } from './InformationEdit';
@@ -63,8 +64,13 @@ function changeValue(value: unknown, historical: boolean, field?: string): strin
   if (typeof value === 'object' && value) return Object.entries(value).filter(([key]) => key !== 'creditedEmployeeId' || !Object.hasOwn(value, 'creditedEmployeeName')).map(([key, val]) => `${fieldNames[key] || key}：${key === 'paidAt' && typeof val === 'string' ? time(val, true) : changeValue(val, historical, key)}`).join('；');
   return valueText(value);
 }
-function activityDescription(activity: Activity) {
+function activityDescription(activity: Activity, historicalEntryOwner?: string) {
   const details = activity.details || {};
+  if (activity.type === 'CREATED') {
+    const entryOwner = typeof details.entryOwnerName === 'string' ? details.entryOwnerName : historicalEntryOwner;
+    return <>{entryOwner ? <p>来源：{entryOwner}的二维码</p> : activity.content && <p>{activity.content}</p>}
+      {typeof details.creditedEmployeeName === 'string' && <p>业绩归属员工：{details.creditedEmployeeName}</p>}</>;
+  }
   if (activity.type === 'ORDER_EXPORTED') return <div className="export-activity">{exportActivitySummary(details).map(line => <p key={line}>{line}</p>)}</div>;
   const historical = details.workflowVersion !== 2;
   const action = typeof details.action === 'string' ? details.action : '';
@@ -81,8 +87,13 @@ function useActivities(id: string, type?: string, size = 20) {
 }
 function ActivityFeed({ id, type, items, preview = false }: { id: string; type?: string; items: Detail['items']; preview?: boolean }) {
   const query = useActivities(id, type, preview ? 3 : 20);
+  const activities = uniqueActivities(query.data?.pages || []);
+  const historicalSource = activities.some(activity => activity.type === 'CREATED'
+    && activity.details?.source === 'CUSTOMER_SUBMITTED' && !activity.details.entryOwnerName);
+  const origin = useQuery({ queryKey: ['customer-origin', id], enabled: historicalSource,
+    queryFn: ({ signal }) => readQuery<SubmissionOrigin | null>(`/orders/${id}/customer-origin`, signal) });
   if (isReadDenied(query.error)) return <ErrorNotice error={query.error} retry={() => void query.refetch()} />;
-  return <><ErrorNotice error={query.error} retry={() => void query.refetch()} />{query.isPending ? <Loading /> : <ol className="activity-feed">{uniqueActivities(query.data?.pages || []).map(activity => <li key={activity.id}><span className="activity-dot" /><div><div className="note-meta"><strong>{activity.type === 'CREATED' && '订单创建员工：'}{activity.actorNameSnapshot}</strong><span>{activityNames[activity.type] || activity.type}</span><time dateTime={activity.createdAt}>{time(activity.createdAt, true)}</time></div><span className="scope">{activity.itemId ? items.find(item => item.itemId === activity.itemId)?.name || '历史商品' : '整张订单'}</span>{activityDescription(activity)}</div></li>)}</ol>}{query.data?.pages[0].total === 0 && <p className="muted">暂无记录</p>}{!preview && query.hasNextPage && <button className="secondary" disabled={query.isFetching} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? '读取中…' : '加载更早记录'}</button>}</>;
+  return <><ErrorNotice error={query.error} retry={() => void query.refetch()} />{query.isPending ? <Loading /> : <ol className="activity-feed">{activities.map(activity => <li key={activity.id}><span className="activity-dot" /><div><div className="note-meta"><strong>{activity.type === 'CREATED' && '订单创建员工：'}{activity.actorNameSnapshot}</strong><span>{activityNames[activity.type] || activity.type}</span><time dateTime={activity.createdAt}>{time(activity.createdAt, true)}</time></div><span className="scope">{activity.itemId ? items.find(item => item.itemId === activity.itemId)?.name || '历史商品' : '整张订单'}</span>{activityDescription(activity, activity.type === 'CREATED' && activity.details?.source === 'CUSTOMER_SUBMITTED' ? origin.data?.entryOwnerName : undefined)}</div></li>)}</ol>}{query.data?.pages[0].total === 0 && <p className="muted">暂无记录</p>}{!preview && query.hasNextPage && <button className="secondary" disabled={query.isFetching} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? '读取中…' : '加载更早记录'}</button>}</>;
 }
 
 function useOrderDetail(id: string) {
@@ -522,8 +533,8 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const frontDeskView = access.customer && access.business;
   const scheduledPickup = pickupInstant(order.fulfillment);
   const orderTimeFields = <>
-    <div className="detail-business-time"><dt>{pickupTimeLabel(order.fulfillment.type)}</dt><dd>{scheduledPickup ? businessTime(scheduledPickup, undefined, 'chinese') : `${businessDate(pickupDate(order.fulfillment), undefined, 'chinese')} · 时刻待定`}</dd></div>
-    <div className="detail-business-time"><dt>出品时间</dt><dd>{order.fulfillment.plannedFinishAt ? businessTime(order.fulfillment.plannedFinishAt, undefined, 'chinese') : '待定'}</dd></div>
+    <div className="detail-business-time"><dt>{pickupTimeLabel(order.fulfillment.type)}</dt><dd>{scheduledPickup ? <><span>{businessDate(scheduledPickup, undefined, 'chinese')}</span>{' '}<strong className="detail-clock-time">{time(scheduledPickup)}</strong></> : `${businessDate(pickupDate(order.fulfillment), undefined, 'chinese')} · 时刻待定`}</dd></div>
+    <div className="detail-business-time"><dt>出品时间</dt><dd>{order.fulfillment.plannedFinishAt ? <><span>{businessDate(order.fulfillment.plannedFinishAt, undefined, 'chinese')}</span>{' '}<strong className="detail-clock-time">{time(order.fulfillment.plannedFinishAt)}</strong></> : '待定'}</dd></div>
   </>;
   const handoffField = <div className="detail-order-meta"><dt>交接方式</dt><dd>{order.fulfillment.type === 'PICKUP' ? '门店自提' : '配送上门'}</dd></div>;
   const orderCreatedField = <div className="detail-order-meta"><dt>下单时间</dt><dd>{order.createdAt ? businessTime(order.createdAt) : '未填写'}</dd></div>;

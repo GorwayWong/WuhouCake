@@ -2420,7 +2420,8 @@ button,a{
 }
 @media(max-width:640px){.workspace-create .package-picker input{font-size:16px}.workspace-create .package-picker button{min-height:44px}}
 
-.front-order-information .detail-business-time dd{font-size:20px;font-weight:700;line-height:1.5;overflow-wrap:anywhere;color:var(--ink)}
+.detail-business-time dd{font-variant-numeric:tabular-nums}
+.detail-clock-time{display:inline-block;color:var(--danger,#9e3027);font-size:clamp(24px,3vw,28px);font-weight:800;line-height:1.15;white-space:nowrap}
 .front-order-grid .detail-contact-phone dd,.front-order-grid .detail-contact-address dd{font-size:18px;line-height:1.6;overflow-wrap:anywhere}
 .product-form-fields textarea{resize:vertical;min-height:72px;white-space:pre-wrap}
 

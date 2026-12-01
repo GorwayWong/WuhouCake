@@ -942,7 +942,7 @@ test('客户扫码响应丢失后用原请求重试，员工确认时暂存并�
       return route.fulfill({ json: { success: true, data: details() } });
     });
     await context.route(submissionPath + '/confirm', route => {
-      assert.deepEqual(route.request().postDataJSON(), { expectedVersion: 1, duplicateCheckToken: 'test' });
+      assert.deepEqual(route.request().postDataJSON(), { expectedVersion: 1, duplicateCheckToken: 'test', attributionV2: true });
       confirmAttempts++;
       submission.status = 'CONFIRMED'; submission.version++; submission.orderId = '00000000-0000-4000-8000-000000000005';
       return route.abort('failed');
@@ -955,7 +955,10 @@ test('客户扫码响应丢失后用原请求重试，员工确认时暂存并�
     const value = await page.locator('input[name="plannedFinishAt"]').inputValue(); assert.ok(value.endsWith('T16:30'), value);
     assert.equal(await page.locator('input[name="plannedHandoffAt"]').count(), 0);
     await page.locator('#totalAmount').fill('150');
-    await page.getByRole('button', { name: /测试店员.*业绩归属员工/ }).waitFor();
+    await page.getByRole('button', { name: /跟随确认员工（当前：alice）.*业绩归属员工/ }).click();
+    await page.getByRole('option', { name: '测试店员 · TEST', exact: true }).click();
+    await page.getByRole('button', { name: /测试店员.*业绩归属员工/ }).click();
+    await page.getByRole('option', { name: '跟随确认员工（当前：alice）', exact: true }).click();
     const confirm = page.getByRole('button', { name: '确认接单', exact: true });
     await confirm.click();
     await page.getByText('已暂存。请核实疑似重复单后继续接单。').waitFor();
@@ -964,7 +967,8 @@ test('客户扫码响应丢失后用原请求重试，员工确认时暂存并�
     assert.equal(await duplicateList.getByText('待自提', { exact: true }).getAttribute('data-order-tone'), 'handoff');
     assert.equal(await duplicateList.getByText('待交接', { exact: true }).getAttribute('data-order-tone'), null);
     assert.equal(confirmAttempts, 0);
-    assert.equal(savedReview.creditedEmployeeId, submission.ownerId);
+    assert.equal(savedReview.creditedEmployeeId, null);
+    assert.equal(savedReview.attributionMode, 'CONFIRMER');
     assert.equal(savedReview.plannedHandoffAt, savedReview.content.requestedReceiveAt);
     assert.equal(Date.parse(savedReview.plannedHandoffAt) - Date.parse(savedReview.plannedFinishAt), 3600000);
     await page.getByRole('checkbox', { name: /已核实，这是独立订单/ }).check();

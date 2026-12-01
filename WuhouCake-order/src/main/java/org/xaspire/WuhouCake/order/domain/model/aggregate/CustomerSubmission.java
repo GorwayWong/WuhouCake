@@ -79,7 +79,12 @@ public record CustomerSubmission(UUID id, UUID entryId, UUID ownerId, String own
     public record Price(Long unitPriceCents, Long memberPriceCents) {
         public Price { money(unitPriceCents); money(memberPriceCents); }
     }
-    public record Review(Content content, List<Price> prices, Long totalAmountCents, UUID creditedEmployeeId, Instant plannedHandoffAt, Instant plannedFinishAt) {
+    public enum AttributionMode { CONFIRMER, MANUAL }
+
+    public record Review(Content content, List<Price> prices, Long totalAmountCents, UUID creditedEmployeeId, Instant plannedHandoffAt, Instant plannedFinishAt, AttributionMode attributionMode) {
+        public Review(Content content, List<Price> prices, Long totalAmountCents, UUID creditedEmployeeId, Instant plannedHandoffAt, Instant plannedFinishAt) {
+            this(content, prices, totalAmountCents, creditedEmployeeId, plannedHandoffAt, plannedFinishAt, null);
+        }
         public Review(Content content, List<Price> prices, Long totalAmountCents, UUID creditedEmployeeId, Instant plannedHandoffAt) {
             this(content, prices, totalAmountCents, creditedEmployeeId, plannedHandoffAt, null);
         }
@@ -93,7 +98,7 @@ public record CustomerSubmission(UUID id, UUID entryId, UUID ownerId, String own
         }
         public void requireConfirmation() {
             if (totalAmountCents == null) throw new OrderFailure("SUBMISSION_TOTAL_REQUIRED");
-            if (creditedEmployeeId == null) throw new OrderFailure("SUBMISSION_EMPLOYEE_REQUIRED");
+            if (creditedEmployeeId == null && attributionMode != AttributionMode.CONFIRMER) throw new OrderFailure("SUBMISSION_EMPLOYEE_REQUIRED");
         }
     }
     public void requirePending(long expected) {

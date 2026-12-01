@@ -217,7 +217,7 @@ class CustomerSubmissionIT {
             try {
                 assertTrue(decoding.await(5, TimeUnit.SECONDS));
                 if (revoke) manager.data("POST", "/api/admin/employees/" + staff.id + "/archive", Map.of());
-                else manager.data("POST", path + "/confirm", Map.of("expectedVersion", 1));
+                else manager.data("POST", path + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1));
             } finally {
                 resume.countDown();
             }
@@ -438,12 +438,12 @@ class CustomerSubmissionIT {
         detail = manager.data("GET", submission, null);
         assertEquals(replacement.toString(), detail.at("/submission/reviewed/content/items/0/imageIds/0").asText());
         doThrow(new DataAccessResourceFailureException("log offline")).when(store).append(any(), eq("CONFIRMED"), any(), anyString(), anyMap(), any());
-        assertEquals(503, staff.request("POST", submission + "/confirm", Map.of("expectedVersion", 1)).status);
+        assertEquals(503, staff.request("POST", submission + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).status);
         assertEquals(0L, count("cake_order"));
         assertEquals(0L, count("cake_order_image"));
         reset(store);
-        String order = staff.data("POST", submission + "/confirm", Map.of("expectedVersion", 1)).at("/submission/orderId").asText();
-        assertEquals(order, staff.data("POST", submission + "/confirm", Map.of("expectedVersion", 1)).at("/submission/orderId").asText());
+        String order = staff.data("POST", submission + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).at("/submission/orderId").asText();
+        assertEquals(order, staff.data("POST", submission + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).at("/submission/orderId").asText());
         var items = staff.data("GET", "/api/orders/" + order, null).path("items");
         var images = decorator.data("GET", "/api/orders/" + order + "/images", null);
         assertEquals(2, images.size());
@@ -481,7 +481,7 @@ class CustomerSubmissionIT {
         var input = content("13800000000", "2026-11-02T18:00:00+08:00");
         String submission = submit(token, input, key).at("/data/submissionId").asText();
         staff.data("PATCH", "/api/customer-submissions/" + submission, Map.of("expectedVersion", 0, "review", review(input, staff.id, 12300)));
-        String order = staff.data("POST", "/api/customer-submissions/" + submission + "/confirm", Map.of("expectedVersion", 1)).at("/submission/orderId").asText();
+        String order = staff.data("POST", "/api/customer-submissions/" + submission + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).at("/submission/orderId").asText();
         staff.data("POST", "/api/orders/" + order + "/delete", Map.of("expectedVersion", 0, "reason", "误删"));
         jdbc.update("UPDATE cake_order SET deleted_at=CURRENT_TIMESTAMP-INTERVAL '800 days' WHERE id=?::uuid", order);
         var kept = staff.data("GET", "/api/customer-submissions/" + submission, null);
@@ -502,7 +502,7 @@ class CustomerSubmissionIT {
         submit(frontEntry, content("13800004444", "2026-11-04T18:00:00+08:00"), UUID.randomUUID());
         var corrected = content("13700003333", "2026-11-03T18:00:00+08:00");
         admin.data("PATCH", "/api/customer-submissions/" + confirmed, Map.of("expectedVersion", 0, "review", review(corrected, admin.id, 12300)));
-        admin.data("POST", "/api/customer-submissions/" + confirmed + "/confirm", Map.of("expectedVersion", 1));
+        admin.data("POST", "/api/customer-submissions/" + confirmed + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1));
         String all = "/api/customer-submissions?mine=false&status=ALL&keyword=";
         for (String keyword : List.of("13900002222", "13700003333", "3333", "F" + confirmed, confirmed.toUpperCase(Locale.ROOT), "137 0000-3333")) {
             var found = front.data("GET", all + URLEncoder.encode(keyword, java.nio.charset.StandardCharsets.UTF_8), null);
@@ -562,7 +562,7 @@ class CustomerSubmissionIT {
             var read = pool.submit(() -> staff.data("GET", "/api/customer-submissions?mine=false&status=PENDING", null));
             try {
                 assertTrue(counted.await(10, TimeUnit.SECONDS));
-                staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1));
+                staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1));
             } finally { release.countDown(); }
             var result = read.get(10, TimeUnit.SECONDS);
             assertEquals(1, result.path("total").asInt()); assertEquals(1, result.path("items").size());
@@ -587,7 +587,7 @@ class CustomerSubmissionIT {
             var read = pool.submit(() -> staff.data("GET", "/api/customer-submissions/" + id, null));
             try {
                 assertTrue(loaded.await(10, TimeUnit.SECONDS));
-                staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1));
+                staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1));
             } finally { release.countDown(); }
             var result = read.get(10, TimeUnit.SECONDS);
             assertEquals("PENDING", result.at("/submission/status").asText());
@@ -612,7 +612,7 @@ class CustomerSubmissionIT {
         assertEquals(12000L, jdbc.queryForObject("SELECT (reviewed#>>'{prices,0,unitPriceCents}')::bigint FROM customer_order_submission WHERE id=?::uuid", Long.class, id));
         var invalid = new LinkedHashMap<>(review); invalid.put("prices", List.of(Map.of("unitPriceCents", 500), Map.of("unitPriceCents", -1)));
         assertEquals(200, staff.request("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 1, "review", invalid)).status);
-        var confirmed = staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1));
+        var confirmed = staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1));
         String orderId = confirmed.at("/submission/orderId").asText();
         assertEquals(12000L, jdbc.queryForObject("SELECT unit_price_cents FROM cake_order_item WHERE order_id=?::uuid AND product_type='CAKE'", Long.class, orderId));
         assertNull(jdbc.queryForObject("SELECT unit_price_cents FROM cake_order_item WHERE order_id=?::uuid AND product_type='OTHER'", Long.class, orderId));
@@ -680,9 +680,9 @@ class CustomerSubmissionIT {
             assertEquals("IDEMPOTENCY_KEY_CONFLICT", conflict.body.path("code").asText(), field);
         }
         String path = "/api/customer-submissions/" + id;
-        var review = Map.of("content", input, "totalAmountCents", 10000, "creditedEmployeeId", staff.id);
+        var review = Map.of("content", input, "totalAmountCents", 10000, "attributionMode", "CONFIRMER");
         staff.data("PATCH", path, Map.of("expectedVersion", 0, "review", review));
-        staff.data("POST", path + "/confirm", Map.of("expectedVersion", 1));
+        staff.data("POST", path + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1));
         assertEquals(id.toString(), submit(token, input, requestId).at("/data/submissionId").asText());
         assertEquals(1, count("cake_order"));
     }
@@ -729,7 +729,7 @@ class CustomerSubmissionIT {
         assertEquals(0, saved.at("/submission/reviewed/prices/1/memberPriceCents").asInt());
         assertTrue(saved.at("/submission/reviewed/prices/2/unitPriceCents").isNull());
         assertEquals(409, staff.request("PATCH", path, request).status);
-        var confirmed = staff.data("POST", path + "/confirm", Map.of("expectedVersion", 2));
+        var confirmed = staff.data("POST", path + "/confirm", Map.of("attributionV2", true, "expectedVersion", 2));
         String orderId = confirmed.at("/submission/orderId").asText();
         assertEquals(2200L, jdbc.queryForObject("SELECT unit_price_cents FROM cake_order_item WHERE order_id=?::uuid AND name='核对茶饮'", Long.class, orderId));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order_item WHERE order_id=?::uuid AND unit_price_cents=3300", Integer.class, orderId));
@@ -780,10 +780,10 @@ class CustomerSubmissionIT {
         assertFalse(detail.at("/submission/original/items/1/attributes").has("base"));
         assertFalse(detail.at("/submission/original/items/1/attributes").has("flavor"));
         var review = review(input, staff.id, 12300);
-        assertEquals(400, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 0)).status);
+        assertEquals(400, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 0)).status);
         staff.data("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 0, "review", review));
         assertEquals("原味奶油", staff.data("GET", "/api/customer-submissions/" + id, null).at("/submission/reviewed/content/items/0/attributes/flavor").asText());
-        var confirmed = staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1));
+        var confirmed = staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1));
         String orderId = confirmed.at("/submission/orderId").asText(); assertEquals(1, count("cake_order"));
         assertEquals(0, staff.data("GET", "/api/customer-submissions/pending-count", null).path("count").asInt());
         var order = staff.data("GET", "/api/orders/" + orderId, null);
@@ -804,7 +804,7 @@ class CustomerSubmissionIT {
         assertEquals("CUSTOMER_SUBMITTED", log.at("/details/source").asText()); assertEquals(staff.id, log.path("actorId").asText());
         var origin = staff.data("GET", "/api/orders/" + orderId + "/customer-origin", null);
         assertEquals(id, origin.path("submissionId").asText()); assertEquals("2026-11-02T10:00:00Z", origin.path("requestedReceiveAt").asText());
-        assertEquals(orderId, staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)).at("/submission/orderId").asText());
+        assertEquals(orderId, staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).at("/submission/orderId").asText());
         assertEquals(409, staff.request("DELETE", "/api/customer-submissions/" + id, Map.of("expectedVersion", 2)).status);
     }
     @Test void missingHandoffUsesPickupAliasAndExplicitClearingClearsBothMirrors() throws Exception {
@@ -812,7 +812,7 @@ class CustomerSubmissionIT {
         String id = submit(entry(staff), input, UUID.randomUUID()).at("/data/submissionId").asText();
         var review = new LinkedHashMap<>(review(input, staff.id, 12300)); review.put("plannedHandoffAt", null); review.put("plannedFinishAt", "2026-11-02T15:00:00+08:00");
         staff.data("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 0, "review", review));
-        String orderId = staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)).at("/submission/orderId").asText();
+        String orderId = staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).at("/submission/orderId").asText();
         var order = staff.data("GET", "/api/orders/" + orderId, null);
         assertEquals("2026-11-02T10:00:00Z", order.at("/fulfillment/plannedHandoffAt").asText());
         assertEquals("2026-11-02T07:00:00Z", order.at("/fulfillment/plannedFinishAt").asText());
@@ -843,7 +843,7 @@ class CustomerSubmissionIT {
                         "attributes", Map.of("size", "8", "requirements", "少糖\n不放坚果"))));
         String submission = submit(entry(staff), input, UUID.randomUUID()).at("/data/submissionId").asText();
         staff.data("PATCH", "/api/customer-submissions/" + submission, Map.of("expectedVersion", 0, "review", review(input, staff.id, 12000)));
-        String id = staff.data("POST", "/api/customer-submissions/" + submission + "/confirm", Map.of("expectedVersion", 1)).at("/submission/orderId").asText();
+        String id = staff.data("POST", "/api/customer-submissions/" + submission + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).at("/submission/orderId").asText();
         var order = staff.data("GET", "/api/orders/" + id, null);
         assertEquals("少糖\n不放坚果", order.at("/items/0/attributes/requirements").asText());
         assertEquals(0, staff.data("GET", "/api/orders/" + id + "/notes", null).path("total").asLong());
@@ -900,10 +900,10 @@ class CustomerSubmissionIT {
         assertEquals(3, count("customer_order_submission"));
         assertEquals(second, staff.data("GET", "/api/customer-submissions/" + first, null).at("/duplicates/0/id").asText());
         staff.data("PATCH", "/api/customer-submissions/" + first, Map.of("expectedVersion", 0, "review", review(input, staff.id, 12300)));
-        assertEquals(409, staff.request("POST", "/api/customer-submissions/" + first + "/confirm", Map.of("expectedVersion", 1)).status);
-        assertEquals(409, staff.request("POST", "/api/customer-submissions/" + first + "/confirm", Map.of("expectedVersion", 1, "acknowledgedNewerSubmissionId", second)).status);
+        assertEquals(409, staff.request("POST", "/api/customer-submissions/" + first + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).status);
+        assertEquals(409, staff.request("POST", "/api/customer-submissions/" + first + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1, "acknowledgedNewerSubmissionId", second)).status);
         var checked = staff.data("GET", "/api/customer-submissions/" + first, null);
-        assertEquals(200, staff.request("POST", "/api/customer-submissions/" + first + "/confirm", Map.of("expectedVersion", 1, "duplicateCheckToken", checked.path("duplicateCheckToken").asText())).status);
+        assertEquals(200, staff.request("POST", "/api/customer-submissions/" + first + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1, "duplicateCheckToken", checked.path("duplicateCheckToken").asText())).status);
         staff.data("DELETE", "/api/customer-submissions/" + second, Map.of("expectedVersion", 0));
         assertEquals("DELETED", staff.data("GET", "/api/customer-submissions/" + second, null).at("/submission/status").asText());
         assertEquals(3, count("customer_order_submission")); assertEquals(1, staff.data("GET", "/api/customer-submissions?mine=false", null).path("total").asInt());
@@ -922,7 +922,7 @@ class CustomerSubmissionIT {
         var independent = content("13700000000", "2026-11-02T18:00:00+08:00");
         String confirmed = submit(entry(staff), independent, UUID.randomUUID()).at("/data/submissionId").asText();
         staff.data("PATCH", "/api/customer-submissions/" + confirmed, Map.of("expectedVersion", 0, "review", review(independent, staff.id, 12300)));
-        staff.data("POST", "/api/customer-submissions/" + confirmed + "/confirm", Map.of("expectedVersion", 1));
+        staff.data("POST", "/api/customer-submissions/" + confirmed + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1));
 
         var result = staff.data("GET", "/api/customer-submissions?view=summary&status=ALL", null);
         assertEquals(3, result.path("total").asInt());
@@ -955,9 +955,9 @@ class CustomerSubmissionIT {
         var manualRecord = duplicate(before, manual);
         assertEquals("店长", manualRecord.path("handledBy").asText()); assertEquals(2, manualRecord.at("/items/0/quantity").asInt());
         assertEquals(9900, manualRecord.path("totalAmountCents").asLong());
-        assertEquals(409, staff.request("POST", "/api/customer-submissions/" + third + "/confirm", Map.of("expectedVersion", 1)).status);
+        assertEquals(409, staff.request("POST", "/api/customer-submissions/" + third + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).status);
         var newest = staff.data("GET", "/api/customer-submissions/" + third, null);
-        String confirmedOrder = staff.data("POST", "/api/customer-submissions/" + third + "/confirm", Map.of("expectedVersion", 1,
+        String confirmedOrder = staff.data("POST", "/api/customer-submissions/" + third + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1,
                 "duplicateCheckToken", newest.path("duplicateCheckToken").asText())).at("/submission/orderId").asText();
         assertEquals(409, confirmWithToken(staff, first, before).status);
         var current = staff.data("GET", "/api/customer-submissions/" + first, null);
@@ -965,7 +965,7 @@ class CustomerSubmissionIT {
         assertEquals("ORDER", duplicate(current, confirmedOrder).path("kind").asText());
         assertTrue(Set.of("PICKUP", "DELIVERY").contains(duplicate(current, confirmedOrder).path("fulfillmentType").asText()));
         assertTrue(duplicate(current, second).path("fulfillmentType").isNull());
-        var confirmed = staff.data("POST", "/api/customer-submissions/" + first + "/confirm", Map.of("expectedVersion", 1,
+        var confirmed = staff.data("POST", "/api/customer-submissions/" + first + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1,
                 "duplicateCheckToken", current.path("duplicateCheckToken").asText()));
         var log = confirmed.at("/activities/0");
         assertEquals(staff.id, log.path("actorId").asText());
@@ -1012,13 +1012,13 @@ class CustomerSubmissionIT {
         assertEquals(409, confirmWithToken(staff, id, modified).status);
         var completed = staff.data("GET", "/api/customer-submissions/" + id, null);
         assertTrue(duplicate(completed, manual).path("requiresAcknowledgement").asBoolean());
-        assertEquals(409, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)).status);
+        assertEquals(409, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).status);
         jdbc.update("UPDATE cake_order SET status='CANCELLED',version=version+1 WHERE id=?::uuid", manual);
         assertEquals(409, confirmWithToken(staff, id, completed).status);
         var cancelled = staff.data("GET", "/api/customer-submissions/" + id, null);
         assertEquals("CANCELLED", duplicate(cancelled, manual).path("status").asText());
         assertFalse(duplicate(cancelled, manual).path("requiresAcknowledgement").asBoolean());
-        assertEquals(200, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)).status);
+        assertEquals(200, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).status);
     }
     @Test void anotherFrontDeskCanConfirmWithoutCreditingTheEntryOwnerAndChefsCannotHandleSubmissions() throws Exception {
         var admin = admin(); var front = employee(admin, "0002", "FRONT_DESK"); var chef = employee(admin, "0003", "PASTRY_CHEF");
@@ -1029,7 +1029,7 @@ class CustomerSubmissionIT {
         assertEquals(0, admin.data("GET", "/api/customer-submissions", null).path("total").asInt());
         assertEquals(1, admin.data("GET", "/api/customer-submissions?mine=false", null).path("total").asInt());
         admin.data("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 0, "review", review(input, admin.id, 10000)));
-        String orderId = admin.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)).at("/submission/orderId").asText();
+        String orderId = admin.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).at("/submission/orderId").asText();
         assertEquals(admin.id, admin.data("GET", "/api/orders/" + orderId, null).at("/creditedEmployee/accountId").asText());
         assertEquals(front.id, admin.data("GET", "/api/orders/" + orderId + "/customer-origin", null).path("entryOwnerId").asText());
     }
@@ -1082,8 +1082,8 @@ class CustomerSubmissionIT {
         String id = submit(entry(staff), input, UUID.randomUUID()).at("/data/submissionId").asText();
         staff.data("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 0, "review", review(input, staff.id, 10000)));
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-            var start = new CountDownLatch(1); var a = pool.submit(() -> { start.await(); return staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)); });
-            var b = pool.submit(() -> { start.await(); return staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)); }); start.countDown();
+            var start = new CountDownLatch(1); var a = pool.submit(() -> { start.await(); return staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)); });
+            var b = pool.submit(() -> { start.await(); return staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)); }); start.countDown();
             var first = a.get(15, TimeUnit.SECONDS); var second = b.get(15, TimeUnit.SECONDS);
             assertEquals(200, first.status); assertEquals(200, second.status); assertEquals(first.body.at("/data/submission/orderId"), second.body.at("/data/submission/orderId"));
         }
@@ -1129,7 +1129,7 @@ class CustomerSubmissionIT {
                 b = pool.submit(() -> confirmWithToken(staff, second, beforeSecond));
                 assertTrue(secondAttempted.await(3, TimeUnit.SECONDS));
                 assertEquals(200, staff.request("POST", "/api/customer-submissions/" + third + "/confirm",
-                        Map.of("expectedVersion", 1)).status);
+                        Map.of("attributionV2", true, "expectedVersion", 1)).status);
             } finally { release.countDown(); }
             assertEquals(200, a.get(10, TimeUnit.SECONDS).status);
             var result = b.get(10, TimeUnit.SECONDS);
@@ -1146,7 +1146,7 @@ class CustomerSubmissionIT {
         var input = content("13800000000", "2026-11-02T18:00:00+08:00");
         String submission = submit(entry(staff), input, UUID.randomUUID()).at("/data/submissionId").asText();
         staff.data("PATCH", "/api/customer-submissions/" + submission, Map.of("expectedVersion", 0, "review", review(input, staff.id, 10000)));
-        var scanned = staff.data("POST", "/api/customer-submissions/" + submission + "/confirm", Map.of("expectedVersion", 1));
+        var scanned = staff.data("POST", "/api/customer-submissions/" + submission + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1));
 
         var manual = manualInput("138 (0000)-0000", "2026-11-02");
         String key = UUID.randomUUID().toString();
@@ -1222,7 +1222,7 @@ class CustomerSubmissionIT {
             Future<Result> scan;
             try {
                 await(manualHoldingGroup);
-                scan = pool.submit(() -> staff.request("POST", "/api/customer-submissions/" + submission + "/confirm", Map.of("expectedVersion", 1)));
+                scan = pool.submit(() -> staff.request("POST", "/api/customer-submissions/" + submission + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)));
                 var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 boolean waiting;
                 do {
@@ -1289,7 +1289,7 @@ class CustomerSubmissionIT {
         var staff = admin(); var input = content("13800000000", "2026-11-02T18:00:00+08:00"); String id = submit(entry(staff), input, UUID.randomUUID()).at("/data/submissionId").asText();
         staff.data("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 0, "review", review(input, staff.id, 10000)));
         doThrow(new DataAccessResourceFailureException("log offline")).when(store).append(any(), eq("CONFIRMED"), any(), anyString(), anyMap(), any());
-        assertEquals(503, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)).status); reset(store);
+        assertEquals(503, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).status); reset(store);
         assertEquals(0, count("cake_order")); assertEquals("PENDING", staff.data("GET", "/api/customer-submissions/" + id, null).at("/submission/status").asText());
         assertEquals(1, staff.data("GET", "/api/customer-submissions/" + id, null).at("/submission/version").asLong());
     }
@@ -1303,14 +1303,14 @@ class CustomerSubmissionIT {
         var staff = admin(); var original = content("13800000000", "2026-11-02T18:00:00+08:00");
         String id = submit(entry(staff), original, UUID.randomUUID()).at("/data/submissionId").asText();
         var changed = new LinkedHashMap<>(original); changed.put("address", "核对后的合成地址");
-        var draft = new LinkedHashMap<String, Object>(); draft.put("content", changed);
+        var draft = new LinkedHashMap<String, Object>(); draft.put("content", changed); draft.put("attributionMode", "CONFIRMER");
         var saved = staff.data("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 0, "review", draft));
         assertEquals("合成地址", saved.at("/submission/original/address").asText());
         assertEquals("核对后的合成地址", saved.at("/submission/reviewed/content/address").asText());
         assertEquals("合成地址", saved.at("/activities/0/details/customerFieldChanges/address/before").asText());
         assertEquals("核对后的合成地址", saved.at("/activities/0/details/customerFieldChanges/address/after").asText());
         assertEquals(409, staff.request("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 0, "review", draft)).status);
-        assertEquals(400, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)).status);
+        assertEquals(400, staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).status);
         assertEquals(0, count("cake_order"));
         var fractional = new LinkedHashMap<>(review(changed, staff.id, 12300)); fractional.put("totalAmountCents", 1.5);
         assertEquals(400, staff.request("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 1, "review", fractional)).status);
@@ -1350,7 +1350,7 @@ class CustomerSubmissionIT {
         String id = submit(entry(staff), input, UUID.randomUUID()).at("/data/submissionId").asText();
         staff.data("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 0, "review", review(input, staff.id, 10000)));
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-            var start = new CountDownLatch(1); var a = pool.submit(() -> { start.await(); return staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)); });
+            var start = new CountDownLatch(1); var a = pool.submit(() -> { start.await(); return staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)); });
             var b = pool.submit(() -> { start.await(); return staff.request("DELETE", "/api/customer-submissions/" + id, Map.of("expectedVersion", 1)); }); start.countDown();
             var first = a.get(15, TimeUnit.SECONDS); var second = b.get(15, TimeUnit.SECONDS);
             assertEquals(Set.of(200, 409), Set.of(first.status, second.status));
@@ -1363,7 +1363,7 @@ class CustomerSubmissionIT {
         String id = submit(entry(staff), original, UUID.randomUUID()).at("/data/submissionId").asText();
         var reviewed = new LinkedHashMap<>(original); reviewed.put("requestedReceiveAt", "2026-11-02T19:00:00+08:00");
         staff.data("PATCH", "/api/customer-submissions/" + id, Map.of("expectedVersion", 0, "review", review(reviewed, staff.id, 12300)));
-        String order = staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", 1)).at("/submission/orderId").asText();
+        String order = staff.data("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).at("/submission/orderId").asText();
         assertEquals("2026-11-02T08:00:00Z", staff.data("GET", "/api/orders/" + order, null).at("/fulfillment/requestedReceiveAt").asText());
         assertEquals("2026-11-02T10:00:00Z", staff.data("GET", "/api/orders/" + order + "/customer-origin", null).path("requestedReceiveAt").asText());
         var export = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/orders/" + order + "/exports/xlsx"))
@@ -1508,7 +1508,7 @@ class CustomerSubmissionIT {
         throw new AssertionError("Missing duplicate " + id + ": " + detail);
     }
     private Result confirmWithToken(Client staff, String id, JsonNode detail) throws Exception {
-        return staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("expectedVersion", detail.at("/submission/version").asLong(),
+        return staff.request("POST", "/api/customer-submissions/" + id + "/confirm", Map.of("attributionV2", true, "expectedVersion", detail.at("/submission/version").asLong(),
                 "duplicateCheckToken", detail.path("duplicateCheckToken").asText()));
     }
     private String manualOrder(Client staff, String phone, String date) throws Exception {
@@ -1534,8 +1534,80 @@ class CustomerSubmissionIT {
                 "items", List.of(Map.of("name", "生日蛋糕", "productType", "CAKE", "quantity", 1, "attributes", Map.of("size", "8", "filling", "芒果，奥利奥", "message", "生日快乐")),
                 Map.of("name", "纸杯蛋糕", "productType", "CUPCAKE", "quantity", 6, "attributes", Map.of("filling", "香草"))));
     }
+    @Test void confirmationDefaultsToActualConfirmerAndPreservesExplicitOverrideAndQrSource() throws Exception {
+        var sender = admin();
+        var confirmer = employee(sender, "F002", "FRONT_DESK");
+        var beneficiary = employee(sender, "F003", "FRONT_DESK");
+        String token = entry(sender);
+        String defaultOrder = null;
+        for (boolean manual : List.of(false, true)) {
+            var input = content(manual ? "13800000001" : "13800000002", "2026-11-02T18:00:00+08:00");
+            var id = submit(token, input, UUID.randomUUID()).at("/data/submissionId").asText();
+            String path = "/api/customer-submissions/" + id;
+            var values = new LinkedHashMap<>(review(input, beneficiary.id, 12300));
+            if (!manual) {
+                values.remove("attributionMode");
+                sender.data("PATCH", path, Map.of("expectedVersion", 0, "review", values));
+                var oldClient = confirmer.request("POST", path + "/confirm", Map.of("expectedVersion", 1));
+                assertEquals(409, oldClient.status);
+                assertEquals("ORDER_CREATE_CLIENT_UPDATE_REQUIRED", oldClient.body.path("code").asText());
+                var missingMode = confirmer.request("POST", path + "/confirm", Map.of("expectedVersion", 1, "attributionV2", true));
+                assertEquals(409, missingMode.status);
+                assertEquals("SUBMISSION_ATTRIBUTION_REFRESH_REQUIRED", missingMode.body.path("code").asText());
+                values.put("attributionMode", "CONFIRMER");
+                values.remove("creditedEmployeeId");
+            }
+            var saved = sender.data("PATCH", path, Map.of("expectedVersion", manual ? 0 : 1, "review", values));
+            long version = saved.at("/submission/version").asLong();
+            var legacyValues = new LinkedHashMap<>(values);
+            legacyValues.remove("attributionMode");
+            var oldSave = sender.request("PATCH", path, Map.of("expectedVersion", version, "review", legacyValues));
+            assertEquals(409, oldSave.status);
+            assertEquals("ORDER_CREATE_CLIENT_UPDATE_REQUIRED", oldSave.body.path("code").asText());
+            var confirm = Map.of("expectedVersion", version, "attributionV2", true);
+            var result = confirmer.data("POST", path + "/confirm", confirm);
+            String orderId = result.at("/submission/orderId").asText();
+            if (!manual) defaultOrder = orderId;
+            String orderPath = "/api/orders/" + orderId;
+            var order = sender.data("GET", orderPath, null);
+            String credited = manual ? beneficiary.id : confirmer.id;
+            assertEquals(confirmer.id, order.path("createdBy").asText());
+            assertEquals(credited, order.at("/creditedEmployee/accountId").asText());
+            var created = sender.data("GET", orderPath + "/activities?type=CREATED", null).at("/items/0");
+            assertEquals(confirmer.id, created.path("actorId").asText());
+            assertEquals(sender.id, created.at("/details/entryOwnerId").asText());
+            assertEquals("店长", created.at("/details/entryOwnerName").asText());
+            assertEquals(credited, created.at("/details/creditedEmployeeId").asText());
+            assertEquals(orderId, sender.data("POST", path + "/confirm", confirm).at("/submission/orderId").asText());
+            assertEquals(credited, sender.data("GET", orderPath, null).at("/creditedEmployee/accountId").asText());
+        }
+        var report = sender.data("GET", "/api/admin/orders?from=2026-11-02&to=2026-11-03", null);
+        assertEquals(Set.of(confirmer.id, beneficiary.id), report.path("employees").valueStream()
+                .map(row -> row.path("employeeId").asText()).collect(java.util.stream.Collectors.toSet()));
+        String path = "/api/orders/" + Objects.requireNonNull(defaultOrder);
+        sender.data("PATCH", path + "/information", Map.of("expectedVersion", 0, "changes", Map.of("creditedEmployeeId", beneficiary.id)));
+        var updated = sender.data("GET", path, null);
+        assertEquals(confirmer.id, updated.path("createdBy").asText());
+        assertEquals(beneficiary.id, updated.at("/creditedEmployee/accountId").asText());
+        assertEquals(confirmer.id, sender.data("GET", path + "/activities?type=CREATED", null)
+                .at("/items/0/details/creditedEmployeeId").asText());
+        var export = sender.image("/api/admin/orders/export?from=2026-11-02&to=2026-11-03");
+        assertEquals(200, export.statusCode());
+        try (var workbook = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(export.body()))) {
+            var performance = workbook.getSheet("员工业绩");
+            assertEquals(2, performance.getPhysicalNumberOfRows());
+            assertEquals(2, performance.getRow(1).getCell(2).getNumericCellValue());
+            assertEquals(beneficiary.id, performance.getRow(1).getCell(9).getStringCellValue());
+            var orders = workbook.getSheet("订单明细");
+            for (int row = 1; row <= 2; row++) {
+                assertEquals(confirmer.id, orders.getRow(row).getCell(8).getStringCellValue());
+                assertEquals("F003", orders.getRow(row).getCell(6).getStringCellValue());
+            }
+        }
+    }
+
     private static Map<String, Object> review(Object content, String creditedId, long amount) {
-        return Map.of("content", content, "totalAmountCents", amount, "creditedEmployeeId", creditedId, "plannedHandoffAt", "2026-11-02T16:00:00+08:00");
+        return Map.of("content", content, "totalAmountCents", amount, "attributionMode", "MANUAL", "creditedEmployeeId", creditedId, "plannedHandoffAt", "2026-11-02T16:00:00+08:00");
     }
     private Client admin() throws Exception {
         identity.initializeAdministrator("0001", "店长", INITIAL); var client = new Client(); client.login("0001", INITIAL);
