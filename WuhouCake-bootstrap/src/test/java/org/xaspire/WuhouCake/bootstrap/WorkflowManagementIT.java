@@ -5,6 +5,10 @@ import java.io.ByteArrayInputStream;
 import java.net.*;
 import java.net.http.*;
 import java.util.*;
+import org.apache.commons.compress.archivers.zip.ZipFile;
+import org.apache.commons.compress.utils.SeekableInMemoryByteChannel;
+import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.openxml4j.util.ZipFileZipEntrySource;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +21,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.xaspire.WuhouCake.bootstrap.integration.JwtTestKeys;
 import org.xaspire.WuhouCake.identity.application.service.IdentityService;
 import org.xaspire.WuhouCake.audit.domain.repository.Operations;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -504,6 +509,98 @@ class WorkflowManagementIT {
         assertEquals(200, result.statusCode()); try (var book = new XSSFWorkbook(new ByteArrayInputStream(result.body()))) { assertEquals(106, book.getSheet("订单明细").getPhysicalNumberOfRows()); }
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE type='ORDER_EXPORTED'", Integer.class));
     }
+
+    @Test void managementExportPreflightsTheProductTextBudgetIncludingHistoricalPrices() throws Exception {
+        insertReportBudgetOrders(1);
+        String blankPrice = "原商品单价：0.00 元（仅供参考）";
+        String legacySpec = " \u00a0\n原商品单价：12.30 元（仅供参考）\n原会员单价：92233720368547758.07 元（仅供参考）";
+        int remainingBytes = 8 * 1024 * 1024 - ("blank" + blankPrice + "legacy" + legacySpec).getBytes(UTF_8).length;
+        jdbc.update("""
+                INSERT INTO cake_order_item(id,order_id,name,product_type,quantity,attributes,unit_price_cents,member_price_cents,position,created_at,updated_at)
+                SELECT gen_random_uuid(),id,'blank','OTHER',1,jsonb_build_object('specification',repeat(?::text,1300000)),0,NULL,1,now(),now()
+                FROM cake_order
+                UNION ALL
+                SELECT gen_random_uuid(),id,'legacy','OTHER',1,jsonb_build_object('specification',?::text),1230,9223372036854775807,2,now(),now()
+                FROM cake_order
+                UNION ALL
+                SELECT gen_random_uuid(),id,'bulk','OTHER',1,jsonb_build_object('requirements',repeat('文',bytes/3)||repeat('x',bytes%3)),NULL,NULL,n+2,now(),now()
+                FROM cake_order CROSS JOIN generate_series(1,128) n
+                CROSS JOIN LATERAL (SELECT ? / 128 + CASE WHEN n=128 THEN ? % 128 ELSE 0 END - 4 AS bytes) budget
+                """, "\u001c\u2028\u2006", " \u00a0", remainingBytes, remainingBytes);
+
+        String export = search("").replace("/api/admin/orders?", "/api/admin/orders/export?");
+        var response = admin.raw("GET", export, null);
+        assertEquals(200, response.statusCode(), () -> new String(response.body(), UTF_8));
+        try (var book = openTextBudgetWorkbook(response.body())) {
+            var products = book.getSheet("商品明细");
+            assertEquals(131, products.getPhysicalNumberOfRows());
+            assertEquals("blank", products.getRow(1).getCell(1).getStringCellValue());
+            assertEquals(blankPrice, products.getRow(1).getCell(10).getStringCellValue());
+            assertEquals("legacy", products.getRow(2).getCell(1).getStringCellValue());
+            assertEquals(legacySpec, products.getRow(2).getCell(10).getStringCellValue());
+            assertEquals("bulk", products.getRow(130).getCell(1).getStringCellValue());
+        }
+
+        jdbc.update("UPDATE cake_order_item SET attributes=jsonb_set(attributes,'{requirements}',to_jsonb((attributes->>'requirements')||'x')) WHERE position=130");
+        assertManagementExportRejectedBeforeDetailReads(export);
+    }
+
+    @Test void managementExportPreflightsTheIndependentOrderDescriptionBudget() throws Exception {
+        insertReportBudgetOrders(128);
+        int paddingBytes = (8 * 1024 * 1024) / 128 - "cake ×1（8）、extra ×1".getBytes(UTF_8).length;
+        String padding = "\u3000".repeat(paddingBytes / 3) + " ".repeat(paddingBytes % 3);
+        jdbc.update("""
+                INSERT INTO cake_order_item(id,order_id,name,product_type,quantity,attributes,position,created_at,updated_at)
+                SELECT gen_random_uuid(),id,'cake','CAKE',1,jsonb_build_object('size',?::text||'8'),1,now(),now() FROM cake_order
+                UNION ALL
+                SELECT gen_random_uuid(),id,'extra','OTHER',1,'{}'::jsonb,2,now(),now() FROM cake_order
+                """, padding);
+
+        String export = search("").replace("/api/admin/orders?", "/api/admin/orders/export?");
+        var response = admin.raw("GET", export, null);
+        assertEquals(200, response.statusCode(), () -> new String(response.body(), UTF_8));
+        try (var book = openTextBudgetWorkbook(response.body())) {
+            var orders = book.getSheet("订单明细");
+            var products = book.getSheet("商品明细");
+            assertEquals(129, orders.getPhysicalNumberOfRows());
+            assertEquals(257, products.getPhysicalNumberOfRows());
+            assertEquals("budget-001", orders.getRow(1).getCell(0).getStringCellValue());
+            assertEquals("budget-128", orders.getRow(128).getCell(0).getStringCellValue());
+            assertEquals("cake ×1（" + padding + "8）、extra ×1", orders.getRow(128).getCell(12).getStringCellValue());
+            assertEquals("8", products.getRow(255).getCell(4).getStringCellValue());
+        }
+
+        jdbc.update("""
+                UPDATE cake_order_item SET attributes=jsonb_set(attributes,'{size}',to_jsonb(' '||(attributes->>'size')))
+                WHERE name='cake' AND order_id=(SELECT id FROM cake_order WHERE order_no='budget-128')
+                """);
+        assertManagementExportRejectedBeforeDetailReads(export);
+    }
+
+    private void insertReportBudgetOrders(int count) {
+        jdbc.update("""
+                INSERT INTO cake_order(id,order_no,status,payment_status,customer_phone,fulfillment_type,requested_receive_date,planned_handoff_at,created_by,created_at,confirmed_at,updated_at)
+                SELECT gen_random_uuid(),'budget-'||to_char(n,'FM000'),'CAKE_BASE','UNPAID','13900000000','PICKUP',
+                       DATE '2026-10-17',TIMESTAMPTZ '2026-10-17T06:00:00Z',?::uuid,now(),now(),now()
+                FROM generate_series(1,?) n
+                """, a.id, count);
+    }
+
+    private XSSFWorkbook openTextBudgetWorkbook(byte[] bytes) throws Exception {
+        // Repeated text in these generated fixtures compresses beyond POI's ZIP-bomb threshold.
+        var zip = ZipFile.builder().setSeekableByteChannel(new SeekableInMemoryByteChannel(bytes)).get();
+        return new XSSFWorkbook(OPCPackage.open(new ZipFileZipEntrySource(zip)));
+    }
+
+    private void assertManagementExportRejectedBeforeDetailReads(String export) throws Exception {
+        clearInvocations(management);
+        var response = admin.raw("GET", export, null);
+        assertEquals(400, response.statusCode(), () -> new String(response.body(), UTF_8));
+        assertEquals("REPORT_LIMIT_EXCEEDED", json.readTree(response.body()).path("code").asText());
+        verify(management, never()).search(any(), anyInt(), anyLong());
+        verify(management, never()).products(any(), anyInt());
+    }
+
     @Test void employeeGroupsUseStableAccountsAndExposeUnknownAmountsWithoutDuplicatingMixedOrderMoney() throws Exception {
         var first = b.data("POST", "/api/orders", create(b.id));
         a.data("PATCH", "/api/orders/" + first.path("orderId").asText() + "/payment-status", Map.of("expectedVersion", 0, "paymentStatus", "PAID"));

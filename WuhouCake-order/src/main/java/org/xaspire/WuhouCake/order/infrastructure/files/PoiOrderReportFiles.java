@@ -19,7 +19,6 @@ import org.xaspire.WuhouCake.order.domain.model.valobj.ProductCategories;
 import org.xaspire.WuhouCake.order.domain.model.valobj.CakeSpecifications;
 
 public final class PoiOrderReportFiles implements OrderReportFiles {
-    private static final long MAX_TEXT_BYTES = 8 * 1024 * 1024L;
     private static final long REPORT_XLSX_BYTES = 24L * 1024 * 1024;
     private static final int MAX_CELL_CHARS = SpreadsheetVersion.EXCEL2007.getMaxTextLength();
     private static final int SPEC_COLUMN = 10;

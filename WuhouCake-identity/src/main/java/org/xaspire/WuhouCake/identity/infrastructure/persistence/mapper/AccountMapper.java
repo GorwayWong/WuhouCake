@@ -7,9 +7,10 @@ import org.apache.ibatis.annotations.*;
 public interface AccountMapper {
     record Row(String id, String employeeNumber, String nickname, String systemRole, String status, String passwordHash,
             boolean passwordChangeRequired, long credentialVersion, long version, Instant createdAt, Instant updatedAt,
-            Instant archivedAt, String archivedBy) { }
+            Instant archivedAt, String archivedBy, String jobRoles) { }
     String COLUMNS = "id::text, employee_number, nickname, system_role, status, password_hash, password_change_required, "
-            + "credential_version, version, created_at, updated_at, archived_at, archived_by::text";
+            + "credential_version, version, created_at, updated_at, archived_at, archived_by::text, "
+            + "(SELECT string_agg(r.role, ',' ORDER BY r.role) FROM identity_account_role r WHERE r.account_id=a.id) AS job_roles";
     String FILTER = " FROM identity_account a WHERE 1=1"
             + "<if test='number != null'> AND employee_number=#{number}</if>"
             + "<if test='nickname != null'> AND position(#{nickname} IN nickname)&gt;0</if>"
@@ -23,14 +24,15 @@ public interface AccountMapper {
     @Select("<script>SELECT id::text AS account_id, employee_number, nickname, status FROM identity_account"
             + "<if test='!includeArchived'> WHERE status='ACTIVE'</if> ORDER BY employee_number, id</script>")
     List<DirectoryRow> directory(boolean includeArchived);
-    @Select("SELECT " + COLUMNS + " FROM identity_account WHERE id=CAST(#{id} AS uuid)") Row find(String id);
-    @Select("SELECT " + COLUMNS + " FROM identity_account WHERE employee_number=#{number}") Row byNumber(String number);
-    @Select("SELECT " + COLUMNS + " FROM identity_account WHERE id=CAST(#{id} AS uuid) FOR UPDATE") Row lock(String id);
-    @Select("SELECT " + COLUMNS + " FROM identity_account WHERE id=CAST(#{id} AS uuid) FOR SHARE") Row lockShared(String id);
+    @Select("SELECT " + COLUMNS + " FROM identity_account a WHERE id=CAST(#{id} AS uuid)") Row find(String id);
+    @Select("SELECT " + COLUMNS + " FROM identity_account a WHERE employee_number=#{number}") Row byNumber(String number);
+    @Options(flushCache = Options.FlushCachePolicy.TRUE)
+    @Select("SELECT id::text FROM identity_account WHERE id=CAST(#{id} AS uuid) FOR UPDATE") String lock(String id);
+    @Options(flushCache = Options.FlushCachePolicy.TRUE)
+    @Select("SELECT id::text FROM identity_account WHERE id=CAST(#{id} AS uuid) FOR SHARE") String lockShared(String id);
     @Select("SELECT TRUE FROM (SELECT pg_advisory_xact_lock(711001)) AS lifecycle_lock") boolean lockAdministrators();
     @Select("SELECT count(*) FROM identity_account WHERE system_role='SUPER_ADMIN' AND status='ACTIVE'") long activeAdministrators();
     @Select("SELECT count(*) FROM identity_account WHERE system_role='SUPER_ADMIN'") long administrators();
-    @Select("SELECT role FROM identity_account_role WHERE account_id=CAST(#{id} AS uuid) ORDER BY role") List<String> roles(String id);
     @Insert("INSERT INTO identity_account VALUES (CAST(#{id} AS uuid), #{employeeNumber}, #{nickname}, #{systemRole}, #{status}, #{passwordHash},"
             + "#{passwordChangeRequired}, #{credentialVersion}, #{version}, #{createdAt}, #{updatedAt}, #{archivedAt}, CAST(#{archivedBy} AS uuid))") void insert(Row row);
     @Insert("INSERT INTO identity_account_role VALUES (CAST(#{id} AS uuid), #{role})") void insertRole(@Param("id") String id, @Param("role") String role);

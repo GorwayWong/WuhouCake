@@ -260,13 +260,17 @@ export function isReadDenied(error: unknown): error is ApiError {
   return error instanceof ApiError && [401, 403, 404].includes(error.status);
 }
 
-export async function readOrderDetail(id: string, signal: AbortSignal): Promise<OrderDetailRead> {
-  try { return await readQuery<Detail>(`/orders/${id}`, signal); }
+export async function readQueryWithDenial<T>(path: string, signal: AbortSignal): Promise<T | { denied: ApiError }> {
+  try { return await readQuery<T>(path, signal); }
   catch (error) {
-    // A denied read replaces the previously cached order instead of exposing stale data.
+    // Replace sensitive cached data when the server explicitly rejects a read.
     if (isReadDenied(error)) return { denied: error };
     throw error;
   }
+}
+
+export function readOrderDetail(id: string, signal: AbortSignal): Promise<OrderDetailRead> {
+  return readQueryWithDenial(`/orders/${id}`, signal);
 }
 
 export async function writeRequest<T>(path: string, options: { method: string; body?: unknown; signal: AbortSignal; headers?: Record<string, string> }, timeout = 60_000): Promise<T> {

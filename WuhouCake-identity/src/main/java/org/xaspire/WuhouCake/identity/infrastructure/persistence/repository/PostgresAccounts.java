@@ -1,7 +1,9 @@
 package org.xaspire.WuhouCake.identity.infrastructure.persistence.repository;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.dao.DuplicateKeyException;
@@ -18,10 +20,11 @@ public final class PostgresAccounts implements Accounts {
         if (roles.isEmpty()) return List.of();
         return mapper.activeReaders(roles.stream().map(Enum::name).toList()).stream().map(UUID::fromString).toList();
     }
-    @Override public Optional<EmployeeAccount> find(UUID id) { return Optional.ofNullable(mapper.find(id.toString())).map(this::account); }
-    @Override public Optional<EmployeeAccount> findByNumber(String number) { return Optional.ofNullable(mapper.byNumber(number)).map(this::account); }
-    @Override public Optional<EmployeeAccount> lock(UUID id) { return Optional.ofNullable(mapper.lock(id.toString())).map(this::account); }
-    @Override public Optional<EmployeeAccount> lockShared(UUID id) { return Optional.ofNullable(mapper.lockShared(id.toString())).map(this::account); }
+    @Override public Optional<EmployeeAccount> find(UUID id) { return Optional.ofNullable(mapper.find(id.toString())).map(PostgresAccounts::account); }
+    @Override public Optional<EmployeeAccount> findByNumber(String number) { return Optional.ofNullable(mapper.byNumber(number)).map(PostgresAccounts::account); }
+    // The lock clears MyBatis's cached reads. A new statement then loads the account after any lock wait.
+    @Override public Optional<EmployeeAccount> lock(UUID id) { return Optional.ofNullable(mapper.lock(id.toString())).map(mapper::find).map(PostgresAccounts::account); }
+    @Override public Optional<EmployeeAccount> lockShared(UUID id) { return Optional.ofNullable(mapper.lockShared(id.toString())).map(mapper::find).map(PostgresAccounts::account); }
     @Override public void lockAdministratorLifecycle() { mapper.lockAdministrators(); }
     @Override public long activeAdministrators() { return mapper.activeAdministrators(); }
     @Override public long administrators() { return mapper.administrators(); }
@@ -41,19 +44,21 @@ public final class PostgresAccounts implements Accounts {
                 row.employeeNumber(), row.nickname(), Status.valueOf(row.status()))).toList();
     }
     @Override public List<EmployeeAccount> search(Search q) {
-        return mapper.search(q.employeeNumber(), q.nickname(), name(q.status()), name(q.jobRole()), q.size(), (q.page() - 1) * q.size()).stream().map(this::account).toList();
+        return mapper.search(q.employeeNumber(), q.nickname(), name(q.status()), name(q.jobRole()), q.size(), (q.page() - 1) * q.size()).stream().map(PostgresAccounts::account).toList();
     }
     @Override public long count(Search q) { return mapper.count(q.employeeNumber(), q.nickname(), name(q.status()), name(q.jobRole())); }
     private static String name(Enum<?> value) { return value == null ? null : value.name(); }
-    private EmployeeAccount account(AccountMapper.Row row) {
+    private static EmployeeAccount account(AccountMapper.Row row) {
+        Set<JobRole> roles = row.jobRoles() == null ? Set.of()
+                : Arrays.stream(row.jobRoles().split(",")).map(JobRole::valueOf).collect(Collectors.toSet());
         return new EmployeeAccount(UUID.fromString(row.id()), row.employeeNumber(), row.nickname(),
-                mapper.roles(row.id()).stream().map(JobRole::valueOf).collect(Collectors.toSet()), SystemRole.valueOf(row.systemRole()), Status.valueOf(row.status()),
+                roles, SystemRole.valueOf(row.systemRole()), Status.valueOf(row.status()),
                 row.passwordHash(), row.passwordChangeRequired(), row.credentialVersion(), row.version(), row.createdAt(), row.updatedAt(), row.archivedAt(),
                 row.archivedBy() == null ? null : UUID.fromString(row.archivedBy()));
     }
     private static AccountMapper.Row row(EmployeeAccount account) {
         return new AccountMapper.Row(account.id().toString(), account.employeeNumber(), account.nickname(), account.systemRole().name(), account.status().name(),
                 account.passwordHash(), account.passwordChangeRequired(), account.credentialVersion(), account.version(), account.createdAt(), account.updatedAt(),
-                account.archivedAt(), account.archivedBy() == null ? null : account.archivedBy().toString());
+                account.archivedAt(), account.archivedBy() == null ? null : account.archivedBy().toString(), null);
     }
 }

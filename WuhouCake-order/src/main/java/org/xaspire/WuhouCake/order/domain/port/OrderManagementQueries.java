@@ -67,10 +67,13 @@ public interface OrderManagementQueries {
             long cakeQuantity, String totalAmountCents, String paidAmountCents, String unpaidAmountCents, long missingAmountOrders) { }
     record ProductRow(String orderNo, String name, String productType, long quantity, String size, String flavor, String base,
             String filling, String message, String requirements, String specification, Long unitPriceCents, Long memberPriceCents) { }
+    record ReportProductBudget(long productCount, long textBytes) { }
     List<Row> search(Filter filter, int limit, long offset);
     default long count(Filter filter) { return totals(filter).orderCount(); }
     Totals totals(Filter filter);
     List<SizeSummary> sizes(Filter filter);
     List<EmployeeSummary> employees(Filter filter);
+    long reportOrderTextBytes(Filter filter);
+    ReportProductBudget reportProductBudget(Filter filter, int limit);
     List<ProductRow> products(Filter filter, int limit);
 }

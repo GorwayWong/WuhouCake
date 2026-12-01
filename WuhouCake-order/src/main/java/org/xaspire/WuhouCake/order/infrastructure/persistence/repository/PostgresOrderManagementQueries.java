@@ -12,5 +12,7 @@ public final class PostgresOrderManagementQueries implements OrderManagementQuer
     @Override public long count(Filter filter) { return mapper.count(filter); }
     @Override public List<SizeSummary> sizes(Filter filter) { return mapper.sizes(filter); }
     @Override public List<EmployeeSummary> employees(Filter filter) { return mapper.employees(filter); }
+    @Override public long reportOrderTextBytes(Filter filter) { return mapper.reportOrderTextBytes(filter); }
+    @Override public ReportProductBudget reportProductBudget(Filter filter, int limit) { return mapper.reportProductBudget(filter, limit); }
     @Override public List<ProductRow> products(Filter filter, int limit) { return mapper.products(filter, limit); }
 }

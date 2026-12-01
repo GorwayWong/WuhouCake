@@ -49,8 +49,11 @@ public class OrderManagementService {
         var snapshot = reportReads.execute(status -> {
             var totals = queries.totals(filter);
             if (totals.orderCount() > 10000) throw new OrderFailure("REPORT_LIMIT_EXCEEDED");
+            var productBudget = queries.reportProductBudget(filter, 50001);
+            if (productBudget.productCount() > 50000 || productBudget.textBytes() > OrderReportFiles.MAX_TEXT_BYTES
+                    || queries.reportOrderTextBytes(filter) > OrderReportFiles.MAX_TEXT_BYTES) throw new OrderFailure("REPORT_LIMIT_EXCEEDED");
+            checkDeadline.run();
             var products = queries.products(filter, 50001);
-            if (products.size() > 50000) throw new OrderFailure("REPORT_LIMIT_EXCEEDED");
             return new ReportSnapshot(queries.search(filter, 10001, 0), totals, queries.sizes(filter), queries.employees(filter), products);
         });
         checkDeadline.run();

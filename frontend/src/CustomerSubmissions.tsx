@@ -2,7 +2,7 @@ import { useEmployeeOptions } from './EmployeeSelect';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, DownloadSimple, QrCode } from '@phosphor-icons/react';
-import { api, ApiError, creationResultUnknown, readQuery } from './api';
+import { api, ApiError, creationResultUnknown, readQuery, writeRequest } from './api';
 import { Empty, ErrorNotice, Loading, money, Status, statusNames } from './ui';
 import { EmployeeSelect } from './EmployeeSelect';
 import { Select } from './Select';
@@ -295,12 +295,13 @@ function SubmissionEditor({ initial, latest, recovered, writer, accountName, can
       if (Object.keys(result.errors).length) { setError(null); focusFormField(form.current, firstProductFormError(result.errors, draft.items)!); return; }
       body = { expectedVersion: version, review: result.review };
     }
+    const signal = new AbortController().signal;
     writing.current = true; setActiveAction(action); onWritingChange(true); setError(null); setMessage('');
     try {
       const path = `/customer-submissions/${submission.id}`;
       let data: SubmissionDetail;
       if (action === 'confirm') {
-        const saved = needsSave ? await api<SubmissionDetail>(path, { method: 'PATCH', body }) : null;
+        const saved = needsSave ? await writeRequest<SubmissionDetail>(path, { method: 'PATCH', body, signal }) : null;
         if (saved) {
           await writer.clear();
           if (!accept(saved)) return;
@@ -311,12 +312,12 @@ function SubmissionEditor({ initial, latest, recovered, writer, accountName, can
             return;
           }
         }
-        data = await api<SubmissionDetail>(path + '/confirm', { method: 'POST', body: {
+        data = await writeRequest<SubmissionDetail>(path + '/confirm', { method: 'POST', signal, body: {
           expectedVersion: saved?.submission.version ?? version,
           duplicateCheckToken: saved ? null : acknowledge, attributionV2: true,
         } });
       } else {
-        data = await api<SubmissionDetail>(path, { method: action === 'save' ? 'PATCH' : 'DELETE', body });
+        data = await writeRequest<SubmissionDetail>(path, { method: action === 'save' ? 'PATCH' : 'DELETE', body, signal });
       }
       await client.invalidateQueries({ queryKey: ['customer-submissions'] });
       if (!mounted.current || !currentDetail()) return;

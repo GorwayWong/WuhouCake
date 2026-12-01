@@ -10,6 +10,8 @@ import java.util.concurrent.*;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -24,11 +26,17 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.xaspire.WuhouCake.audit.api.facade.AuditFacade;
 import org.xaspire.WuhouCake.bootstrap.integration.JwtTestKeys;
 import org.xaspire.WuhouCake.identity.application.service.IdentityService;
+import org.xaspire.WuhouCake.identity.domain.model.aggregate.EmployeeAccount;
+import org.xaspire.WuhouCake.identity.domain.model.valobj.AccountValues.JobRole;
+import org.xaspire.WuhouCake.identity.domain.model.valobj.AccountValues.SystemRole;
 import org.xaspire.WuhouCake.identity.domain.port.IdentityPorts.Sessions;
 import org.xaspire.WuhouCake.identity.domain.port.IdentityPorts.Attempts;
 import org.xaspire.WuhouCake.identity.domain.model.valobj.IdentityFailure;
 import org.xaspire.WuhouCake.identity.domain.repository.Accounts;
+import org.xaspire.WuhouCake.identity.infrastructure.persistence.mapper.AccountMapper;
+import org.xaspire.WuhouCake.identity.infrastructure.persistence.repository.PostgresAccounts;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -62,6 +70,7 @@ class IdentityIT {
     @Autowired AuditFacade audit;
     @Autowired TransactionTemplate transactions;
     @Autowired Attempts attempts;
+    @Autowired AccountMapper accountMapper;
     @MockitoSpyBean Accounts accounts;
     @MockitoSpyBean Sessions sessions;
     @MockitoSpyBean Clock clock;
@@ -77,6 +86,75 @@ class IdentityIT {
         java.nio.file.Files.deleteIfExists(SERVER_STATUS);
         java.nio.file.Files.deleteIfExists(SERVER_STATUS.getParent());
     }
+    @ParameterizedTest(name = "lookup by employee number = {0}")
+    @ValueSource(booleans = {false, true})
+    void accountLookupKeepsItsSnapshotAcrossAConcurrentRoleChange(boolean byNumber) {
+        var before = insertSnapshotAccount();
+        var after = promoteSnapshotAccount(before);
+        var mapper = mock(AccountMapper.class, delegatesTo(accountMapper));
+        if (byNumber) {
+            doAnswer(call -> {
+                var snapshot = accountMapper.byNumber(before.employeeNumber());
+                transactions.executeWithoutResult(tx -> accounts.update(after));
+                return snapshot;
+            }).when(mapper).byNumber(before.employeeNumber());
+        } else {
+            doAnswer(call -> {
+                var snapshot = accountMapper.find(before.id().toString());
+                transactions.executeWithoutResult(tx -> accounts.update(after));
+                return snapshot;
+            }).when(mapper).find(before.id().toString());
+        }
+
+        var reader = new PostgresAccounts(mapper);
+        assertEquals(before, (byNumber ? reader.findByNumber(before.employeeNumber()) : reader.find(before.id())).orElseThrow());
+        assertEquals(after, accounts.find(before.id()).orElseThrow());
+        assertEquals(after, accounts.findByNumber(before.employeeNumber()).orElseThrow());
+    }
+
+    @ParameterizedTest(name = "shared lock = {0}")
+    @ValueSource(booleans = {false, true})
+    void accountLockReadsAccountAndRolesAfterWaitingForAWriter(boolean shared) throws Exception {
+        var before = insertSnapshotAccount();
+        var after = promoteSnapshotAccount(before);
+        var readerPid = new CompletableFuture<Integer>();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var waiting = transactions.execute(writer -> {
+                accounts.update(after);
+                int writerPid = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                var reader = executor.submit(() -> transactions.execute(tx -> {
+                    jdbc.execute("SET LOCAL lock_timeout = '10s'");
+                    assertEquals(before, accounts.find(before.id()).orElseThrow());
+                    readerPid.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                    return (shared ? accounts.lockShared(before.id()) : accounts.lock(before.id())).orElseThrow();
+                }));
+                assertDoesNotThrow(() -> awaitAccountLock(readerPid.get(5, TimeUnit.SECONDS), writerPid));
+                return reader;
+            });
+            assertEquals(after, waiting.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private EmployeeAccount insertSnapshotAccount() {
+        var account = EmployeeAccount.create(UUID.randomUUID(), "SNAPSHOT", "员工",
+                Set.of(JobRole.FRONT_DESK, JobRole.PASTRY_CHEF), SystemRole.STAFF, "synthetic-hash", Instant.parse("2026-01-01T00:00:00Z"));
+        transactions.executeWithoutResult(tx -> accounts.insert(account));
+        return account;
+    }
+
+    private static EmployeeAccount promoteSnapshotAccount(EmployeeAccount account) {
+        return account.reviseProfile("店长", Set.of(JobRole.STORE_MANAGER, JobRole.FRONT_DESK), account.updatedAt().plusSeconds(1));
+    }
+
+    private void awaitAccountLock(int readerPid, int writerPid) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        do {
+            if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT ? = ANY(pg_blocking_pids(?))", Boolean.class, writerPid, readerPid))) return;
+            Thread.sleep(25);
+        } while (System.nanoTime() < deadline);
+        fail("The account reader did not wait for the writer's PostgreSQL row lock");
+    }
+
     @Test void employeePageKeepsItsTotalWhenAnEmployeeIsArchivedDuringTheRead() throws Exception {
         Browser admin = administrator();
         String id = provision(admin, "0002", "STAFF").at("/data/account/accountId").asText();

@@ -288,6 +288,7 @@ test('SSE 403 暂停重连，旧订单响应不能恢复显示，重新获权后
 test('确认填单后迟到的旧版本读取保留正式订单，同版本仍更新查重结果', async t => {
   const { context, page, errors } = await submissionFixture(t);
   let latest = structuredClone(detail);
+  latest.submission.reviewed.attributionMode = 'CONFIRMER';
   const started = Promise.withResolvers(), release = Promise.withResolvers();
   let hold = false;
   await context.route(detailPath, async route => {
@@ -328,7 +329,7 @@ test('确认填单后迟到的旧版本读取保留正式订单，同版本仍�
 test('待处理数读取失败后标明未知，恢复后区分零份与非零份，撤权时隐藏入口', async t => {
   const { context, page, model, errors } = await submissionFixture(t);
   let count = 0, status = 503;
-  await context.route('**/api/me', route => ok(route, { accountId: model.account, nickname: '合成客服', jobRoles: ['FRONT_DESK'],
+  await context.route('**/api/me', route => ok(route, { accountId: model.account, nickname: status === 403 ? '已撤回权限的合成客服' : '合成客服', jobRoles: ['FRONT_DESK'],
     access: { permissions: model.permissions.filter(p => status !== 403 || p !== 'CUSTOMER_SUBMISSION_PROCESS'), uiCapabilities: [] } }));
   const pendingPath = '**/api/customer-submissions/pending-count';
   await context.route(pendingPath, route => status === 200 ? ok(route, { count }) : fail(route, status, status === 403 ? 'FORBIDDEN' : 'SERVICE_UNAVAILABLE'));
@@ -360,8 +361,292 @@ test('待处理数读取失败后标明未知，恢复后区分零份与非零�
   status = 403;
   await poll();
   await nav.waitFor({ state: 'detached' });
+  await page.getByText('已撤回权限的合成客服', { exact: true }).waitFor();
   status = 200; count = 2;
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await page.getByLabel('2 份待处理填单').waitFor();
   assert.deepEqual(errors, []);
+});
+
+for (const { name, button, hungMethod, writes: expectedWrites } of [
+  { name: '暂存', button: '暂存核对结果', hungMethod: 'PATCH', writes: ['PATCH'] },
+  { name: '确认前暂存', button: '确认接单', hungMethod: 'PATCH', writes: ['PATCH'] },
+  { name: '确认', button: '确认接单', hungMethod: 'POST', writes: ['PATCH', 'POST'] },
+  { name: '删除', button: '删除未确认填单', hungMethod: 'DELETE', writes: ['DELETE'] },
+]) {
+  test(`员工填单${name}写请求挂起时释放全局锁，保留输入并等待核对`, async t => {
+    const { context, page, errors } = await submissionFixture(t);
+    const release = Promise.withResolvers(), writes = [];
+    t.after(() => release.resolve());
+    let latest = structuredClone(detail);
+    const write = async route => {
+      const method = route.request().method();
+      if (method === 'GET') return ok(route, latest);
+      writes.push(method);
+      if (method === hungMethod) { await release.promise; return route.abort().catch(() => {}); }
+      latest = { ...latest, submission: { ...latest.submission, version: latest.submission.version + 1,
+        reviewed: route.request().postDataJSON().review } };
+      return ok(route, latest);
+    };
+    await context.route(detailPath, write);
+    await context.route(detailPath + '/confirm', write);
+    await openSubmission(page, errors);
+    const input = page.locator('#address');
+    await input.fill('写入未确认时保留的配送地址');
+    await page.getByText('草稿已保存在本机。', { exact: true }).waitFor();
+    if (hungMethod === 'DELETE') page.once('dialog', dialog => dialog.accept());
+    const request = page.waitForRequest(r => r.url().includes(submissionId) && r.method() === hungMethod);
+    await page.getByRole('button', { name: button, exact: true }).click();
+    await request;
+    const logout = page.getByRole('button', { name: '退出登录', exact: true });
+    assert.equal(await logout.isDisabled(), true);
+    await page.clock.fastForward(59_000);
+    assert.equal(await logout.isDisabled(), true);
+    await page.clock.fastForward(2_000);
+    const verify = page.getByRole('button', { name: '核对最新结果', exact: true });
+    await verify.waitFor();
+    await page.waitForFunction(() => !document.querySelector('button[aria-label="退出登录"]').disabled);
+    assert.equal(await input.inputValue(), '写入未确认时保留的配送地址');
+    for (const name of ['暂存核对结果', '确认接单']) {
+      assert.equal(await page.getByRole('button', { name, exact: true }).isDisabled(), true);
+    }
+    await page.clock.fastForward(61_000);
+    assert.deepEqual(writes, expectedWrites);
+    await verify.click();
+    await verify.waitFor({ state: 'detached' });
+    assert.equal(await input.inputValue(), '写入未确认时保留的配送地址');
+    assert.deepEqual(writes, expectedWrites);
+    if (name === '确认前暂存') {
+      await page.reload();
+      await page.getByRole('button', { name: '恢复草稿', exact: true }).click();
+      assert.equal(await input.inputValue(), '写入未确认时保留的配送地址');
+    }
+    assert.deepEqual(errors, []);
+  });
+}
+
+const reportPath = '/api/admin/orders';
+const paymentPath = '/api/orders/workbench/payment-orders';
+const reportPage = (orderNo, page, deleted = false) => ({
+  items: [{ orderId, orderNo, receiveDate: '2026-11-05', status: 'CAKE_BASE', paymentStatus: 'UNPAID',
+    deleted, phone, customerName: '合成客户', totalAmountCents: '52000', matchingQuantity: 1, cakeQuantity: 1, products: '合成蛋糕' }],
+  totals: { orderCount: 1, matchingQuantity: 1, cakeQuantity: 1, unclassifiedCakeQuantity: 0,
+    totalAmountCents: '52000', paidAmountCents: '0', unpaidAmountCents: '52000', missingAmountOrders: 0 },
+  sizes: [], employees: [], page, size: 10,
+});
+const paymentPage = (orderNo, page) => ({ page, total: 1, orders: [{ orderId, orderNo, calendarDate: '2026-11-05',
+  amountCents: '52000', paymentStatus: 'UNPAID', status: 'CAKE_BASE' }] });
+const focusWorkspace = page => page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+const managementRow = (page, orderNo) => page.locator('.mobile-order-results .order-result-link').filter({ hasText: orderNo });
+
+for (const { name, hash, path, data, permission, deniedMessage } of [
+  { name: '经营', hash: '#/admin/orders', path: reportPath, data: reportPage,
+    permission: 'ORDER_MANAGEMENT_READ', deniedMessage: '当前岗位不显示订单财务查询。' },
+  { name: '付款', hash: '#/payment-orders?date=2026-11-05&kind=RECEIPT', path: paymentPath, data: paymentPage,
+    permission: 'ORDER_AMOUNT_READ', deniedMessage: '当前岗位不显示付款明细。' },
+]) {
+  test(`${name}查询保留短暂故障前的结果，403 到达后立刻清除旧结果`, async t => {
+    const { context, page, model, errors } = await createOrderFixture(browser, base);
+    t.after(() => closeTestContext(context));
+    if (!model.permissions.includes(permission)) model.permissions.push(permission);
+    await page.clock.install();
+    const profile = Promise.withResolvers();
+    t.after(() => profile.resolve());
+    let status = 200;
+    await context.route('**/api/me', async route => {
+      if (status === 403) await profile.promise;
+      return ok(route, { accountId: model.account, nickname: '合成员工', jobRoles: ['FRONT_DESK'],
+        access: { permissions: model.permissions.filter(p => status !== 403 || p !== permission), uiCapabilities: [] } });
+    });
+    await context.route(`**${path}?**`, route => status === 200 ? ok(route, data('MGT-CACHED', 1))
+      : fail(route, status, status === 403 ? 'FORBIDDEN' : 'SERVICE_UNAVAILABLE'));
+    await page.goto(base + '/?case=query-revocation' + hash);
+    const order = path === reportPath ? managementRow(page, 'MGT-CACHED') : page.getByRole('link', { name: 'MGT-CACHED', exact: true });
+    await order.waitFor().catch(async error => {
+      throw new Error(`查询未展示预期订单，页面错误 ${JSON.stringify(errors)}，正文 ${await page.locator('body').innerText()}`, { cause: error });
+    });
+    status = 503;
+    for (const delay of [0, 1_100, 2_100]) {
+      const failure = page.waitForResponse(r => new URL(r.url()).pathname === path && r.status() === 503);
+      if (delay) await page.clock.runFor(delay);
+      else await focusWorkspace(page);
+      await (await failure).finished();
+      await page.clock.runFor(100);
+    }
+    await page.getByRole('alert').filter({ hasText: '服务暂时不可用，请稍后重试。' }).waitFor();
+    assert.equal(await order.isVisible(), true);
+    status = 403;
+    await page.getByRole('button', { name: '重试', exact: true }).click();
+    await order.waitFor({ state: 'detached' });
+    await page.getByRole('alert').filter({ hasText: '当前账号不能执行此操作。' }).waitFor();
+    profile.resolve();
+    await page.getByText(deniedMessage, { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('撤回已删除订单权限时停用已删除筛选，保留普通查询并隔离同页不同筛选', async t => {
+  const { context, page, model, errors } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_DELETED_READ');
+  await page.clock.install();
+  const releaseFiltered = Promise.withResolvers(), releaseDeleted = Promise.withResolvers(), startedDeleted = Promise.withResolvers();
+  t.after(() => { releaseFiltered.resolve(); releaseDeleted.resolve(); startedDeleted.resolve(); });
+  const calls = [];
+  let holdDeleted = false;
+  await context.route('**/api/me', async route => {
+    if (holdDeleted) await startedDeleted.promise;
+    return ok(route, { accountId: model.account, nickname: '合成员工', jobRoles: ['FRONT_DESK'],
+      access: { permissions: model.permissions, uiCapabilities: [] } });
+  });
+  await context.route(`**${reportPath}?**`, async route => {
+    const url = new URL(route.request().url()), deleted = url.searchParams.has('deleted'), keyword = url.searchParams.get('keyword');
+    const page = Number(url.searchParams.get('page'));
+    calls.push({ deleted, keyword, page });
+    if (keyword) await releaseFiltered.promise;
+    if (deleted && holdDeleted) { startedDeleted.resolve(); await releaseDeleted.promise; }
+    await ok(route, reportPage(deleted ? 'DELETED-ORDER' : keyword ? 'FILTERED-ORDER' : 'REGULAR-ORDER', page, deleted)).catch(() => {});
+  });
+  await page.goto(base + '/?case=deleted-permission-revocation#/admin/orders');
+  const regular = managementRow(page, 'REGULAR-ORDER');
+  const filtered = managementRow(page, 'FILTERED-ORDER');
+  const deleted = managementRow(page, 'DELETED-ORDER');
+  await regular.waitFor();
+  await page.getByRole('button', { name: '展开筛选条件', exact: true }).click();
+  await page.getByRole('textbox', { name: '客户／电话', exact: true }).fill('另一位客户');
+  const request = page.waitForRequest(r => new URL(r.url()).searchParams.has('keyword'));
+  await page.getByRole('button', { name: '查询', exact: true }).click();
+  await request;
+  await regular.waitFor({ state: 'detached' });
+  releaseFiltered.resolve();
+  await filtered.waitFor();
+  const deletedFilter = page.getByRole('button', { name: '已删除订单', exact: true });
+  await deletedFilter.click();
+  await deleted.waitFor();
+  const regularReads = calls.filter(call => !call.deleted && !call.keyword).length;
+  holdDeleted = true;
+  model.permissions = model.permissions.filter(p => p !== 'ORDER_DELETED_READ');
+  await focusWorkspace(page);
+  await deletedFilter.waitFor({ state: 'detached' });
+  await deleted.waitFor({ state: 'detached' });
+  await regular.waitFor();
+  assert.equal(calls.filter(call => !call.deleted && !call.keyword).length, regularReads);
+  releaseDeleted.resolve();
+  const deletedReads = calls.filter(call => call.deleted).length;
+  await page.clock.fastForward(31_000);
+  assert.equal(calls.filter(call => call.deleted).length, deletedReads);
+  assert.equal(await deleted.count(), 0);
+  assert.equal(await regular.isVisible(), true);
+  assert.ok(calls.some(call => call.keyword === '另一位客户' && call.page === 1));
+  assert.deepEqual(errors, []);
+});
+
+test('已删除读取 403 且权限补读失败时仍可重试查权，重新获权后再次打开', async t => {
+  const { context, page, model, errors } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_DELETED_READ');
+  await page.clock.install();
+  let denied = false, profileUnavailable = false;
+  await context.route('**/api/me', route => profileUnavailable ? fail(route, 503, 'SERVICE_UNAVAILABLE')
+    : ok(route, { accountId: model.account, nickname: '合成员工', jobRoles: ['FRONT_DESK'],
+      access: { permissions: model.permissions, uiCapabilities: [] } }));
+  await context.route(`**${reportPath}?**`, route => {
+    const deleted = new URL(route.request().url()).searchParams.has('deleted');
+    return deleted && denied ? fail(route, 403, 'ORDER_DELETED_FORBIDDEN')
+      : ok(route, reportPage(deleted ? 'DELETED-ORDER' : 'REGULAR-ORDER', 1, deleted));
+  });
+  await page.goto(base + '/?case=deleted-read-revocation#/admin/orders');
+  const regular = managementRow(page, 'REGULAR-ORDER');
+  const deleted = managementRow(page, 'DELETED-ORDER');
+  const deletedFilter = page.getByRole('button', { name: '已删除订单', exact: true });
+  await regular.waitFor();
+  await deletedFilter.click();
+  await deleted.waitFor();
+  denied = true; profileUnavailable = true;
+  await focusWorkspace(page);
+  const deniedAlert = page.getByRole('alert').filter({ hasText: '当前岗位不能查看已删除订单。' });
+  await deniedAlert.getByRole('button', { name: '重试', exact: true }).waitFor();
+  await deleted.waitFor({ state: 'detached' });
+  await deletedFilter.waitFor({ state: 'detached' });
+  await regular.waitFor();
+
+  denied = false; profileUnavailable = false;
+  await deniedAlert.getByRole('button', { name: '重试', exact: true }).click();
+  await deletedFilter.waitFor();
+  assert.equal(await deleted.count(), 0);
+  await deletedFilter.click();
+  await deleted.waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('报表只在下载仍获授权时保存迟到的文件', async t => {
+  for (const scenario of [
+    { name: '普通经营读取 403 取消汇总 XLSX', denial: 'FORBIDDEN', message: '当前账号不能执行此操作。' },
+    { name: '仅撤回导出权限取消普通 ZIP', removed: 'ORDER_EXPORT', zip: true },
+    { name: '已删读取 403 取消已删 ZIP', denial: 'ORDER_DELETED_FORBIDDEN', message: '当前岗位不能查看已删除订单。', deleted: true, zip: true },
+    { name: '仅撤回已删读取权限后普通慢速 ZIP 仍可下载', removed: 'ORDER_DELETED_READ', zip: true, saves: true },
+  ]) {
+    await t.test(scenario.name, async t => {
+      const { context, page, model, errors } = await createOrderFixture(browser, base);
+      const profile = Promise.withResolvers();
+      t.after(async () => { profile.resolve(); await closeTestContext(context); });
+      model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_EXPORT', 'ORDER_DELETED_READ');
+      await page.clock.install();
+      let revoked = false;
+      await context.route('**/api/me', async route => {
+        // 读取已拒绝时保持资料补读未完成，证明下载无需等待其结果便停止保存。
+        if (revoked && scenario.denial) await profile.promise;
+        return ok(route, { accountId: model.account, nickname: '合成员工', jobRoles: ['FRONT_DESK'],
+          access: { permissions: model.permissions, uiCapabilities: [] } }).catch(() => {});
+      });
+      await context.route(`**${reportPath}?**`, route => {
+        const deleted = new URL(route.request().url()).searchParams.has('deleted');
+        if (revoked && scenario.denial && deleted === Boolean(scenario.deleted)) return fail(route, 403, scenario.denial);
+        return ok(route, reportPage(deleted ? 'DELETED-ORDER' : 'REGULAR-ORDER', 1, deleted));
+      });
+      const exportPath = `${reportPath}/${scenario.zip ? 'exports/zip' : 'export'}`;
+      await context.route(url => url.pathname === exportPath, route => route.fulfill({
+        contentType: scenario.zip ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        body: 'synthetic download',
+      }));
+      await page.addInitScript(path => {
+        const blob = Response.prototype.blob;
+        Response.prototype.blob = async function () {
+          const file = await blob.call(this);
+          // 在文件字节已读入后暂停，模拟取消信号无法阻止的迟到完成。
+          if (this.url && new URL(this.url).pathname === path) await new Promise(resolve => { window.finishReportExport = resolve; });
+          return file;
+        };
+      }, exportPath);
+
+      await page.goto(base + '/?case=report-export-revocation#/admin/orders');
+      const regular = managementRow(page, 'REGULAR-ORDER');
+      const deletedShortcut = page.getByRole('button', { name: '已删除订单', exact: true });
+      await regular.waitFor();
+      if (scenario.deleted) { await deletedShortcut.click(); await managementRow(page, 'DELETED-ORDER').waitFor(); }
+      const exportButton = page.getByRole('button', { name: scenario.zip ? '导出逐单 Excel ZIP' : '导出统计汇总 Excel', exact: true });
+      const logout = page.getByRole('button', { name: '退出登录', exact: true });
+      const saved = page.getByText('文件已交给浏览器下载，请在下载记录中确认保存。', { exact: true });
+      const downloads = [];
+      page.on('download', file => downloads.push(file));
+      await exportButton.click();
+      await page.waitForFunction(() => typeof window.finishReportExport === 'function');
+      assert.equal(await logout.isDisabled(), true);
+
+      revoked = true;
+      model.permissions = model.permissions.filter(permission => permission !== scenario.removed);
+      await focusWorkspace(page);
+      if (scenario.denial) await page.getByRole('alert').filter({ hasText: scenario.message }).waitFor();
+      else if (scenario.removed === 'ORDER_EXPORT') await page.getByText('逐单导出最多 100 单，每单一份 Excel。').waitFor({ state: 'detached' });
+      else await deletedShortcut.waitFor({ state: 'detached' });
+      if (scenario.denial !== 'FORBIDDEN') await regular.waitFor();
+      if (scenario.saves) await page.clock.fastForward(31_000);
+      const download = scenario.saves ? page.waitForEvent('download') : undefined;
+      await page.evaluate(() => window.finishReportExport());
+      await page.waitForFunction(() => !document.querySelector('button[aria-label="退出登录"]').disabled);
+      if (scenario.saves) { await download; await saved.waitFor(); }
+      else { assert.equal(await saved.count(), 0); assert.equal(downloads.length, 0); }
+      assert.deepEqual(errors, []);
+    });
+  }
 });

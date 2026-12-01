@@ -13,11 +13,12 @@ public interface OrderManagementMapper {
             + " COALESCE(sum(o.total_amount_cents) FILTER (WHERE o.payment_status='PAID'),0)::text AS paid_amount_cents,"
             + " COALESCE(sum(o.total_amount_cents) FILTER (WHERE o.payment_status='UNPAID'),0)::text AS unpaid_amount_cents,"
             + " count(*) FILTER (WHERE o.total_amount_cents IS NULL) AS missing_amount_orders";
-    String SOURCE = " FROM cake_order o LEFT JOIN LATERAL (SELECT COALESCE(sum(i.quantity),0) AS quantity,"
+    String ITEM_DESCRIPTION = "i.name || ' ×' || i.quantity || CASE WHEN i.attributes->>'size' IS NULL THEN '' ELSE '（' || (i.attributes->>'size') || '）' END";
+    String ITEM_SEPARATOR = "'、'";
+    String SOURCE_START = " FROM cake_order o LEFT JOIN LATERAL (SELECT COALESCE(sum(i.quantity),0) AS quantity,"
             + " COALESCE(sum(i.quantity) FILTER (WHERE upper(i.product_type)='CAKE'),0) AS cakes,"
-            + " COALESCE(sum(i.quantity) FILTER (WHERE upper(i.product_type)='CAKE' AND cake_size_text(i.attributes) IS NULL),0) AS unknown_size,"
-            + " string_agg(i.name || ' ×' || i.quantity || CASE WHEN i.attributes->>'size' IS NULL THEN '' ELSE '（' || (i.attributes->>'size') || '）' END, '、' ORDER BY i.position NULLS LAST,i.created_at,i.id) AS products"
-            + " FROM cake_order_item i WHERE i.order_id=o.id AND NOT i.is_removed"
+            + " COALESCE(sum(i.quantity) FILTER (WHERE upper(i.product_type)='CAKE' AND cake_size_text(i.attributes) IS NULL),0) AS unknown_size,";
+    String SOURCE_END = " FROM cake_order_item i WHERE i.order_id=o.id AND NOT i.is_removed"
             + ITEM_MATCH + ") p ON TRUE WHERE "
             + "<choose><when test='filter.deleted'>o.deleted_at IS NOT NULL AND o.deleted_at &gt;= (CAST(#{filter.from} AS date)::timestamp AT TIME ZONE 'Asia/Shanghai') AND o.deleted_at &lt; (CAST(#{filter.to} AS date)::timestamp AT TIME ZONE 'Asia/Shanghai')</when>"
             + "<otherwise>o.deleted_at IS NULL</otherwise></choose> AND "
@@ -34,6 +35,8 @@ public interface OrderManagementMapper {
             + "<if test='filter.unassigned'> AND o.credited_employee_id IS NULL</if>"
             + "<if test='filter.size != null or filter.productName != null'> AND p.quantity&gt;0</if>"
             + "<if test='filter.keyword != null'> AND (position(#{filter.keyword} IN o.order_no)&gt;0 OR position(#{filter.keyword} IN o.customer_phone)&gt;0 OR position(#{filter.keyword} IN COALESCE(o.customer_name,''))&gt;0)</if>";
+    String SOURCE = SOURCE_START + " string_agg(" + ITEM_DESCRIPTION + "," + ITEM_SEPARATOR
+            + " ORDER BY i.position NULLS LAST,i.created_at,i.id) AS products" + SOURCE_END;
     @Select("<script>SELECT o.id::text AS order_id,o.order_no," + ORDER_PICKUP_DATE + " AS receive_date,o.status,o.payment_status,o.fulfillment_type,"
             + " o.customer_phone AS phone,o.customer_name,o.credited_employee_number AS employee_number,o.credited_employee_name AS employee_name,"
             + " o.created_by::text,o.total_amount_cents,p.quantity AS matching_quantity,p.cakes AS cake_quantity,p.products,"
@@ -57,12 +60,33 @@ public interface OrderManagementMapper {
             + " count(*) AS order_count,COALESCE(sum(p.quantity),0) AS matching_quantity,COALESCE(sum(p.cakes),0) AS cake_quantity,"
             + AMOUNTS + SOURCE + " GROUP BY o.credited_employee_id ORDER BY employee_number NULLS LAST,o.credited_employee_id</script>")
     List<EmployeeSummary> employees(@Param("filter") Filter filter);
-    @Select("<script>SELECT selected.order_no,i.name,i.product_type,i.quantity::bigint AS quantity,cake_size_text(i.attributes) AS size,"
+    // Match Java String.isBlank() so discarded historical specifications consume no report budget or JDBC payload.
+    String JAVA_WHITESPACE = "U&amp;'\\0009\\000A\\000B\\000C\\000D\\001C\\001D\\001E\\001F\\0020\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2008\\2009\\200A\\2028\\2029\\205F\\3000'";
+    String REPORT_PRODUCT_COLUMNS = "SELECT selected.order_no,i.name,i.product_type,i.quantity::bigint AS quantity,cake_size_text(i.attributes) AS size,"
             + " CASE WHEN upper(i.product_type)='CAKE' THEN COALESCE(NULLIF(regexp_replace(i.attributes->>'flavor','^[[:space:]]+|[[:space:]]+$','','g'),''),'原味奶油') ELSE i.attributes->>'flavor' END AS flavor,"
             + " CASE WHEN upper(i.product_type)='CAKE' THEN COALESCE(NULLIF(regexp_replace(i.attributes->>'base','^[[:space:]]+|[[:space:]]+$','','g'),''),'原味') ELSE i.attributes->>'base' END AS base,"
             + " CASE WHEN upper(i.product_type)='CAKE' THEN COALESCE(NULLIF(regexp_replace(i.attributes->>'filling','^[[:space:]]+|[[:space:]]+$','','g'),''),'芒果') ELSE i.attributes->>'filling' END AS filling,"
-            + " i.attributes->>'message' AS message,i.attributes->>'requirements' AS requirements,i.attributes->>'specification' AS specification,i.unit_price_cents,i.member_price_cents"
-            + " FROM (SELECT o.id,o.order_no," + ORDER_PICKUP_DATE + " AS requested_receive_date" + SOURCE + ") selected JOIN cake_order_item i ON i.order_id=selected.id"
-            + " WHERE NOT i.is_removed" + ITEM_MATCH + " ORDER BY selected.requested_receive_date,selected.order_no,i.position NULLS LAST,i.created_at,i.id LIMIT #{limit}</script>")
+            + " i.attributes->>'message' AS message,i.attributes->>'requirements' AS requirements,"
+            + " CASE WHEN btrim(i.attributes->>'specification'," + JAVA_WHITESPACE + ")!='' THEN i.attributes->>'specification' END AS specification,"
+            + " i.unit_price_cents,i.member_price_cents";
+    String REPORT_PRODUCT_SOURCE = " FROM (SELECT o.id,o.order_no," + ORDER_PICKUP_DATE + " AS requested_receive_date" + SOURCE
+            + ") selected JOIN cake_order_item i ON i.order_id=selected.id WHERE NOT i.is_removed" + ITEM_MATCH;
+    @Select("<script>SELECT COALESCE(sum(p.text_bytes),0)" + SOURCE_START
+            + " COALESCE(sum(octet_length(convert_to(" + ITEM_DESCRIPTION + ",'UTF8'))),0)"
+            + " + GREATEST(count(*)-1,0) * octet_length(convert_to(" + ITEM_SEPARATOR + ",'UTF8')) AS text_bytes" + SOURCE_END + "</script>")
+    long reportOrderTextBytes(@Param("filter") Filter filter);
+    // Multiplication by the scale-2 numeric literal matches BigDecimal.valueOf(cents, 2).toPlainString().
+    @Select("<script>SELECT count(*) AS product_count,COALESCE(sum("
+            + " COALESCE(octet_length(convert_to(name,'UTF8')),0) + COALESCE(octet_length(convert_to(size,'UTF8')),0)"
+            + " + COALESCE(octet_length(convert_to(flavor,'UTF8')),0) + COALESCE(octet_length(convert_to(base,'UTF8')),0)"
+            + " + COALESCE(octet_length(convert_to(filling,'UTF8')),0) + COALESCE(octet_length(convert_to(message,'UTF8')),0)"
+            + " + COALESCE(octet_length(convert_to(requirements,'UTF8')),0) + COALESCE(octet_length(convert_to(specification,'UTF8')),0)"
+            + " + octet_length(convert_to(concat_ws(chr(10),CASE WHEN specification IS NOT NULL THEN '' END,"
+            + " CASE WHEN unit_price_cents IS NOT NULL THEN '原商品单价：' || (unit_price_cents * 0.01)::text || ' 元（仅供参考）' END,"
+            + " CASE WHEN member_price_cents IS NOT NULL THEN '原会员单价：' || (member_price_cents * 0.01)::text || ' 元（仅供参考）' END),'UTF8'))),0) AS text_bytes"
+            + " FROM (" + REPORT_PRODUCT_COLUMNS + REPORT_PRODUCT_SOURCE + " LIMIT #{limit}) details</script>")
+    ReportProductBudget reportProductBudget(@Param("filter") Filter filter, @Param("limit") int limit);
+    @Select("<script>" + REPORT_PRODUCT_COLUMNS + REPORT_PRODUCT_SOURCE
+            + " ORDER BY selected.requested_receive_date,selected.order_no,i.position NULLS LAST,i.created_at,i.id LIMIT #{limit}</script>")
     List<ProductRow> products(@Param("filter") Filter filter, @Param("limit") int limit);
 }

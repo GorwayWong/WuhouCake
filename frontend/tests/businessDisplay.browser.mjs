@@ -55,13 +55,21 @@ test('前厅详情放大时间和联系信息，隐藏制作操作并保留交�
       items: [{ itemId: crypto.randomUUID(), name: '蛋糕', productType: 'CAKE', quantity: 1, attributes: { filling: '长夹馅'.repeat(20) }, productionStatus: 'NOT_STARTED', recentNotes: [] }] };
     await page.goto(base + '/#/orders/' + orderId); await page.reload();
     const info = page.locator('.front-order-information'); await info.waitFor();
-    assert.equal(await info.locator('.detail-business-time dd').first().innerText(), '11/09 19:30');
+    const times = info.locator('.detail-business-time dd');
+    assert.deepEqual(await times.allTextContents(), ['11月9日 19:30', '11月9日 18:30']);
+    const clocks = times.locator('.detail-clock-time');
+    assert.deepEqual(await clocks.allTextContents(), ['19:30', '18:30']);
     assert.equal(await page.getByRole('checkbox', { name: '蛋糕制作完成' }).count(), 0);
     assert.equal(await page.locator('.next-step').count(), 0);
     for (const width of [320, 390, 430, 1280]) {
       await page.setViewportSize({ width, height: 1000 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      assert.equal(await info.locator('.detail-business-time dd').first().evaluate(el => getComputedStyle(el).fontSize), '20px');
+      const sizes = await clocks.evaluateAll(elements => elements.map(clock => [
+        parseFloat(getComputedStyle(clock).fontSize), parseFloat(getComputedStyle(clock.previousElementSibling).fontSize),
+      ]));
+      const expectedClockSize = width === 1280 ? 28 : 24;
+      assert.deepEqual(sizes.map(([clockSize]) => clockSize), [expectedClockSize, expectedClockSize]);
+      assert.ok(sizes.every(([clockSize, dateSize]) => clockSize > dateSize));
       assert.equal(await info.locator('.detail-contact-phone dd').evaluate(el => getComputedStyle(el).fontSize), '18px');
       if (width === 390 && process.env.DISPLAY_SCREENSHOT_DIR) { await info.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${process.env.DISPLAY_SCREENSHOT_DIR}/business-detail-390.png` }); }
     }
