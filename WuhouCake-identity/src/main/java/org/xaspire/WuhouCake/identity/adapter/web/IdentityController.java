@@ -80,6 +80,11 @@ public class IdentityController {
     public ResponseEntity<ApiResponse<IdentityFacade.Provisioned>> reset(@PathVariable UUID id) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(identity.resetPassword(id)));
     }
+    public record RestoreRequest(@NotNull @PositiveOrZero Long expectedVersion) { }
+    @PostMapping("/api/admin/employees/{id}/restore")
+    public ApiResponse<IdentityFacade.AccountView> restore(@PathVariable UUID id, @Valid @RequestBody RestoreRequest command) {
+        return ApiResponse.success(identity.restore(id, command.expectedVersion()));
+    }
     @PostMapping("/api/admin/employees/{id}/archive")
     public ApiResponse<IdentityFacade.AccountView> archive(@PathVariable UUID id) { return ApiResponse.success(identity.archive(id)); }
     @PatchMapping("/api/admin/employees/{id}/password")

@@ -158,8 +158,20 @@ test('回到工作台补读一次，健康推送仍收到备注并保留正在�
     assert.equal(reads - before, 1);
     assert.equal(await page.evaluate(() => window.testStream.connections), 1);
     await page.evaluate(orderId => window.testStream.publish('order.changed', { orderId, changeType: 'NOTE', version: 1 }), orderId);
-    await page.getByLabel('订单更新，1 张订单待查看').click();
-    await page.getByText('新增协作备注', { exact: false }).waitFor();
+    await page.getByLabel('订单更新，0 条未读').click();
+    await page.getByText('暂无未读新增订单。').waitFor();
+    await context.route('**/api/order-updates?*', route => {
+      const created = new URL(route.request().url()).searchParams.get('category') === 'CREATED';
+      return route.fulfill({ json: { success: true, data: { created: 1, status: 1, snapshot: '2:2:', entries: [
+        { orderId, orderNo: '1002', changeType: created ? 'CREATED' : 'ORDER_PRODUCTION_CHANGED',
+          version: created ? 0 : 1, receivedAt: new Date().toISOString(), deleted: false },
+      ] } } });
+    });
+    await page.evaluate(orderId => window.testStream.publish('order.changed', { orderId, changeType: 'ORDER_PRODUCTION_CHANGED', version: 1 }), orderId);
+    await page.getByLabel('订单更新，2 条未读').waitFor();
+    await page.getByText('#1002 · 新订单').waitFor();
+    await page.getByRole('button', { name: '状态修改 1' }).click();
+    await page.getByText('#1002 · 制作进度已更新').waitFor();
     assert.equal(await page.locator('#edit-phone').inputValue(), '13700002222');
   } finally { await context.close(); }
 });

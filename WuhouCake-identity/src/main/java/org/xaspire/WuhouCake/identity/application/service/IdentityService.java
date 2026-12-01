@@ -211,6 +211,23 @@ public class IdentityService implements IdentityFacade {
         return view(changed);
     }
     @Override @Transactional
+    public AccountView restore(UUID id, long expectedVersion) {
+        accounts.lockAdministratorLifecycle();
+        var actor = administrator();
+        var account = accounts.lock(id).orElseThrow(() -> new IdentityFailure("NOT_FOUND"));
+        if (expectedVersion != account.version()) throw new IdentityFailure("CONCURRENT_MODIFICATION");
+        var changed = account.restore(clock.instant());
+        if (changed != account) {
+            accounts.update(changed);
+            accountChange("identity.account_restored", actor, account, changed);
+        }
+        return view(changed);
+    }
+    @Override
+    public java.util.List<UUID> orderNotificationRecipients() {
+        return accounts.activeReaders(accessPolicy.orderReaderRoles());
+    }
+    @Override @Transactional
     public AccountView archive(UUID id) {
         accounts.lockAdministratorLifecycle();
         var actor = administrator();

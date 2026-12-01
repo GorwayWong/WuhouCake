@@ -50,6 +50,39 @@ class WorkflowManagementIT {
     }
     @AfterAll void cleanup() { reset(operations, orderActivities, management, creations); clearRedis(); jdbc.execute("DROP SCHEMA " + SCHEMA + " CASCADE"); }
     private void clearRedis() { var keys = redis.keys(NAMESPACE + ":*"); if (keys != null && !keys.isEmpty()) redis.delete(keys); }
+    @Test void inboxTracksCategoriesPerReaderAcrossSessionsAndRestore() throws Exception {
+        String list = "/api/order-updates?category=";
+        var second = new Browser();
+        second.login("B001", PASSWORD);
+        var order = a.data("POST", "/api/orders", create(a.id));
+        String id = order.path("orderId").asText();
+        assertEquals(0, a.data("GET", list + "CREATED", null).path("created").asInt());
+        var first = b.data("GET", list + "CREATED", null);
+        assertEquals(id, first.at("/entries/0/orderId").asText());
+        a.data("PATCH", "/api/orders/" + id + "/payment-status", Map.of("expectedVersion", 0, "paymentStatus", "PAID"));
+        var status = b.data("GET", list + "STATUS", null);
+        assertEquals(1, status.path("created").asInt());
+        assertEquals(1, status.path("status").asInt());
+        a.data("POST", "/api/orders/" + id + "/cancel", Map.of("expectedVersion", 1, "reason", "测试取消"));
+        second.data("POST", "/api/order-updates/read-category", Map.of("category", "STATUS", "snapshot", status.path("snapshot").asText()));
+        second.data("POST", "/api/order-updates/read", Map.of("category", "CREATED", "orderId", id, "version", 0));
+        var latest = b.data("GET", list + "STATUS", null);
+        assertEquals(0, latest.path("created").asInt());
+        assertEquals(1, latest.path("status").asInt());
+        assertEquals("ORDER_CANCELLED", latest.at("/entries/0/changeType").asText());
+        b.data("POST", "/api/order-updates/read-category", Map.of("category", "STATUS", "snapshot", latest.path("snapshot").asText()));
+        assertEquals(0, second.data("GET", list + "STATUS", null).path("status").asInt());
+        String employee = "/api/admin/employees/" + b.id;
+        var archived = admin.data("POST", employee + "/archive", null);
+        var restore = Map.of("expectedVersion", archived.path("version").asLong());
+        assertEquals(403, a.raw("POST", employee + "/restore", restore).statusCode());
+        assertEquals("ACTIVE", admin.data("POST", employee + "/restore", restore).path("status").asText());
+        assertEquals(409, admin.raw("POST", employee + "/restore", restore).statusCode());
+        assertEquals(401, second.raw("GET", "/api/me", null).statusCode());
+        second.login("B001", PASSWORD);
+        assertEquals(b.id, second.id);
+    }
+
     @Test void managementReceiveFilterAndExportsUseHistoricalPickupDatesWithFallbacks() throws Exception {
         var created = a.data("POST", "/api/orders", create(a.id)); String id = created.path("orderId").asText();
         jdbc.update("UPDATE cake_order SET planned_handoff_at='2026-11-03T16:30:00Z' WHERE id=?::uuid", id);
@@ -720,6 +753,8 @@ class WorkflowManagementIT {
             assertEquals(production, detail.path("totalAmountCents").isNull());
             assertEquals("2026-10-17", detail.at("/fulfillment/requestedReceiveDate").asText());
             if (production) {
+                assertEquals(1, a.data("GET", search(""), null).at("/totals/orderCount").asInt());
+                assertEquals(403, a.raw("GET", search("").replace("orders?", "orders/export?"), null).statusCode());
                 assertEquals(403, a.raw("POST", "/api/orders/" + id + "/delete", Map.of("expectedVersion", 0, "reason", "越权")).statusCode());
                 var updated = a.data("POST", "/api/orders/" + id + "/production-actions", Map.of("expectedVersion", detail.path("version").asLong(), "action", "COMPLETE_BASE"));
                 assertEquals("13900000000", updated.at("/customer/phone").asText()); assertTrue(updated.at("/customer/customerName").isNull());

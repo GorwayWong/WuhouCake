@@ -24,6 +24,9 @@ import org.xaspire.WuhouCake.shared.json.JsonCodec;
 @Configuration(proxyBeanMethods = false)
 @MapperScan(basePackageClasses = OrderMapper.class)
 public class OrderComposition {
+    @Bean OrderInboxService orderInboxService(OrderInbox inbox, IdentityFacade identity, ApplicationEventPublisher events) {
+        return new OrderInboxService(inbox, identity, events);
+    }
     @Bean OrderPackages orderPackages(org.xaspire.WuhouCake.order.infrastructure.persistence.mapper.OrderPackageMapper mapper, JsonCodec json) { return new PostgresOrderPackages(mapper, json); }
     @Bean OrderPackageService orderPackageService(OrderPackages packages, IdGenerator ids, Clock clock, IdentityFacade identity, AuditFacade audit, JsonCodec json, ApplicationEventPublisher events, OrderImageValidator validator, PlatformTransactionManager transactions) { return new OrderPackageService(packages, ids, clock, identity, audit, json, events, validator, new TransactionTemplate(transactions)); }
     @Bean OrderCreations orderCreations(org.xaspire.WuhouCake.order.infrastructure.persistence.mapper.OrderCreationMapper mapper) { return new PostgresOrderCreations(mapper); }

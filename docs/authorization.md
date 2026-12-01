@@ -25,7 +25,7 @@
 | --- | --- | --- |
 | `ORDER_WORKBENCH` | 日历、工作台、订单查看 | `ORDER_READ` |
 | `ORDER_ENTRY` | 新建订单 | `ORDER_CREATE`、`ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ` |
-| `ORDER_MANAGEMENT` | 订单查询与统计 | `ORDER_MANAGEMENT_READ`、`ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_BUSINESS_DETAILS_READ` |
+| `ORDER_MANAGEMENT` | 订单查询与统计 | `ORDER_REPORT_VIEW` 或以下组合： `ORDER_MANAGEMENT_READ`、`ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_BUSINESS_DETAILS_READ` |
 | `ORDER_CUSTOMER_DETAILS` | 客户信息 | `ORDER_CUSTOMER_READ` |
 | `ORDER_BUSINESS_DETAILS` | 下单时间和下单员工等业务资料 | `ORDER_BUSINESS_DETAILS_READ` |
 | `ORDER_AMOUNTS` | 金额与付款状态 | `ORDER_AMOUNT_READ` |
@@ -58,6 +58,7 @@
 | `ORDER_AMOUNT_READ` | 订单金额、商品价格、会员价和付款状态 |
 | `ORDER_BUSINESS_DETAILS_READ` | 订单及商品创建时间、订单创建者、确认时间和下单员工归属 |
 | `ORDER_ACTIVITY_READ` | 完整订单活动记录；另需 `ORDER_READ` 及客户、金额、业务资料读取权限 |
+| `ORDER_REPORT_VIEW` | 在线订单查询与统计，默认授予制作组 |
 | `ORDER_MANAGEMENT_READ` | 订单查询与统计；另需客户、金额、业务资料读取权限 |
 | `ORDER_EXPORT` | 单笔 XLSX、批量 ZIP，另需客户、金额、业务资料读取权限。单笔 XLSX 还需店长岗位，查询结果导出还需 `ORDER_MANAGEMENT_READ` |
 | `CUSTOMER_SUBMISSION_PROCESS` | 客户填单查询、核对、删除；查询和保存还需两项敏感数据读取权限，确认转单还需 `ORDER_CREATE` |
@@ -72,7 +73,7 @@
 
 ## 岗位权限配置
 
-未配置时，店长具有完整订单资料读取、订单业务操作和已删除查询权限；前厅主管、前厅店员及旧前厅岗位均可从工作台进入“订单查询与统计”，按条件查看全店订单明细和汇总。这些岗位保留资料读取、录单、付款、取消、交接和已删除查询权限，默认不授予 `ORDER_PRODUCTION_UPDATE`，不能推进或回退工序、修改商品备齐或恢复已取消订单。兼任制作或店长时按权限并集计算，显式岗位权限覆盖机制保持不变；删除订单仅授予店长 `STORE_MANAGER`，旧 `MANAGER` 不自动视为店长。裱花主管、裱花师、烘焙师沿用制作组操作权限，但不授予 `ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_PAYMENT_UPDATE`、`ORDER_BUSINESS_DETAILS_READ`、`ORDER_DELETE`、`ORDER_DELETED_READ`。制作组默认通过 `ORDER_PHONE_READ` 读取客户手机号，通过 `ORDER_ORDERING_DETAILS_READ` 读取订购人姓名及下单渠道。客户姓名、会员手机号、配送地址、金额与其他经营资料仍需各自权限。付款汇总、完整活动日志、财务查询和导出仍要求相关完整数据权限。兼任前厅或店长时取权限并集。
+未配置时，店长具有完整订单资料读取、订单业务操作和已删除查询权限；前厅主管、前厅店员及旧前厅岗位均可从工作台进入“订单查询与统计”，按条件查看全店订单明细和汇总。这些岗位保留资料读取、录单、付款、取消、交接和已删除查询权限，默认不授予 `ORDER_PRODUCTION_UPDATE`，不能推进或回退工序、修改商品备齐或恢复已取消订单。兼任制作或店长时按权限并集计算，显式岗位权限覆盖机制保持不变；删除订单仅授予店长 `STORE_MANAGER`，旧 `MANAGER` 不自动视为店长。裱花主管、裱花师、烘焙师沿用制作组操作权限，但不授予 `ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_PAYMENT_UPDATE`、`ORDER_BUSINESS_DETAILS_READ`、`ORDER_DELETE`、`ORDER_DELETED_READ`。制作组默认通过 `ORDER_PHONE_READ` 读取客户手机号，通过 `ORDER_ORDERING_DETAILS_READ` 读取订购人姓名及下单渠道。客户姓名、会员手机号、配送地址、金额与其他经营资料仍需各自权限。制作组（含旧糕点师）默认具有 `ORDER_REPORT_VIEW`，可在线查询全店订单、客户、收付款和员工业绩。订单详情、完整活动日志、报表下载和已删除订单分别校验对应权限。兼任前厅或店长时取权限并集。
 
 制作人员可以通过 `GET /api/orders/{id}/notes` 阅读工作备注。此接口只返回 `NOTE`，忽略其他活动类型参数，需要 `ORDER_READ`；不返回订单创建或字段修改快照。制作、备注、图片等写操作仍使用各自操作权限。
 

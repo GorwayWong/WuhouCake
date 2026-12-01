@@ -34,7 +34,8 @@ function OrderPagination({ total, page, busy, onPage, bottom = false }: {
     <span className="page-count">第 {state.current} / {state.last} 页</span>
   </nav>;
 }
-export function AdminOrders({ initialView, onViewChange, onOpenOrder, onWritingChange }: {
+export function AdminOrders({ canExport, canReadDeleted, initialView, onViewChange, onOpenOrder, onWritingChange }: {
+  canExport: boolean; canReadDeleted: boolean;
   initialView?: ManagementView | null; onViewChange: (view: ManagementView) => void; onOpenOrder: (id: string) => void; onWritingChange: (pending: boolean) => void;
 }) {
   const [draft, setDraft] = useState<ManagementDraft>(() => initialView?.draft || defaultManagementDraft(today()));
@@ -105,7 +106,7 @@ export function AdminOrders({ initialView, onViewChange, onOpenOrder, onWritingC
     finally { if (active.current === controller) { active.current = null; setBusy(false); onWritingChange(false); } }
   }
   return <div className="management-page"><div className="page-heading"><div><h1>订单查询与统计</h1></div></div>
-    <div className="actions" aria-label="快捷查询"><button type="button" className="secondary" disabled={busy} onClick={preset}>今天录入</button><button type="button" className="secondary" disabled={busy} aria-pressed={Boolean(applied.deleted)} onClick={() => { const date = today(), next = { ...defaultManagementDraft(date), from: shiftDate(date, -29), deleted: true, includeCancelled: true }; setDraft(next); setApplied(next); setPage(1); setValidation(''); setNotice(''); }}>已删除订单</button>{applied.deleted && <button type="button" className="secondary" disabled={busy} onClick={() => { const next = defaultManagementDraft(today()); setDraft(next); setApplied(next); setPage(1); setValidation(''); }}>返回正常订单</button>}</div>
+    <div className="actions" aria-label="快捷查询"><button type="button" className="secondary" disabled={busy} onClick={preset}>今天录入</button>{canReadDeleted && <button type="button" className="secondary" disabled={busy} aria-pressed={Boolean(applied.deleted)} onClick={() => { const date = today(), next = { ...defaultManagementDraft(date), from: shiftDate(date, -29), deleted: true, includeCancelled: true }; setDraft(next); setApplied(next); setPage(1); setValidation(''); setNotice(''); }}>已删除订单</button>}{applied.deleted && <button type="button" className="secondary" disabled={busy} onClick={() => { const next = defaultManagementDraft(today()); setDraft(next); setApplied(next); setPage(1); setValidation(''); }}>返回正常订单</button>}</div>
     {applied.deleted && <p className="notice" role="status">按删除日期查询已删除订单。恢复前仅可查看，不参与经营统计。</p>}
     <div className="actions history-unpaid-action"><button type="button" className="secondary" aria-pressed={Boolean(applied.allUnpaid)} disabled={busy} onClick={() => { const next = { ...defaultManagementDraft(today()), allUnpaid: true }; setDraft(next); setApplied(next); setPage(1); setValidation(''); setFiltersOpen(false); }}>所有历史未付款</button><button type="button" className="secondary" disabled={busy} onClick={clearFilters}>清除筛选</button><button type="button" className="text-button" aria-expanded={filtersOpen} aria-controls="management-advanced-filters" onClick={() => setFiltersOpen(value => !value)}>{filtersOpen ? '收起筛选' : '展开筛选条件'}</button></div>
     <section className="panel" id="management-advanced-filters" hidden={!filtersOpen}><form onSubmit={event => { event.preventDefault(); try { managementQuery(draft); setApplied({ ...draft }); setPage(1); setValidation(''); setNotice(''); if (!modified) void query.refetch(); } catch (error) { setValidation((error as Error).message); } }}>
@@ -124,7 +125,7 @@ export function AdminOrders({ initialView, onViewChange, onOpenOrder, onWritingC
       {validation && <p role="alert" className="field-error">{validation}</p>}
       <div className="actions"><button className="primary" disabled={busy}>查询</button></div>
     </form></section>
-    <div className="actions management-exports">{!applied.deleted && <button type="button" className="secondary" disabled={busy || query.isFetching || Boolean(query.error) || modified} onClick={() => void download('summary')}>{busy ? '正在生成…' : '导出统计汇总 Excel'}</button>}<button type="button" className="secondary" disabled={busy || query.isFetching || Boolean(query.error) || modified} onClick={() => void download('zip')}>{busy ? '正在生成，请稍候…' : '导出逐单 Excel ZIP'}</button><span className="form-help">逐单导出最多 100 单，每单一份 Excel。</span></div>
+    {canExport && <div className="actions management-exports">{!applied.deleted && <button type="button" className="secondary" disabled={busy || query.isFetching || Boolean(query.error) || modified} onClick={() => void download('summary')}>{busy ? '正在生成…' : '导出统计汇总 Excel'}</button>}<button type="button" className="secondary" disabled={busy || query.isFetching || Boolean(query.error) || modified} onClick={() => void download('zip')}>{busy ? '正在生成，请稍候…' : '导出逐单 Excel ZIP'}</button><span className="form-help">逐单导出最多 100 单，每单一份 Excel。</span></div>}
     {modified && <p className="notice" role="status">筛选已修改，查询后生效</p>}
     <ErrorNotice error={query.error} retry={() => void query.refetch()} /><ErrorNotice error={downloadError} />{notice && <p className="notice success" role="status">{notice}</p>}
     {query.isPending || outsidePage ? <Loading /> : query.data && <>{!applied.deleted && <><dl className="report-totals"><div><dt>匹配订单</dt><dd>{query.data.totals.orderCount} 单</dd></div><div><dt>订单总额</dt><dd>¥{exactYuan(query.data.totals.totalAmountCents)}</dd></div></dl>

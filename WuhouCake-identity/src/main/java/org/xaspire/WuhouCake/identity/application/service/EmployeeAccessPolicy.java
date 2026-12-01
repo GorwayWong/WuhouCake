@@ -25,6 +25,7 @@ public final class EmployeeAccessPolicy {
             boolean production = Set.of(JobRole.PASTRY_CHEF, JobRole.PASTRY_SUPERVISOR, JobRole.DECORATOR, JobRole.BAKER).contains(role);
             boolean manager = role == JobRole.MANAGER || role == JobRole.STORE_MANAGER;
             if (production) {
+                permissions.add(ORDER_REPORT_VIEW);
                 permissions.add(ORDER_ORDERING_DETAILS_READ);
                 permissions.removeAll(Set.of(ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_BUSINESS_DETAILS_READ, ORDER_PAYMENT_UPDATE));
             }
@@ -62,6 +63,12 @@ public final class EmployeeAccessPolicy {
             permissions.add(AUDIT_READ);
         }
         return EmployeeAccess.of(permissions);
+    }
+
+    public Set<JobRole> orderReaderRoles() {
+        var roles = EnumSet.noneOf(JobRole.class);
+        grants.forEach((role, permissions) -> { if (permissions.contains(ORDER_READ)) roles.add(role); });
+        return roles;
     }
 
     /** Entry ownership is a job qualification and does not depend on an owner's login session. */

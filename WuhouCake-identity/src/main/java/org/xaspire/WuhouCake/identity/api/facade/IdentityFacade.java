@@ -45,6 +45,8 @@ public interface IdentityFacade {
     Page<AccountView> employees(Search query);
     Provisioned resetPassword(UUID accountId);
     AccountView setEmployeePassword(UUID accountId, long expectedVersion, String newPassword);
+    List<UUID> orderNotificationRecipients();
+    AccountView restore(UUID id, long expectedVersion);
     AccountView archive(UUID accountId);
     AccountView reviseEmployee(UUID accountId, Profile command);
     List<EmployeeOption> employeeOptions(boolean includeArchived);

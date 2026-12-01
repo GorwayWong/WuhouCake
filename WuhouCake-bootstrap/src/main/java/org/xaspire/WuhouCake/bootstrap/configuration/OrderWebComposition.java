@@ -42,5 +42,6 @@ public class OrderWebComposition {
         io.micrometer.core.instrument.FunctionCounter.builder("wuhou.sse.queue.overflows", streams, OrderStreams::overflowCount).register(metrics);
         return streams;
     }
+    @Bean OrderInboxController orderInboxController(org.xaspire.WuhouCake.order.application.service.OrderInboxService service) { return new OrderInboxController(service); }
     @Bean OrderStreamController orderStreamController(OrderStreams streams, IdentityFacade identity) { return new OrderStreamController(streams, identity); }
 }

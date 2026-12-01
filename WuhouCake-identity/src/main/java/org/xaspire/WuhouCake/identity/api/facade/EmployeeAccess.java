@@ -15,7 +15,7 @@ public record EmployeeAccess(Set<Permission> permissions, Set<UiCapability> uiCa
         ORDER_PAYMENT_UPDATE, ORDER_PRODUCTION_UPDATE, ORDER_FULFILLMENT_UPDATE,
         ORDER_NOTE_CREATE, ORDER_IMAGE_UPLOAD, ORDER_IMAGE_DELETE,
         ORDER_CUSTOMER_READ, ORDER_PHONE_READ, ORDER_ORDERING_DETAILS_READ, ORDER_AMOUNT_READ, ORDER_BUSINESS_DETAILS_READ, ORDER_ACTIVITY_READ,
-        ORDER_MANAGEMENT_READ, ORDER_EXPORT,
+        ORDER_MANAGEMENT_READ, ORDER_REPORT_VIEW, ORDER_EXPORT,
         CUSTOMER_SUBMISSION_PROCESS, CUSTOMER_ENTRY_MANAGE, CUSTOMER_ENTRY_MANAGE_ALL,
         EMPLOYEE_DIRECTORY_READ, EMPLOYEE_MANAGE, AUDIT_READ;
 
@@ -46,6 +46,7 @@ public record EmployeeAccess(Set<Permission> permissions, Set<UiCapability> uiCa
         for (var capability : UiCapability.values()) {
             if (permissions.containsAll(capability.required)) capabilities.add(capability);
         }
+        if (permissions.contains(Permission.ORDER_REPORT_VIEW)) capabilities.add(UiCapability.ORDER_MANAGEMENT);
         return new EmployeeAccess(permissions, capabilities);
     }
 

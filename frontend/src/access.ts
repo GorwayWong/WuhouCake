@@ -16,7 +16,7 @@ export function orderAccess(account: Pick<Account, 'access'> | undefined) {
     productionView: hasPermissions(account, 'ORDER_READ') && !business,
     history: hasPermissions(account, 'ORDER_READ', 'ORDER_ACTIVITY_READ', 'ORDER_CUSTOMER_READ', 'ORDER_AMOUNT_READ', 'ORDER_BUSINESS_DETAILS_READ'),
     export: hasPermissions(account, 'ORDER_EXPORT', 'ORDER_CUSTOMER_READ', 'ORDER_AMOUNT_READ', 'ORDER_BUSINESS_DETAILS_READ'),
-    management: hasPermissions(account, 'ORDER_MANAGEMENT_READ', 'ORDER_CUSTOMER_READ', 'ORDER_AMOUNT_READ', 'ORDER_BUSINESS_DETAILS_READ'),
+    management: hasPermissions(account, 'ORDER_REPORT_VIEW') || hasPermissions(account, 'ORDER_MANAGEMENT_READ', 'ORDER_CUSTOMER_READ', 'ORDER_AMOUNT_READ', 'ORDER_BUSINESS_DETAILS_READ'),
     entry: hasPermissions(account, 'ORDER_CREATE', 'ORDER_CUSTOMER_READ', 'ORDER_AMOUNT_READ'),
     submissions: hasPermissions(account, 'CUSTOMER_SUBMISSION_PROCESS', 'ORDER_CUSTOMER_READ', 'ORDER_AMOUNT_READ'),
   };

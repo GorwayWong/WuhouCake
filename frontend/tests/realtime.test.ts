@@ -2,8 +2,7 @@ import { testJwt } from './testJwt.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isCancelledError, QueryClient, QueryObserver } from '@tanstack/react-query';
-import { collectUpdate, connectOrders, receiveEvent } from '../src/realtime.ts';
-import type { OrderUpdate } from '../src/realtime.ts';
+import { connectOrders, receiveEvent } from '../src/realtime.ts';
 import { api, session, forgetSession, ApiError } from '../src/api.ts';
 
 const waitFor = async (condition: () => boolean) => {
@@ -57,13 +56,6 @@ test('无人查看的在途读取结束后保留失效标记，不额外请求',
     await waitFor(() => client.getQueryState(key)?.isInvalidated === true && client.isFetching() === 0);
     assert.equal(reads, 1);
   } finally { data.resolve(1); client.clear(); }
-});
-test('旧版本通知不覆盖新动作与时间，同版本备注仍可替换提示', () => {
-  const newer: OrderUpdate = { orderId: 'a', version: 8, changeType: 'ORDER_CANCELLED', receivedAt: 100 };
-  const older = { ...newer, version: 7, changeType: 'ORDER_INFORMATION_CHANGED', receivedAt: 200 };
-  assert.deepEqual(collectUpdate([newer], older), [newer]);
-  const note = { ...newer, changeType: 'NOTE', receivedAt: 300 };
-  assert.deepEqual(collectUpdate([newer], note), [note]);
 });
 test('连续通知不取消首读，每轮合并一次补读并刷新跨日订单与同版本备注', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -147,14 +139,14 @@ test('多个组件共用一次订单补读，禁用查询不发请求', async ()
 });
 test('套餐通知刷新所有搜索分页，不触碰订单数据或产生订单通知', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
-  const reads = [0, 0, 0]; let notifications = 0;
-  const keys = [['order-packages', 'keyword=蛋糕&page=1'], ['order-packages', 'page=2'], ['order', 'saved-order', 'detail']];
+  const reads = [0, 0, 0, 0];
+  const keys = [['order-packages', 'keyword=蛋糕&page=1'], ['order-packages', 'page=2'], ['order', 'saved-order', 'detail'], ['order-inbox', 'employee']];
   const stops = keys.map((queryKey, index) => new QueryObserver(client, { queryKey, queryFn: async () => ++reads[index] }).subscribe(() => {}));
   try {
     await waitFor(() => reads.every(value => value === 1) && client.isFetching() === 0);
-    receiveEvent(client, { event: 'package.changed', data: JSON.stringify({ packageId: '00000000-0000-4000-8000-000000000001', version: 2, deleted: true }) }, () => notifications++);
+    receiveEvent(client, { event: 'package.changed', data: JSON.stringify({ packageId: '00000000-0000-4000-8000-000000000001', version: 2, deleted: true }) });
     await waitFor(() => reads[0] === 2 && reads[1] === 2 && client.isFetching() === 0);
-    assert.equal(reads[2], 1); assert.equal(notifications, 0);
+    assert.equal(reads[2], 1); assert.equal(reads[3], 1);
     receiveEvent(client, { event: 'order.changed', data: JSON.stringify({ orderId: 'saved-order', changeType: 'NOTE', version: 1 }) });
     await waitFor(() => reads[2] === 2 && client.isFetching() === 0);
     assert.equal(reads[0], 2); assert.equal(reads[1], 2);
@@ -197,19 +189,16 @@ test('变更通知取消目标套餐的在途带入读取，其他套餐读取�
     resolveA('迟到的已删除套餐'); resolveB('其他套餐'); assert.equal(await b, '其他套餐');
   } finally { resolveA('cleanup'); resolveB('cleanup'); client.clear(); }
 });
-test('站内更新保留同版本备注，合并同一订单、限制数量，坏事件只同步不产生可点击通知', () => {
-  const client = new QueryClient(); let updates: OrderUpdate[] = [];
-  const notify = (change: OrderUpdate) => { updates = collectUpdate(updates, change); };
-  const id = '00000000-0000-4000-8000-000000000001';
-  client.setQueryData(['order', id, 'detail'], { orderNo: '0000001' });
-  for (const changeType of ['NOTE', 'NOTE', 'IMAGE_ADDED']) receiveEvent(client, { event: 'order.changed', data: JSON.stringify({ orderId: id, changeType, version: 0 }) }, notify);
-  assert.equal(updates.length, 1); assert.equal(updates[0].changeType, 'IMAGE_ADDED'); assert.equal(updates[0].orderNo, '0000001');
-  for (const data of ['null', '{bad', JSON.stringify({ orderId: 'javascript:alert(1)', changeType: 'NOTE', version: 0 }), JSON.stringify({ orderId: id, changeType: '__proto__', version: 0 }), JSON.stringify({ orderId: id, changeType: 'NOTE', version: -1 })]) receiveEvent(client, { event: 'order.changed', data }, notify);
-  assert.equal(updates.length, 1);
-  receiveEvent(client, { event: 'order.changed', data: JSON.stringify({ orderId: id, orderNo: '0000002', changeType: 'NOTE', version: 0 }) }, notify);
-  assert.equal(updates[0].orderNo, '0000002');
-  for (let n = 2; n < 30; n++) notify({ orderId: String(n), changeType: 'NOTE', version: 0, receivedAt: n });
-  assert.equal(updates.length, 20); assert.equal(updates[0].orderId, '29'); client.clear();
+test('未读变化重新读取服务端数量，独立于订单详情', async () => {
+  const client = new QueryClient();
+  let reads = 0;
+  const observer = new QueryObserver(client, { queryKey: ['order-inbox', 'employee', 'STATUS', 1], queryFn: async () => ++reads });
+  const stop = observer.subscribe(() => {});
+  try {
+    await waitFor(() => reads === 1 && client.isFetching() === 0);
+    receiveEvent(client, { event: 'inbox.changed', data: '{}' });
+    await waitFor(() => reads === 2 && client.isFetching() === 0);
+  } finally { stop(); client.clear(); }
 });
 test('相同版本 NOTE 仍刷新详情与商品备注，跨日通知重新获取整个可见范围', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -237,7 +226,7 @@ test('并发 401 只刷新一次；SSE 分块 UTF-8、断线重连与清理不�
   Object.defineProperty(globalThis, 'document', { value: documentTarget, configurable: true });
   Object.defineProperty(globalThis, 'window', { value: new EventTarget(), configurable: true });
   const initialOnline = Object.getOwnPropertyDescriptor(navigator, 'onLine');
-  const notifications: OrderUpdate[] = [];
+
   let refreshes = 0, live = 0, maxLive = 0, connections = 0, reads = 0, writes = 0;
   let controller: ReadableStreamDefaultController<Uint8Array>;
   let disconnect = () => {};
@@ -272,16 +261,13 @@ test('并发 401 只刷新一次；SSE 分块 UTF-8、断线重连与清理不�
     assert.equal(writes, 1, 'a conflicting write must not be automatically retried');
     // A reachable workbench can load even when the browser's initial status says offline.
     Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
-    stop = connectOrders(client, () => {}, change => notifications.push(change));
+    stop = connectOrders(client, () => {});
     await waitFor(() => connections === 1 && reads >= 2);
     Object.assign(documentTarget, { visibilityState: 'hidden' });
     documentTarget.dispatchEvent(new Event('visibilitychange'));
     Object.assign(documentTarget, { visibilityState: 'visible' });
     documentTarget.dispatchEvent(new Event('visibilitychange'));
     assert.equal(live, 1, 'returning to the workbench keeps the healthy stream open');
-    const noteOrderId = '11111111-1111-4111-8111-111111111111';
-    controller!.enqueue(new TextEncoder().encode(`event: order.changed\ndata: {"orderId":"${noteOrderId}","changeType":"NOTE","version":1}\n\n`));
-    await waitFor(() => notifications.some(change => change.orderId === noteOrderId && change.changeType === 'NOTE'));
     const before = reads;
     const bytes = new TextEncoder().encode('event: order.changed\ndata: {"orderId":"a","changeType":"NOTE","version":1,"text":"备注"}\n\n');
     for (const byte of bytes) controller!.enqueue(new Uint8Array([byte]));
@@ -302,8 +288,9 @@ test('并发 401 只刷新一次；SSE 分块 UTF-8、断线重连与清理不�
     await waitFor(() => connections === 4 && reads > beforeNetworkRecovery);
     assert.equal(maxLive, 1);
     assert.equal(live, 1);
-    controller!.enqueue(new TextEncoder().encode(`event: order.changed\ndata: {"orderId":"${noteOrderId}","changeType":"NOTE","version":2}\n\n`));
-    await waitFor(() => notifications.some(change => change.orderId === noteOrderId && change.version === 2));
+    const beforeNote = reads;
+    controller!.enqueue(new TextEncoder().encode(`event: order.changed\ndata: {"orderId":"a","changeType":"NOTE","version":2}\n\n`));
+    await waitFor(() => reads > beforeNote);
 
     stop(); await waitFor(() => live === 0);
     window.dispatchEvent(new Event('offline'));

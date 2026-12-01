@@ -15,6 +15,10 @@ public interface AccountMapper {
             + "<if test='nickname != null'> AND position(#{nickname} IN nickname)&gt;0</if>"
             + "<if test='status != null'> AND status=#{status}</if>"
             + "<if test='role != null'> AND EXISTS (SELECT 1 FROM identity_account_role r WHERE r.account_id=a.id AND r.role=#{role})</if>";
+    @Select("<script>SELECT a.id::text FROM identity_account a WHERE a.status='ACTIVE' AND NOT a.password_change_required"
+            + " AND EXISTS (SELECT 1 FROM identity_account_role r WHERE r.account_id=a.id AND r.role IN"
+            + " <foreach collection='roles' item='role' open='(' separator=',' close=')'>#{role}</foreach>) ORDER BY a.id</script>")
+    List<String> activeReaders(@Param("roles") List<String> roles);
     record DirectoryRow(String accountId, String employeeNumber, String nickname, String status) { }
     @Select("<script>SELECT id::text AS account_id, employee_number, nickname, status FROM identity_account"
             + "<if test='!includeArchived'> WHERE status='ACTIVE'</if> ORDER BY employee_number, id</script>")

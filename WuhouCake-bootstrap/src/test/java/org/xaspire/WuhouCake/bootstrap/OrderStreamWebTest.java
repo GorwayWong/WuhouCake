@@ -49,6 +49,7 @@ class OrderStreamWebTest {
     @Autowired ObjectMapper json;
     @MockitoBean JwtDecoder decoder;
     @MockitoBean IdentityFacade identity;
+    @MockitoBean org.xaspire.WuhouCake.order.application.service.OrderInboxService inbox;
     @MockitoBean OrderService orders;
     @MockitoBean org.xaspire.WuhouCake.order.application.service.OrderCreationService creations;
     @MockitoBean OrderQueryService queries;

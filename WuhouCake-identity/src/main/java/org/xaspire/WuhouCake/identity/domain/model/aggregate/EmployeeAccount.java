@@ -60,6 +60,10 @@ public record EmployeeAccount(UUID id, String employeeNumber, String nickname, S
         if (systemRole == SystemRole.SUPER_ADMIN && activeAdministrators <= 1) throw new IdentityFailure("LAST_ADMINISTRATOR");
         return changed(nickname, passwordHash, passwordChangeRequired, Status.ARCHIVED, credentialVersion + 1, now, now, actor);
     }
+    public EmployeeAccount restore(Instant now) {
+        if (status == Status.ACTIVE) return this;
+        return changed(nickname, passwordHash, passwordChangeRequired, Status.ACTIVE, credentialVersion, now, null, null);
+    }
     private EmployeeAccount changed(String name, String hash, boolean required, Status state, long credentials,
             Instant now, Instant archived, UUID actor) {
         return new EmployeeAccount(id, employeeNumber, name, jobRoles, systemRole, state, hash, required,

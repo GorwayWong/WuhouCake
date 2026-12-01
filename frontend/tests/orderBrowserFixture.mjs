@@ -96,6 +96,7 @@ export async function createOrderFixture(browser, base) {
     if (path === '/api/auth/csrf') return route.fulfill({ headers: { 'set-cookie': 'XSRF-TOKEN=test; Path=/' }, json: { success: true, data: { headerName: 'X-XSRF-TOKEN' } } });
     if (path === '/api/auth/refresh' || path === '/api/auth/login') return ok({ accessToken: testJwt('test', { sub: model.account }), expiresIn: 3600, passwordChangeRequired: false });
     if (path === '/api/me') return ok({ accountId: model.account, nickname: model.account, employeeNumber: 'TEST', jobRoles: ['FRONT_DESK'], access: { permissions: model.permissions, uiCapabilities: [] } });
+    if (path === '/api/order-updates') return ok({ created: 0, status: 0, entries: [], snapshot: '1:1:' });
     if (path === '/api/orders/stream') return route.fulfill({ status: 503 });
     if (path === '/api/customer-submissions/pending-count') return ok({ count: 0 });
     if (path === '/api/order-packages') return ok({ items: [], total: 0, page: 1, size: 20 });

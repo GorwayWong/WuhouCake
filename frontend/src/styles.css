@@ -2502,3 +2502,12 @@ button,a{
 
 .submission-item-images { margin-top: 16px; }
 .submission-item-images .actions { flex-wrap: wrap; align-items: center; }
+
+.order-updates .has-unread{color:#973722}
+.inbox-count{background:#ad2a20;color:white;border-radius:1em;min-width:1.6em;text-align:center;padding:2px 5px;font-size:12px}
+.inbox-categories{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.inbox-categories button{flex:1;padding:10px 4px;color:var(--muted);background:transparent;border:0;border-bottom:2px solid transparent;cursor:pointer}
+.inbox-categories button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:700}
+.updates-popover li{padding:10px 0}
+.updates-popover li span{align-items:center}
+.updates-popover li a{padding:6px;color:var(--accent)}

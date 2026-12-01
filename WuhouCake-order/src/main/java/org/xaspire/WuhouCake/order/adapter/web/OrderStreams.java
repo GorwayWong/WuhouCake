@@ -85,6 +85,11 @@ public final class OrderStreams implements AutoCloseable {
         return connection.emitter;
     }
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public synchronized void inboxRead(org.xaspire.WuhouCake.order.application.event.OrderNotice.Read event) {
+        for (var connection : connections)
+            if (connection.accountId.equals(event.accountId())) connection.enqueue(SseEmitter.event().name("inbox.changed").data(Map.of()));
+    }
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public synchronized void changed(OrderChanged event) {
         for (var connection : connections) connection.enqueue(SseEmitter.event().name("order.changed").data(event));
     }

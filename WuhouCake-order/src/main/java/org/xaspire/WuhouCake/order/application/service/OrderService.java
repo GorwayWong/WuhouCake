@@ -105,6 +105,7 @@ public class OrderService {
         if (submissionId != null) { creation.put("source", "CUSTOMER_SUBMITTED"); creation.put("submissionId", submissionId.toString()); }
         activities.append(OrderActivity.append(order.id(), null, "CREATED", submissionId == null ? "创建订单" : "确认客户填单 · 来源：用户填写", creation, actor, now));
         changed(order, null, OrderChanged.Type.CREATED);
+        notice(order, actor.accountId(), OrderChanged.Type.CREATED);
         return detail(order, List.of());
     }
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -131,6 +132,8 @@ public class OrderService {
             orders.reviseItem(order, expected, command.itemId());
             activities.append(OrderActivity.append(id, command.itemId(), "ITEM_CHANGED", "修改商品", changed, actor, now));
             changed(order, command.itemId(), OrderChanged.Type.ITEM_CHANGED);
+            if (productionChanged(changed))
+                notice(order, actor.accountId(), OrderChanged.Type.ORDER_PRODUCTION_CHANGED);
         }
         return detail(order, activities.recentItemNotes(id));
     }
@@ -145,6 +148,8 @@ public class OrderService {
             orders.removeItem(order, expected, itemId);
             activities.append(OrderActivity.append(id, itemId, "ITEM_REMOVED", "移除商品", changed, actor, now));
             changed(order, itemId, OrderChanged.Type.ITEM_REMOVED);
+            if (changed.get("before") instanceof Map<?, ?> before && before.containsKey("status"))
+                notice(order, actor.accountId(), OrderChanged.Type.ORDER_PRODUCTION_CHANGED);
         }
         return detail(order, activities.recentItemNotes(id));
     }
@@ -183,6 +188,8 @@ public class OrderService {
         if (requestId == null) activities.append(activity);
         else activities.appendItemAddition(activity, requestId, fingerprint);
         changed(order, item.itemId(), OrderChanged.Type.ITEM_ADDED);
+        if (productionChanged(changed))
+            notice(order, actor.accountId(), OrderChanged.Type.ORDER_PRODUCTION_CHANGED);
         return detail(order, activities.recentItemNotes(id));
     }
     private OrderItem createItem(OrderCommands.Item input, UUID itemId, Instant now, boolean customerSubmission, boolean itemSum) {
@@ -261,12 +268,14 @@ public class OrderService {
         var order = requireOrder(id);
         if (order.version() != expected) throw new OrderFailure("CONCURRENT_MODIFICATION");
         var now = now();
+        var previousStatus = order.paymentStatus();
         var changed = order.changePaymentStatus(command.paymentStatus(), command.paymentMethod(), now);
         if (changed.isEmpty()) orders.verifyVersion(id, expected);
         else {
             orders.changePaymentStatus(order, expected);
             activities.append(OrderActivity.append(id, null, "PAYMENT_STATUS_CHANGED", "修改付款状态", changed, actor, now));
             changed(order, null, OrderChanged.Type.PAYMENT_STATUS_CHANGED);
+            if (!previousStatus.equals(order.paymentStatus())) notice(order, actor.accountId(), OrderChanged.Type.PAYMENT_STATUS_CHANGED);
         }
         return detail(order, activities.recentItemNotes(id));
     }
@@ -280,6 +289,7 @@ public class OrderService {
         orders.changeProduction(order, expected, changedProductionItems(previousItems, order));
         activities.append(OrderActivity.append(id, null, "ORDER_PRODUCTION_CHANGED", "修改整单制作进度", changed, actor, now));
         changed(order, null, OrderChanged.Type.ORDER_PRODUCTION_CHANGED);
+        notice(order, actor.accountId(), OrderChanged.Type.ORDER_PRODUCTION_CHANGED);
         return detail(order, activities.recentItemNotes(id));
     }
     @Transactional
@@ -293,6 +303,7 @@ public class OrderService {
         orders.changeProduction(order, expected, changedProductionItems(previousItems, order));
         activities.append(OrderActivity.append(id, null, "ORDER_PRODUCTION_CHANGED", "恢复已取消订单至出胚", changed, actor, now));
         changed(order, null, OrderChanged.Type.ORDER_PRODUCTION_CHANGED);
+        notice(order, actor.accountId(), OrderChanged.Type.ORDER_PRODUCTION_CHANGED);
         return detail(order, activities.recentItemNotes(id));
     }
     private static List<UUID> changedProductionItems(List<OrderItem> previousItems, Order order) {
@@ -309,6 +320,7 @@ public class OrderService {
         orders.changeStatus(order, expected);
         activities.append(OrderActivity.append(id, null, "ORDER_FULFILLMENT_CHANGED", "修改整单交接状态", changed, actor, now));
         changed(order, null, OrderChanged.Type.ORDER_FULFILLMENT_CHANGED);
+        notice(order, actor.accountId(), OrderChanged.Type.ORDER_FULFILLMENT_CHANGED);
         return detail(order, activities.recentItemNotes(id));
     }
     @Transactional
@@ -323,6 +335,7 @@ public class OrderService {
             orders.changeProduction(order, expected, List.of(itemId));
             activities.append(OrderActivity.append(id, itemId, "ORDER_PRODUCTION_CHANGED", "更新商品制作确认", details, actor, now));
             changed(order, itemId, OrderChanged.Type.ORDER_PRODUCTION_CHANGED);
+            notice(order, actor.accountId(), OrderChanged.Type.ORDER_PRODUCTION_CHANGED);
         }
         return detail(order, activities.recentItemNotes(id));
     }
@@ -336,6 +349,7 @@ public class OrderService {
         orders.changeStatus(order, expected);
         activities.append(OrderActivity.append(id, null, "ORDER_CANCELLED", command.reason(), changed, actor, now));
         changed(order, null, OrderChanged.Type.ORDER_CANCELLED);
+        notice(order, actor.accountId(), OrderChanged.Type.ORDER_CANCELLED);
         return detail(order, activities.recentItemNotes(id));
     }
     @Transactional
@@ -355,6 +369,7 @@ public class OrderService {
         orders.delete(order, expected);
         activities.append(OrderActivity.append(id, null, "ORDER_DELETED", order.deletion().reason(), Map.of(), actor, now));
         changed(order, null, OrderChanged.Type.ORDER_DELETED);
+        notice(order, actor.accountId(), OrderChanged.Type.ORDER_DELETED);
         return detail(order, activities.recentItemNotes(id));
     }
     @Transactional
@@ -376,6 +391,7 @@ public class OrderService {
         activities.append(OrderActivity.append(id, null, "ORDER_RESTORED", "恢复订单",
                 Map.of("deletedAt", deletion.deletedAt().toString(), "reason", deletion.reason()), actor, now));
         changed(order, null, OrderChanged.Type.ORDER_RESTORED);
+        notice(order, actor.accountId(), OrderChanged.Type.ORDER_RESTORED);
         return detail(order, activities.recentItemNotes(id));
     }
 
@@ -419,6 +435,14 @@ public class OrderService {
         var order = orders.find(id).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND"));
         OrderReadAccess.requireReadable(order, identity);
         return order;
+    }
+    private static boolean productionChanged(Map<String, Object> changes) {
+        if (!(changes.get("before") instanceof Map<?, ?> before) || !(changes.get("after") instanceof Map<?, ?> after)) return false;
+        return !Objects.equals(before.get("status"), after.get("status"))
+                || !Objects.equals(before.get("productionStatus"), after.get("productionStatus"));
+    }
+    private void notice(Order order, UUID actorId, OrderChanged.Type type) {
+        events.publishEvent(new org.xaspire.WuhouCake.order.application.event.OrderNotice(order.id(), order.orderNo(), type, order.version(), actorId));
     }
     private void changed(Order order, UUID itemId, OrderChanged.Type type) {
         events.publishEvent(new OrderChanged(order.id(), itemId, type, order.version(), order.orderNo()));

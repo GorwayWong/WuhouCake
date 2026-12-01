@@ -115,7 +115,7 @@ Application 检测到 wuhoucake.identity.command 参数时自动使用非 Web �
 - jobRoles 至少一项、最多六项，新岗位取 STORE_MANAGER、PASTRY_SUPERVISOR、FRONT_DESK_SUPERVISOR、DECORATOR、BAKER、FRONT_DESK_CLERK。含 STORE_MANAGER 时 systemRole 为 SUPER_ADMIN，其他新岗位为 STAFF；旧 MANAGER、FRONT_DESK、PASTRY_CHEF 保留用于待确认账号与历史解释。status 为 ACTIVE/ARCHIVED。
 - 员工列表同一响应中的员工资料、岗位和总数来自同一数据库快照。
 - page 从 1 开始，最大 1,000,000；size 为 1–100，默认 20。分页和枚举非法返回 VALIDATION_FAILED。
-- 禁止自行归档；至少保留一位 ACTIVE 超管。归档不物理删除账号，没有取消归档接口，也没有在线解锁/改工号接口。
+- 禁止自行归档；至少保留一位 ACTIVE 超管。归档不物理删除账号，超级管理员可通过 `POST /api/admin/employees/{id}/restore` 提交 `expectedVersion` 恢复原账号。工号、岗位与密码保留，归档前会话持续失效，版本过期返回 409，恢复写入审计。
 
 常见错误：401 AUTHENTICATION_FAILED；403 FORBIDDEN、PASSWORD_CHANGE_REQUIRED、SELF_ARCHIVE_FORBIDDEN；409 EMPLOYEE_NUMBER_CONFLICT、LAST_ADMINISTRATOR、ACCOUNT_ARCHIVED、CONCURRENT_MODIFICATION；429 LOGIN_THROTTLED；400 VALIDATION_FAILED、CURRENT_PASSWORD_INCORRECT 或 PASSWORD_REUSE_FORBIDDEN。输入不合法、数据库不可用等全局错误见现有 ApiErrors，不能用通用 500 解释业务拒绝。
 

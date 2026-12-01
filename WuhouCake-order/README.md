@@ -44,6 +44,9 @@ JSON 使用 ApiResponse。创建订单、追加商品、备注和图片返回 20
 | GET /api/order-packages/{id}/items/{itemId}/images/{imageId} | 经授权读取当前条目的图片 |
 | DELETE /api/order-packages/{id}?expectedVersion=版本号 | 软删除套餐，返回 200 JSON；不影响已带入订单的商品 |
 | GET /api/orders/stream | Bearer + Fetch SSE |
+| GET /api/order-updates | 当前账号两类未读总数、快照和指定分类的分页列表。category 为 CREATED 或 STATUS，page 从 1 开始，每页 20 条 |
+| POST /api/order-updates/read | 提交 category、orderId 和所见 version，只标记匹配版本已读 |
+| POST /api/order-updates/read-category | 提交 category 和列表返回的 snapshot，标记该快照内的本类提醒已读 |
 | POST /api/orders/{id}/images | multipart file、必填有效 itemId，可选 UUID Idempotency-Key |
 | GET /api/orders/{id}/images | 图片元数据，不读取二进制 |
 | GET /api/orders/{id}/images/{imageId} | 认证图片内容 |
@@ -155,7 +158,7 @@ V18 为 V17 的增量迁移，保留既有商品和创建时间并初始化版�
 
 `GET /api/admin/orders/export` 使用相同业务条件及可重复读快照，返回“统计”“尺寸统计”“员工业绩”“订单明细”“商品明细”五张 XLSX 表。最多 10,000 单、50,000 项商品。订单商品描述和商品明细各限 8 MiB，商品规格与历史价格说明计入商品明细限额。长规格继续分段写入商品续行，数量仅在首行填写。超长尺寸和订单商品描述的续段写在同一行右侧带段号的列，排序和筛选时随业务行移动。超限返回 REPORT_LIMIT_EXCEEDED。默认排除取消单；includeCancelled=true 包含，status=CANCELLED 明确只看取消。约定总额不是实收或提成；JSON 金额汇总/明细用整数分字符串保留精度。导出数量为可计算的数值单元格，工号/订单号等为文本，不执行输入公式；表头冻结并支持筛选。
 
-SSE 使用带 Bearer 的 Fetch，先发送 ready/data={}，提交成功后发送 order.changed，载荷为 orderId、itemId、changeType、version、orderNo，不携带客户联系方式。资料迁日、备注和图片同版本通知都触发 REST 重取；不能用版本相同丢弃通知。读取和导出不推送。前端保留本次在线期间最近 20 张订单的更新提示，重连通过 REST 补齐数据，完整操作仍以订单日志为准。
+SSE 使用带 Bearer 的 Fetch，先发送 ready/data={}，提交成功后发送 order.changed，载荷为 orderId、itemId、changeType、version、orderNo，不携带客户联系方式。资料迁日、备注和图片同版本通知都触发 REST 重取；不能用版本相同丢弃通知。读取和导出不推送。订单与接收人的未读提醒在同一事务写入，按账号、分类和订单合并。本人操作不计入未读。前端在收到订单变更、连接就绪时重新查询未读；标记已读提交后，服务端向该账号的在线连接发送 inbox.changed，以同步其他设备。完整操作可查订单日志。
 
 连接绑定账号、会话和凭证版本，注册及每个 ready/事件/心跳发送前复验身份。同进程凭证撤销成功提交后清空旧流队列并关闭，回滚不误断；新版本和其他员工保持。单实例、15 秒心跳、最长 5 分钟，不持久化、不重放、不支持 Last-Event-ID。跨进程账号变更由后续复验兜底，空闲连接最迟下一次心跳关闭。
 

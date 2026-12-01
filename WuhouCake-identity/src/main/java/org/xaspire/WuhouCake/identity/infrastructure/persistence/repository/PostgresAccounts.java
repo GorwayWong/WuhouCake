@@ -14,6 +14,10 @@ import org.xaspire.WuhouCake.identity.infrastructure.persistence.mapper.AccountM
 public final class PostgresAccounts implements Accounts {
     private final AccountMapper mapper;
     public PostgresAccounts(AccountMapper mapper) { this.mapper = mapper; }
+    @Override public List<UUID> activeReaders(java.util.Set<JobRole> roles) {
+        if (roles.isEmpty()) return List.of();
+        return mapper.activeReaders(roles.stream().map(Enum::name).toList()).stream().map(UUID::fromString).toList();
+    }
     @Override public Optional<EmployeeAccount> find(UUID id) { return Optional.ofNullable(mapper.find(id.toString())).map(this::account); }
     @Override public Optional<EmployeeAccount> findByNumber(String number) { return Optional.ofNullable(mapper.byNumber(number)).map(this::account); }
     @Override public Optional<EmployeeAccount> lock(UUID id) { return Optional.ofNullable(mapper.lock(id.toString())).map(this::account); }

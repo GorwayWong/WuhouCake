@@ -83,12 +83,13 @@ export async function synchronizePackages(client: QueryClient, packageId?: strin
 export const changeLabels: Record<string, string> = { CREATED: '新订单', ITEM_CHANGED: '商品资料已更新', NOTE: '新增协作备注', PAYMENT_STATUS_CHANGED: '付款状态已更新',
   ORDER_PRODUCTION_CHANGED: '制作进度已更新', ORDER_FULFILLMENT_CHANGED: '交付状态已更新', ORDER_CANCELLED: '订单已取消', ORDER_INFORMATION_CHANGED: '订单资料已更新',
   ITEM_ADDED: '新增商品', ITEM_REMOVED: '商品已移除', IMAGE_ADDED: '新增参考图片', IMAGE_REMOVED: '参考图片已移除', ORDER_DELETED: '订单已删除', ORDER_RESTORED: '订单已恢复' };
-export interface OrderUpdate { orderId: string; changeType: string; version: number; receivedAt: number; orderNo?: string }
-export function collectUpdate(updates: OrderUpdate[], change: OrderUpdate): OrderUpdate[] {
-  if (updates.some(item => item.orderId === change.orderId && item.version > change.version)) return updates;
-  return [change, ...updates.filter(item => item.orderId !== change.orderId)].slice(0, 20);
+export async function refreshInbox(client: QueryClient) {
+  const filter = { queryKey: ['order-inbox'] };
+  await client.cancelQueries(filter);
+  await client.invalidateQueries(filter);
 }
-export function receiveEvent(client: QueryClient, event: { event?: string; data: string }, notify?: (change: OrderUpdate) => void) {
+export function receiveEvent(client: QueryClient, event: { event?: string; data: string }) {
+  if (['ready', 'inbox.changed', 'order.changed'].includes(event.event || '')) void refreshInbox(client);
   if (event.event === 'ready') synchronize(client);
   if (event.event === 'package.changed') {
     let packageId: string | undefined;
@@ -118,12 +119,6 @@ export function receiveEvent(client: QueryClient, event: { event?: string; data:
       // 备注和图片变化不递增订单版本。
       synchronizeChange(client, change.orderId);
     } else void synchronize(client);
-    if (/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(change.orderId) && Object.hasOwn(changeLabels, change.changeType)
-        && Number.isSafeInteger(change.version) && change.version >= 0) {
-      const detail = client.getQueryData<OrderDetailRead>(['order', change.orderId, 'detail']);
-      const orderNo = typeof change.orderNo === 'string' && /^[\p{L}\p{N}_-]{1,32}$/u.test(change.orderNo) ? change.orderNo : detail && !('denied' in detail) ? detail.orderNo : undefined;
-      notify?.({ orderId: change.orderId, changeType: change.changeType, version: change.version, receivedAt: Date.now(), orderNo });
-    }
   } catch { synchronize(client); }
 }
 export async function discardOrderReads(client: QueryClient) {
@@ -134,7 +129,7 @@ export async function discardOrderReads(client: QueryClient) {
 }
 
 export type Connection = 'connecting' | 'live' | 'reconnecting' | 'denied';
-export function connectOrders(client: QueryClient, status: (value: Connection) => void, notify?: (change: OrderUpdate) => void, onDenied?: () => void): () => void {
+export function connectOrders(client: QueryClient, status: (value: Connection) => void, onDenied?: () => void): () => void {
   let stopped = false;
   let offline = false;
   let resume = false;
@@ -168,7 +163,7 @@ export function connectOrders(client: QueryClient, status: (value: Connection) =
       const parser = createParser({ onEvent: event => {
         if (stopped || controller.signal.aborted) return;
         if (event.event === 'ready') status('live');
-        receiveEvent(client, event, notify);
+        receiveEvent(client, event);
       } });
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
