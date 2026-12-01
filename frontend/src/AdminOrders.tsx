@@ -4,7 +4,8 @@ import { ArrowRight } from '@phosphor-icons/react';
 import { useQuery } from '@tanstack/react-query';
 import { ApiError, authenticatedFetch, readQuery } from './api';
 import { businessDate, today, shiftDate } from './dates';
-import { OrderingMethodInput } from './OrderingMethodInput';
+import { calendarStatusOptions, calendarStatusCriteria } from './calendarFilters';
+import { paymentMethods, paymentMethodLabel } from './orderPayment';
 import { exportOptions, saveExportFile, exportFilename } from './exportFiles';
 import { defaultManagementDraft, exactYuan, managementQuery, orderPageSize, orderPagination } from './management';
 import { DateInput } from './DateInput';
@@ -64,6 +65,8 @@ export function AdminOrders({ canExport, canReadDeleted, initialView, onViewChan
     if (busy) { event.preventDefault(); return; }
     onViewChange({ draft, applied, page }); onOpenOrder(id);
   };
+  const statusCriteria = calendarStatusCriteria(draft.status);
+  const statusFulfillment = statusCriteria.view ? 'DELIVERY' : statusCriteria.fulfillmentType;
   const change = <K extends keyof ManagementDraft>(key: K, value: ManagementDraft[K]) => { setDraft(current => ({ ...current, [key]: value, allUnpaid: false })); setValidation(''); };
   const modified = JSON.stringify(draft) !== JSON.stringify(applied);
   const employeeOrdersDisabledReason = busy ? '正在导出，完成后可查看该员工订单。'
@@ -114,9 +117,20 @@ export function AdminOrders({ canExport, canReadDeleted, initialView, onViewChan
         {!draft.deleted && <label className="management-filter-wide">日期口径<Select label="日期口径" disabled={busy} value={draft.dateBasis} onChange={value => change('dateBasis', value)}><option value="RECEIVE">取货日期</option><option value="CREATED">录单日期（北京时间）</option></Select></label>}
         <label>开始日期<DateInput label="开始日期" disabled={busy} required value={draft.from} onChange={value => change('from', value)} /></label>
         <label>结束日期（含当天）<DateInput label="结束日期（含当天）" disabled={busy} required value={draft.through} onChange={value => change('through', value)} /></label>
-        {(['status', 'paymentStatus', 'fulfillmentType'] as const).map(key => <label key={key}>{{ status: '订单状态', paymentStatus: '付款状态', fulfillmentType: '配送或自提' }[key]}<Select label={{ status: '订单状态', paymentStatus: '付款状态', fulfillmentType: '配送或自提' }[key]} disabled={busy} value={draft[key]} onChange={value => change(key, value)}><option value="">全部</option>{Object.entries(exportOptions[key]).map(([v, n]) => <option key={v} value={v}>{n}</option>)}</Select></label>)}
+        <label>订单状态<Select label="订单状态" value={draft.status} onChange={value => change('status', value)}>
+          <option value="">全部</option>{calendarStatusOptions(draft.from === today() && draft.through === today()).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </Select></label>
+        <label>付款状态<Select label="付款状态" value={draft.paymentStatus} onChange={value => change('paymentStatus', value)}>
+          <option value="">全部</option>{Object.entries(exportOptions.paymentStatus).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </Select></label>
+        <label>配送或自提<Select label="配送或自提" disabled={busy || Boolean(statusFulfillment)} value={statusFulfillment || draft.fulfillmentType} onChange={value => change('fulfillmentType', value)}>
+          <option value="">全部</option>{Object.entries(exportOptions.fulfillmentType).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </Select></label>
         <label>蛋糕尺寸<input value={draft.sizeInches} placeholder="例如 6+8寸双层" onChange={e => change('sizeInches', e.target.value)} /></label>
-        <label>下单方式<OrderingMethodInput id="management-orderingMethod" disabled={busy} value={draft.orderingMethod ?? ''} custom={draft.orderingMethodCustom} emptyLabel="全部" onChange={method => { setDraft(current => ({ ...current, ...method, allUnpaid: false })); setValidation(''); }} /></label>
+        <label>支付方式<Select label="支付方式" id="management-paymentMethod" disabled={busy} value={draft.paymentMethod || ''} onChange={value => change('paymentMethod', value)}>
+          <option value="">全部</option>{Object.entries(paymentMethods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          <option value="UNKNOWN">{paymentMethodLabel(null, 'PAID')}</option>
+        </Select></label>
         <label>客户／电话<input value={draft.keyword} placeholder="客户姓名、电话或订单号" maxLength={100} onChange={e => change('keyword', e.target.value)} /></label>
         <label className="management-filter-wide">商品名称<input value={draft.productName ?? ''} maxLength={100} onChange={e => change('productName', e.target.value)} /></label>
         <label className="check-label"><input type="checkbox" checked={draft.unassigned} onChange={e => change('unassigned', e.target.checked)} />仅未归属订单</label>
@@ -138,19 +152,19 @@ export function AdminOrders({ canExport, canReadDeleted, initialView, onViewChan
 
       </>}<h2 ref={orderResults} className="order-results-heading">{applied.deleted ? '已删除订单明细' : '订单明细'}</h2>
       <OrderPagination total={query.data.totals.orderCount} page={page} busy={busy || query.isFetching} onPage={setPage} />
-      {!query.data.items.length ? <Empty>暂无匹配订单。</Empty> : <div className="panel table-scroll desktop-order-results" tabIndex={0} role="region" aria-label="订单明细，可左右滚动"><table className="management-table"><thead><tr><th>订单／取货日期</th><th>匹配商品</th><th>状态／付款</th><th>客户／电话</th><th>下单员工</th><th>约定金额</th><th>操作</th></tr></thead><tbody>{query.data.items.map(r => <tr key={r.orderId}><td><a className="order-result-link" href={`#/orders/${r.orderId}`} aria-disabled={busy} onClick={event => openOrder(event, r.orderId)}>#{r.orderNo}</a><small className="order-result-date">取货日期 {businessDate(r.receiveDate)}</small></td><td><span className="order-category-list">品类：{(r.productTypes?.length ? r.productTypes : [null]).map(productTypeLabel).join('、')}</span>{r.products}<small>匹配 {r.matchingQuantity} 件，其中蛋糕 {r.cakeQuantity} 个</small></td><td><Status order={r} /><Payment status={r.paymentStatus} /></td><td>{r.customerName || '未填写'}<small><a className="order-result-phone" href={`tel:${r.phone}`}>{r.phone}</a></small></td><td>{r.employeeName || '未归属'}<small>{r.employeeNumber}</small></td><td>{r.totalAmountCents == null ? '未填写' : `¥${exactYuan(r.totalAmountCents)}`}</td><td><a className="text-button order-detail-link" href={`#/orders/${r.orderId}`} aria-disabled={busy} onClick={event => openOrder(event, r.orderId)}>查看详情<ArrowRight /></a></td></tr>)}</tbody></table></div>}
+      {!query.data.items.length ? <Empty>暂无匹配订单。</Empty> : <div className="panel table-scroll desktop-order-results" tabIndex={0} role="region" aria-label="订单明细，可左右滚动"><table className="management-table"><thead><tr><th>订单／取货日期</th><th>匹配商品</th><th>状态／付款</th><th>客户／电话</th><th>业绩归属员工</th><th>约定金额</th><th>操作</th></tr></thead><tbody>{query.data.items.map(r => <tr key={r.orderId}><td><a className="order-result-link" href={`#/orders/${r.orderId}`} aria-disabled={busy} onClick={event => openOrder(event, r.orderId)}>#{r.orderNo}</a><small className="order-result-date">取货日期 {businessDate(r.receiveDate)}</small></td><td><span className="order-category-list">品类：{(r.productTypes?.length ? r.productTypes : [null]).map(productTypeLabel).join('、')}</span>{r.products}<small>匹配 {r.matchingQuantity} 件，其中蛋糕 {r.cakeQuantity} 个</small></td><td><Status order={r} /><Payment status={r.paymentStatus} /></td><td>{r.customerName || '未填写'}<small><a className="order-result-phone" href={`tel:${r.phone}`}>{r.phone}</a></small></td><td>{r.employeeName || '未归属'}<small>{r.employeeNumber}</small></td><td>{r.totalAmountCents == null ? '未填写' : `¥${exactYuan(r.totalAmountCents)}`}</td><td><a className="text-button order-detail-link" href={`#/orders/${r.orderId}`} aria-disabled={busy} onClick={event => openOrder(event, r.orderId)}>查看详情<ArrowRight /></a></td></tr>)}</tbody></table></div>}
       {query.data.items.length > 0 && <ul className="mobile-order-results">{query.data.items.map(r => <li className="panel order-result-card" key={r.orderId}>
         <div className="order-card-heading"><a className="order-result-link" href={`#/orders/${r.orderId}`} aria-disabled={busy} onClick={event => openOrder(event, r.orderId)}>#{r.orderNo}</a><div className="badges"><Status order={r} /><Payment status={r.paymentStatus} /></div></div>
         <dl><div><dt>取货日期</dt><dd>{businessDate(r.receiveDate)}</dd></div><div><dt>约定金额</dt><dd>{r.totalAmountCents == null ? '未填写' : `¥${exactYuan(r.totalAmountCents)}`}</dd></div></dl>
         <p><span className="order-category-list">品类：{(r.productTypes?.length ? r.productTypes : [null]).map(productTypeLabel).join('、')}</span>{r.products}<small>匹配 {r.matchingQuantity} 件，其中蛋糕 {r.cakeQuantity} 个</small></p>
-        <dl><div><dt>客户／电话</dt><dd>{r.customerName || '未填写'}<a className="order-result-phone" href={`tel:${r.phone}`}>{r.phone}</a></dd></div><div><dt>下单员工</dt><dd>{r.employeeName || '未归属'}<small>{r.employeeNumber}</small></dd></div></dl>
+        <dl><div><dt>客户／电话</dt><dd>{r.customerName || '未填写'}<a className="order-result-phone" href={`tel:${r.phone}`}>{r.phone}</a></dd></div><div><dt>业绩归属员工</dt><dd>{r.employeeName || '未归属'}<small>{r.employeeNumber}</small></dd></div></dl>
         <a className="text-button order-detail-link" href={`#/orders/${r.orderId}`} aria-disabled={busy} onClick={event => openOrder(event, r.orderId)}>查看详情<ArrowRight /></a>
       </li>)}</ul>}
       {query.data.items.length > 0 && <OrderPagination total={query.data.totals.orderCount} page={page} busy={busy || query.isFetching} onPage={setPage} bottom />}
       {!applied.deleted && <>
       <section className="panel report-group"><h2>员工业绩汇总</h2><p className="table-scroll-hint">左右滑动查看完整表格</p>
         {employeeOrdersDisabledReason && query.data.employees.length > 0 && <p className="form-help" id="employee-orders-disabled-reason" role="status">{employeeOrdersDisabledReason}</p>}
-        {!query.data.employees.length ? <p className="muted">暂无员工业绩。</p> : <div className="table-scroll" tabIndex={0} role="region" aria-label="员工业绩汇总，可左右滚动"><table className="management-table"><thead><tr><th>下单员工</th><th>订单／商品</th><th>订单总额</th><th>已付款订单总额</th><th>未付款订单总额</th><th>未报价</th><th>查看</th></tr></thead><tbody>{query.data.employees.map(r => <tr key={r.employeeId ?? 'unassigned'}><td>{r.employeeName ?? '未归属'}<small>{r.employeeNumber}</small></td><td>{r.orderCount} 单 · {r.matchingQuantity} 件<small>其中蛋糕 {r.cakeQuantity} 个</small></td><td>¥{exactYuan(r.totalAmountCents)}</td><td>¥{exactYuan(r.paidAmountCents)}</td><td>¥{exactYuan(r.unpaidAmountCents)}</td><td>{r.missingAmountOrders} 单</td><td><button type="button" className="text-button" disabled={Boolean(employeeOrdersDisabledReason)} aria-describedby={employeeOrdersDisabledReason ? 'employee-orders-disabled-reason' : undefined} onClick={() => drill({ creditedEmployeeId: r.employeeId ?? '', unassigned: r.employeeId === null })}>查看该员工订单</button></td></tr>)}</tbody></table></div>}
+        {!query.data.employees.length ? <p className="muted">暂无员工业绩。</p> : <div className="table-scroll" tabIndex={0} role="region" aria-label="员工业绩汇总，可左右滚动"><table className="management-table"><thead><tr><th>业绩归属员工</th><th>订单／商品</th><th>订单总额</th><th>已付款订单总额</th><th>未付款订单总额</th><th>未报价</th><th>查看</th></tr></thead><tbody>{query.data.employees.map(r => <tr key={r.employeeId ?? 'unassigned'}><td>{r.employeeName ?? '未归属'}<small>{r.employeeNumber}</small></td><td>{r.orderCount} 单 · {r.matchingQuantity} 件<small>其中蛋糕 {r.cakeQuantity} 个</small></td><td>¥{exactYuan(r.totalAmountCents)}</td><td>¥{exactYuan(r.paidAmountCents)}</td><td>¥{exactYuan(r.unpaidAmountCents)}</td><td>{r.missingAmountOrders} 单</td><td><button type="button" className="text-button" disabled={Boolean(employeeOrdersDisabledReason)} aria-describedby={employeeOrdersDisabledReason ? 'employee-orders-disabled-reason' : undefined} onClick={() => drill({ creditedEmployeeId: r.employeeId ?? '', unassigned: r.employeeId === null })}>查看该员工订单</button></td></tr>)}</tbody></table></div>}
       </section>
       </>}
     </>}

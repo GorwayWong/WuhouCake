@@ -9,7 +9,7 @@ export function useEmployeeOptions(includeArchived = false, enabled = true) {
     queryFn: ({ signal }) => api<EmployeeOption[]>(`/employees/options?includeArchived=${includeArchived}`, { signal }) });
 }
 
-export function EmployeeSelect({ value, onChange, includeArchived = false, emptyLabel = '请选择下单员工', label = '下单员工', saved, disabled = false, id, name }: {
+export function EmployeeSelect({ value, onChange, includeArchived = false, emptyLabel = '请选择业绩归属员工', label = '业绩归属员工', saved, disabled = false, id, name }: {
   value: string; onChange: (value: string) => void; includeArchived?: boolean; emptyLabel?: string;
   saved?: { accountId: string; employeeNumber: string; nickname: string } | null; disabled?: boolean; id?: string; name?: string; label?: string;
 }) {

@@ -360,7 +360,7 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       await open();
       await checkProgress();
       assert.equal(await page.locator('[aria-current="step"] .progress-label').textContent(), '装饰');
-      await checkContacts(['下单人', '订购方式', '交接方式', '客户手机号']);
+      await checkContacts(['下单客户', '订购方式', '交接方式', '客户手机号']);
       await contacts.getByText('测试订购人', { exact: true }).waitFor();
       assert.equal(await page.getByText('合成取货地址', { exact: false }).count(), 0);
       await checkProductFields(false);

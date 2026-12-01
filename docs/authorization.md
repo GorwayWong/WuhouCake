@@ -27,7 +27,7 @@
 | `ORDER_ENTRY` | 新建订单 | `ORDER_CREATE`、`ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ` |
 | `ORDER_MANAGEMENT` | 订单查询与统计 | `ORDER_REPORT_VIEW` 或以下组合： `ORDER_MANAGEMENT_READ`、`ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_BUSINESS_DETAILS_READ` |
 | `ORDER_CUSTOMER_DETAILS` | 客户信息 | `ORDER_CUSTOMER_READ` |
-| `ORDER_BUSINESS_DETAILS` | 下单时间和下单员工等业务资料 | `ORDER_BUSINESS_DETAILS_READ` |
+| `ORDER_BUSINESS_DETAILS` | 下单时间和业绩归属员工等业务资料 | `ORDER_BUSINESS_DETAILS_READ` |
 | `ORDER_AMOUNTS` | 金额与付款状态 | `ORDER_AMOUNT_READ` |
 | `ORDER_ACTIVITY_LOG` | 完整订单活动记录 | `ORDER_READ`、`ORDER_ACTIVITY_READ`、`ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_BUSINESS_DETAILS_READ` |
 | `ORDER_PRODUCTION` | 制作操作 | `ORDER_PRODUCTION_UPDATE` |
@@ -38,7 +38,7 @@
 
 ## 操作权限
 
-`ORDER_PHONE_READ` 允许在订单详情、返回详情的写响应及日历时间轴订单卡读取完整联系电话。日历时间轴也接受 `ORDER_CUSTOMER_READ`。`ORDER_ORDERING_DETAILS_READ` 允许在订单详情及返回详情的写响应中读取订购人姓名和下单渠道。`ORDER_DELETE` 仅允许店长 `STORE_MANAGER` 带原因删除订单；`ORDER_DELETED_READ` 允许读取、导出已删除订单。恢复需要同时具有 `ORDER_DELETE` 和 `ORDER_DELETED_READ`。删除权限不由取消权限推定。
+`ORDER_PHONE_READ` 允许在订单详情、返回详情的写响应及日历时间轴订单卡读取完整联系电话。日历时间轴也接受 `ORDER_CUSTOMER_READ`。`ORDER_ORDERING_DETAILS_READ` 允许在订单详情及返回详情的写响应中读取下单客户和下单渠道。`ORDER_DELETE` 仅允许店长 `STORE_MANAGER` 带原因删除订单；`ORDER_DELETED_READ` 允许读取、导出已删除订单。恢复需要同时具有 `ORDER_DELETE` 和 `ORDER_DELETED_READ`。删除权限不由取消权限推定。
 
 业务 HTTP 接口按请求方法和路径显式授权，未映射的接口或方法返回拒绝。匿名访问受保护接口返回 401；已登录但权限不足返回 403 `FORBIDDEN`。已匹配接口的业务错误继续使用现有错误契约。
 
@@ -56,7 +56,7 @@
 | `ORDER_IMAGE_UPLOAD` / `ORDER_IMAGE_DELETE` | 上传 / 删除图片 |
 | `ORDER_CUSTOMER_READ` | 客户姓名、联系方式、地址等结构化资料；读取客户填单来源还需要 `ORDER_READ` |
 | `ORDER_AMOUNT_READ` | 订单金额、商品价格、会员价和付款状态 |
-| `ORDER_BUSINESS_DETAILS_READ` | 订单及商品创建时间、订单创建者、确认时间和下单员工归属 |
+| `ORDER_BUSINESS_DETAILS_READ` | 订单及商品创建时间、订单创建员工、确认时间和业绩归属员工 |
 | `ORDER_ACTIVITY_READ` | 完整订单活动记录；另需 `ORDER_READ` 及客户、金额、业务资料读取权限 |
 | `ORDER_REPORT_VIEW` | 在线订单查询与统计，默认授予制作组 |
 | `ORDER_MANAGEMENT_READ` | 订单查询与统计；另需客户、金额、业务资料读取权限 |
@@ -67,13 +67,13 @@
 | `EMPLOYEE_DIRECTORY_READ` | 员工选项目录 |
 | `EMPLOYEE_MANAGE` / `AUDIT_READ` | 员工账号管理及服务器情况 / 身份审计；仅系统超级管理员拥有，不允许在岗位配置中授予 |
 
-客户填单处理继续允许有处理权限的员工协作处理其他入口收到的填单；二维码入口管理仍执行归属校验。公开填单入口要求归属员工在职且具备入口岗位资格，改密状态不影响其已有公开入口。
+客户填单处理继续允许有处理权限的员工协作处理其他入口收到的填单；二维码入口管理仍执行归属校验。公开填单入口要求发码员工在职且具备入口岗位资格，改密状态不影响其已有公开入口。
 
 填单详情在当前账号具备处理与读取权限时加载。详情读取返回 403 或 404 后，页面清除该填单的缓存内容及编辑表单，并显示提示。单独拒绝写操作时重新读取详情来确认读取权限。网络故障和服务暂时不可用时保留当前编辑。
 
 ## 岗位权限配置
 
-未配置时，店长具有完整订单资料读取、订单业务操作和已删除查询权限；前厅主管、前厅店员及旧前厅岗位均可从工作台进入“订单查询与统计”，按条件查看全店订单明细和汇总。这些岗位保留资料读取、录单、付款、取消、交接和已删除查询权限，默认不授予 `ORDER_PRODUCTION_UPDATE`，不能推进或回退工序、修改商品备齐或恢复已取消订单。兼任制作或店长时按权限并集计算，显式岗位权限覆盖机制保持不变；删除订单仅授予店长 `STORE_MANAGER`，旧 `MANAGER` 不自动视为店长。裱花主管、裱花师、烘焙师沿用制作组操作权限，但不授予 `ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_PAYMENT_UPDATE`、`ORDER_BUSINESS_DETAILS_READ`、`ORDER_DELETE`、`ORDER_DELETED_READ`。制作组默认通过 `ORDER_PHONE_READ` 读取客户手机号，通过 `ORDER_ORDERING_DETAILS_READ` 读取订购人姓名及下单渠道。客户姓名、会员手机号、配送地址、金额与其他经营资料仍需各自权限。制作组（含旧糕点师）默认具有 `ORDER_REPORT_VIEW`，可在线查询全店订单、客户、收付款和员工业绩。订单详情、完整活动日志、报表下载和已删除订单分别校验对应权限。兼任前厅或店长时取权限并集。
+未配置时，店长具有完整订单资料读取、订单业务操作和已删除查询权限；前厅主管、前厅店员及旧前厅岗位均可从工作台进入“订单查询与统计”，按条件查看全店订单明细和汇总。这些岗位保留资料读取、录单、付款、取消、交接和已删除查询权限，默认不授予 `ORDER_PRODUCTION_UPDATE`，不能推进或回退工序、修改商品备齐或恢复已取消订单。兼任制作或店长时按权限并集计算，显式岗位权限覆盖机制保持不变；删除订单仅授予店长 `STORE_MANAGER`，旧 `MANAGER` 不自动视为店长。裱花主管、裱花师、烘焙师沿用制作组操作权限，但不授予 `ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_PAYMENT_UPDATE`、`ORDER_BUSINESS_DETAILS_READ`、`ORDER_DELETE`、`ORDER_DELETED_READ`。制作组默认通过 `ORDER_PHONE_READ` 读取客户手机号，通过 `ORDER_ORDERING_DETAILS_READ` 读取下单客户及下单渠道。客户姓名、会员手机号、配送地址、金额与其他经营资料仍需各自权限。制作组（含旧糕点师）默认具有 `ORDER_REPORT_VIEW`，可在线查询全店订单、客户、收付款和员工业绩。订单详情、完整活动日志、报表下载和已删除订单分别校验对应权限。兼任前厅或店长时取权限并集。
 
 制作人员可以通过 `GET /api/orders/{id}/notes` 阅读工作备注。此接口只返回 `NOTE`，忽略其他活动类型参数，需要 `ORDER_READ`；不返回订单创建或字段修改快照。制作、备注、图片等写操作仍使用各自操作权限。
 
@@ -103,7 +103,7 @@ wuhoucake:
 
 ## 数据与会话边界
 
-订单详情及所有返回订单详情的写接口统一应用权限投影。没有完整客户读取权限时，配送地址返回 `null`；部分授权时，客户对象按 `ORDER_PHONE_READ` 返回 phone，按 `ORDER_ORDERING_DETAILS_READ` 返回 buyerName，其他字段为 `null`。两项部分读取权限均无时客户对象为 `null`；没有金额读取权限时，付款状态、付款时间 `paidAt`、订单金额、单价和会员价返回 `null`；没有业务资料读取权限时，订单及商品创建时间、订单创建者、确认时间及下单员工归属返回 `null`。日历中的付款状态和电话尾号，以及工作台中的客户、地址和价格也使用相应权限。计划出品时间始终保留在制作资料中。
+订单详情及所有返回订单详情的写接口统一应用权限投影。没有完整客户读取权限时，配送地址返回 `null`；部分授权时，客户对象按 `ORDER_PHONE_READ` 返回 phone，按 `ORDER_ORDERING_DETAILS_READ` 返回 buyerName，其他字段为 `null`。两项部分读取权限均无时客户对象为 `null`；没有金额读取权限时，付款状态、付款时间 `paidAt`、订单金额、单价和会员价返回 `null`；没有业务资料读取权限时，订单及商品创建时间、订单创建员工、确认时间及业绩归属员工返回 `null`。日历中的付款状态和电话尾号，以及工作台中的客户、地址和价格也使用相应权限。计划出品时间始终保留在制作资料中。
 
 完整活动记录可能包含历史字段快照，因此同时要求客户、金额和业务资料读取权限；导出、查询统计亦检查这三项权限，客户填单明细检查客户和金额读取权限。自由文本备注、商品属性和图片属于制作资料，不进行内容识别或自动脱敏；业务录入时应将客户和金额资料放在对应结构化字段。
 

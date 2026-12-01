@@ -12,7 +12,7 @@ test('管理筛选双列布局、组合查询、导出、分页和详情返回�
   try {
     await complete(); await page.getByRole('button', { name: '创建订单', exact: true }).click();
     await page.waitForURL(url => !url.hash.startsWith('#/orders/new'));
-    model.permissions.push('ORDER_MANAGEMENT_READ');
+    model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_EXPORT');
     await context.route('**/api/admin/orders**', route => {
       const request = route.request(), url = new URL(request.url());
       if (url.pathname.endsWith('/export') || url.pathname.endsWith('/exports/zip')) {
@@ -42,7 +42,7 @@ test('管理筛选双列布局、组合查询、导出、分页和详情返回�
         text: node.childNodes[0].textContent, x: node.getBoundingClientRect().x, y: node.getBoundingClientRect().y,
         width: node.getBoundingClientRect().width
       })));
-      assert.deepEqual(labels.slice(0, 10).map(row => row.text), ['日期口径', '开始日期', '结束日期（含当天）', '订单状态', '付款状态', '配送或自提', '蛋糕尺寸', '下单方式', '客户／电话', '商品名称']);
+      assert.deepEqual(labels.slice(0, 10).map(row => row.text), ['日期口径', '开始日期', '结束日期（含当天）', '订单状态', '付款状态', '配送或自提', '蛋糕尺寸', '支付方式', '客户／电话', '商品名称']);
       if (width >= 360) for (const left of [1, 3, 5, 7]) {
         assert.equal(labels[left].y, labels[left + 1].y); assert.ok(labels[left + 1].x > labels[left].x);
       }
@@ -69,17 +69,14 @@ test('管理筛选双列布局、组合查询、导出、分页和详情返回�
     await filters.locator('[data-control-label="配送或自提"] .choice-trigger').click();
     await page.getByRole('option', { name: '自提', exact: true }).click();
     await filters.getByRole('textbox', { name: '蛋糕尺寸', exact: true }).fill('8');
-    const method = filters.locator('#management-orderingMethod');
-    for (const option of ['老板', '小程序', '到店', '客服号', '其他']) {
+    const method = filters.locator('#management-paymentMethod');
+    for (const option of ['银联', '扣卡', '对公转账', '客服微信', '微信小程序', '现金', '未付', '已付款（方式未记录）', '抖音团购', '美团团购']) {
       await method.click(); await page.getByRole('option', { name: option, exact: true }).click();
     }
-    await page.getByRole('button', { name: '查询', exact: true }).click();
-    assert.equal(await filters.getByRole('textbox', { name: '具体下单方式', exact: true }).evaluate(input => input.validity.valueMissing), true);
-    await filters.getByRole('textbox', { name: '具体下单方式', exact: true }).fill(' 微信%_ ');
     for (const width of [360, 390, 1280]) {
       await page.setViewportSize({ width, height: 1000 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      await page.locator('#management-advanced-filters').screenshot({ path: `/private/tmp/wuhou-ordering-method-${width}.png` });
+      await page.locator('#management-advanced-filters').screenshot({ path: `/private/tmp/wuhou-payment-method-${width}.png` });
     }
     await page.setViewportSize({ width: 390, height: 1000 });
     const before = calls.length;
@@ -91,22 +88,22 @@ test('管理筛选双列布局、组合查询、导出、分页和详情返回�
     assert.equal(calls.at(-1).get('productName'), '草莓%_蛋糕'); assert.equal(calls.at(-1).get('keyword'), '138');
     assert.equal(calls.at(-1).get('status'), 'CAKE_BASE'); assert.equal(calls.at(-1).get('fulfillmentType'), 'PICKUP');
     assert.equal(calls.at(-1).get('sizeInches'), '8');
-    assert.equal(calls.at(-1).get('orderingMethod'), '微信%_');
+    assert.equal(calls.at(-1).get('paymentMethod'), 'MEITUAN_GROUP_BUY');
     for (const name of ['导出统计汇总 Excel', '导出逐单 Excel ZIP']) {
       const download = page.waitForEvent('download'); await page.getByRole('button', { name, exact: true }).click(); await download;
     }
     assert.equal(new URL(exports[0].url).searchParams.get('productName'), '草莓%_蛋糕');
     assert.equal(exports[1].body.productName, '草莓%_蛋糕');
     assert.equal(exports[1].body.sizeInches, '8');
-    assert.equal(new URL(exports[0].url).searchParams.get('orderingMethod'), '微信%_');
-    assert.equal(exports[1].body.orderingMethod, '微信%_');
+    assert.equal(new URL(exports[0].url).searchParams.get('paymentMethod'), 'MEITUAN_GROUP_BUY');
+    assert.equal(exports[1].body.paymentMethod, 'MEITUAN_GROUP_BUY');
     await Promise.all([page.waitForResponse(response => response.url().includes('/api/admin/orders?') && response.url().includes('page=2')),
       page.getByRole('navigation', { name: '订单明细分页（上方）' }).getByRole('button', { name: '下一页', exact: true }).click()]);
     await page.locator('.mobile-order-results').getByRole('link', { name: /查看详情/ }).click();
     await page.getByRole('link', { name: '返回查询结果', exact: true }).click();
     await page.getByRole('button', { name: '展开筛选条件' }).click();
     assert.equal(await product.inputValue(), ' 草莓%_蛋糕 ');
-    assert.equal(await filters.getByRole('textbox', { name: '具体下单方式', exact: true }).inputValue(), ' 微信%_ ');
+    assert.match(await method.innerText(), /美团团购/);
     assert.match(await page.getByRole('navigation', { name: '订单明细分页（上方）' }).innerText(), /第 2 \/ 2 页/);
     await page.getByRole('button', { name: '清除筛选', exact: true }).click();
     await page.getByText('筛选已清除，保留当前查询的日期范围和口径。', { exact: true }).waitFor();
@@ -114,7 +111,7 @@ test('管理筛选双列布局、组合查询、导出、分页和详情返回�
     const clearedDownload = page.waitForEvent('download');
     await page.getByRole('button', { name: '导出统计汇总 Excel', exact: true }).click(); await clearedDownload;
     assert.equal(new URL(exports.at(-1).url).searchParams.has('productName'), false);
-    assert.equal(new URL(exports.at(-1).url).searchParams.has('orderingMethod'), false);
+    assert.equal(new URL(exports.at(-1).url).searchParams.has('paymentMethod'), false);
     assert.match(await method.innerText(), /全部/);
     await page.getByRole('button', { name: '所有历史未付款', exact: true }).click();
     await page.getByRole('button', { name: '展开筛选条件' }).click();

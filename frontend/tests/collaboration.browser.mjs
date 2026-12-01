@@ -15,7 +15,7 @@ const eventually = async condition => {
   assert.fail('Expected browser state was not reached');
 };
 
-test('二维码归属员工失去接单资格后，管理页停止提供发放入口', async () => {
+test('发码员工失去接单资格后，管理页停止提供发放入口', async () => {
   const { context, page, model, errors } = await createOrderFixture(browser, base);
   try {
     model.permissions.push('CUSTOMER_SUBMISSION_PROCESS', 'CUSTOMER_ENTRY_MANAGE');
@@ -40,12 +40,12 @@ test('二维码归属员工失去接单资格后，管理页停止提供发放�
     await settings.click();
     entry = { ...entry, ownerEligible: false };
     await settings.click();
-    const unavailable = page.getByRole('heading', { name: '客服甲 · 已启用 · 归属员工暂无接单资格' });
+    const unavailable = page.getByRole('heading', { name: '客服甲 · 已启用 · 发码员工暂无接单资格' });
     await unavailable.waitFor();
     assert.equal(await download.count(), 0);
     assert.equal(await open.count(), 0);
     await page.getByRole('button', { name: '停用', exact: true }).click();
-    await page.getByRole('heading', { name: '客服甲 · 已停用 · 归属员工暂无接单资格' }).waitFor();
+    await page.getByRole('heading', { name: '客服甲 · 已停用 · 发码员工暂无接单资格' }).waitFor();
     await page.getByRole('button', { name: '重新启用', exact: true }).click();
     await unavailable.waitFor();
     assert.equal(await download.count(), 0);

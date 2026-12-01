@@ -403,7 +403,7 @@ public final class OrderRecognition {
     private static Map<String, String> labels() {
         var map = new LinkedHashMap<String, String>();
         add(map, "customerName", "客户姓名", "收货人", "收件人", "联系人", "姓名"); add(map, "phone", "联系电话", "收货电话", "收件电话", "手机号", "电话");
-        add(map, "memberPhone", "会员手机号", "会员手机", "会员电话"); add(map, "buyerName", "订购人姓名", "订购人", "客户订购人", "客户下单人", "下单人");
+        add(map, "memberPhone", "会员手机号", "会员手机", "会员电话"); add(map, "buyerName", "下单客户", "订购人姓名", "订购人", "客户订购人", "客户下单人", "下单人");
         add(map, "address", "配送地址", "收货地址", "地址"); add(map, "fulfillmentType", "配送方式", "交接方式", "交付方式", "取货方式");
         add(map, "requestedReceiveDate", "日期"); add(map, "receiveDate", "收货日期", "配送日期"); add(map, "handoffDate", "取货日期");
         add(map, "receiveTime", "客户收货时间", "收货时间", "期望收货时间");

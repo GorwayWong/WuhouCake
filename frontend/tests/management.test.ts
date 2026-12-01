@@ -65,3 +65,21 @@ test('已删除模式独立于所有历史未付款，日期半开区间及原�
   assert.equal(query.get('from'), '2026-10-01'); assert.equal(query.get('to'), '2026-10-26');
   assert.equal(query.has('allUnpaid'), false);
 });
+
+test('经营查询按工作台的交接状态筛选，并保留支付方式', () => {
+  const draft = defaultManagementDraft('2026-12-01');
+  for (const [choice, status, type] of [
+    ['WAITING_DELIVERY:DELIVERY', 'WAITING_DELIVERY', 'DELIVERY'],
+    ['WAITING_DELIVERY:PICKUP', 'WAITING_DELIVERY', 'PICKUP'],
+    ['COMPLETED:DELIVERY', 'COMPLETED', 'DELIVERY'],
+    ['COMPLETED:PICKUP', 'COMPLETED', 'PICKUP'],
+    ['delivery', 'DELIVERY_VIEW', 'DELIVERY'],
+  ]) {
+    const query = new URLSearchParams(managementQuery({ ...draft, status: choice, paymentMethod: 'MEITUAN_GROUP_BUY' }));
+    assert.equal(query.get('status'), status);
+    assert.equal(query.get('fulfillmentType'), type);
+    assert.equal(query.get('paymentMethod'), 'MEITUAN_GROUP_BUY');
+  }
+  assert.throws(() => managementQuery({ ...draft, paymentMethod: 'invalid' }));
+  assert.equal(managementQuery({ ...draft, paymentMethod: 'CASH', allUnpaid: true }), 'allUnpaid=true');
+});

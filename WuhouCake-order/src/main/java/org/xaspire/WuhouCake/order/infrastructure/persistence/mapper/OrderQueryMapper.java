@@ -146,10 +146,10 @@ public interface OrderQueryMapper {
             + " ORDER BY a.created_at DESC,a.id DESC LIMIT 1) n) END AS bytes FROM selected")
     WorkbenchBudgetRow workbenchBudget(LocalDate date);
 
+    String DELIVERY_MATCH = "o.fulfillment_type='DELIVERY' AND (o.status IN " + PENDING_STATUSES + " OR o.status='COMPLETED')";
     String CARD_MATCH = " COALESCE(o.status=#{filter.status},true) AND COALESCE(o.payment_status=#{filter.paymentStatus},true)"
             + " AND COALESCE(o.fulfillment_type=#{filter.fulfillmentType},true)"
-            + " AND (#{filter.view} IS DISTINCT FROM 'delivery' OR (o.fulfillment_type='DELIVERY'"
-            + " AND (o.status IN " + PENDING_STATUSES + " OR o.status='COMPLETED')))";
+            + " AND (#{filter.view} IS DISTINCT FROM 'delivery' OR (" + DELIVERY_MATCH + "))";
     String CARD_DAY = " FROM cake_order o WHERE o.deleted_at IS NULL AND " + ORDER_PICKUP_DATE + "=#{filter.date}";
     @Select("WITH daily AS (SELECT o.status,o.fulfillment_type,(" + CARD_MATCH + ") AS matches" + CARD_DAY + ")"
             + " SELECT count(*) FILTER (WHERE matches AND status IN " + PENDING_STATUSES + ") AS pending,"

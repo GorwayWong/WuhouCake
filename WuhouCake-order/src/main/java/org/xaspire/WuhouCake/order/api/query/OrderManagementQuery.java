@@ -4,7 +4,11 @@ import java.time.LocalDate;
 import java.util.UUID;
 
 public record OrderManagementQuery(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
+        String sizeInches, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName, String orderingMethod, String paymentMethod) {
+    public OrderManagementQuery(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
         String sizeInches, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName, String orderingMethod) {
+        this(from, to, status, paymentStatus, fulfillmentType, sizeInches, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, allUnpaid, deleted, productName, orderingMethod, null);
+    }
     public OrderManagementQuery(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
             String sizeInches, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName) {
         this(from, to, status, paymentStatus, fulfillmentType, sizeInches, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, allUnpaid, deleted, productName, null);

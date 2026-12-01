@@ -5,6 +5,7 @@ final class OrderExportStatus {
 
     static String order(String status, String fulfillmentType) {
         return switch (status) {
+            case "DELIVERY_VIEW" -> "需配送";
             case "CAKE_BASE" -> "出胚";
             case "LAYER" -> "夹层";
             case "FROSTING" -> "抹面";

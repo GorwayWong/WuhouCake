@@ -48,7 +48,7 @@ export function mergeSubmissionDraft(base: SubmissionDraft, local: SubmissionDra
     return !copyOnly && choices[id] === 'local';
   };
   for (const [key, label] of [['phone', '联系电话'], ['memberPhone', '会员手机'],
-    ['totalAmount', '整单金额'], ['creditedEmployeeId', '归属员工']] as const) {
+    ['totalAmount', '整单金额'], ['creditedEmployeeId', '业绩归属员工']] as const) {
     if (choose(key, label, base[key], local[key], remote[key], local[key], remote[key])) value[key] = local[key];
   }
   const handoff = (draft: SubmissionDraft) => {

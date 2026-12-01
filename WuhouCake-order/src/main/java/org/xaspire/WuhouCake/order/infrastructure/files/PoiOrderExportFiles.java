@@ -152,14 +152,14 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
             row(info, "付款状态", label(order.paymentStatus()));
             row(info, "支付方式", order.paymentMethod() == null ? (order.paymentStatus().equals("PAID") ? "已付款（方式未记录）" : "未付") : label(order.paymentMethod()));
             row(info, "客户姓名", customer.customerName()); row(info, "客户手机号", customer.phone()); row(info, "会员手机号", customer.memberPhone());
-            row(info, "客户订购人", customer.buyerName()); row(info, "交付方式", label(plan.type().name())); row(info, "配送地址", plan.address());
+            row(info, "下单客户", customer.buyerName()); row(info, "交付方式", label(plan.type().name())); row(info, "配送地址", plan.address());
             row(info, "取货时间", plan.pickupAt() == null ? plan.pickupDate() + " · 时刻待定" : time(plan.pickupAt()));
             row(info, "出品时间", time(plan.plannedFinishAt())); row(info, "约定总金额（元）", money(order.totalAmountCents()));
             row(info, "原价（元）", money(order.originalAmountCents() == null && order.memberAmountCents() == null ? order.totalAmountCents() : order.originalAmountCents()));
             row(info, "会员价（元）", money(order.memberAmountCents()));
             row(info, "录单时间", time(order.createdAt()));
-            row(info, "下单员工工号", order.creditedEmployee() == null ? null : order.creditedEmployee().employeeNumber());
-            row(info, "下单员工", order.creditedEmployee() == null ? "未归属" : order.creditedEmployee().nickname());
+            row(info, "业绩归属员工工号", order.creditedEmployee() == null ? null : order.creditedEmployee().employeeNumber());
+            row(info, "业绩归属员工", order.creditedEmployee() == null ? "未归属" : order.creditedEmployee().nickname());
             row(info, "最近更新时间", time(order.updatedAt()));
             var items = sheet(book, "商品明细", "序号", "商品名称", "商品类型", "数量", "商品规格与要求", "制作进度");
             items.setColumnWidth(0, 8 * 256); items.setColumnWidth(3, 8 * 256); items.setColumnWidth(4, 52 * 256);
@@ -244,7 +244,7 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
     private static String money(Long cents) { return cents == null ? "未填写" : BigDecimal.valueOf(cents, 2).toPlainString(); }
     private static String time(Instant instant) { return instant == null ? "未填写" : TIME.format(instant); }
     private static String scope(UUID itemId, Map<UUID, String> names) { return itemId == null ? "整张订单" : names.getOrDefault(itemId, "历史商品"); }
-    private static String label(String code) {
+    static String label(String code) {
         if (code == null || code.isBlank()) return "未填写";
         return switch (code) {
             case "UNIONPAY" -> "银联"; case "MEMBER_CARD" -> "扣卡"; case "BANK_TRANSFER" -> "对公转账"; case "SERVICE_WECHAT" -> "客服微信"; case "CASH" -> "现金";

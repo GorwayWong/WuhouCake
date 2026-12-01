@@ -35,7 +35,7 @@ test('收货日期必填、时刻可留空，取货同步旧字段并默认提�
   assert.ok(createOrderRequest(draft).errors.requestedReceiveAt);
 });
 
-test('手工新建请求不指定下单员工，由服务端使用当前登录员工', () => {
+test('手工新建请求不指定业绩归属员工，由服务端使用当前登录员工', () => {
   const draft = newDraft('2026-11-03');
   draft.phone = '13800000000'; draft.address = '自提'; draft.items[0].name = '测试蛋糕';
   draft.creditedEmployeeId = '00000000-0000-0000-0000-000000000003';

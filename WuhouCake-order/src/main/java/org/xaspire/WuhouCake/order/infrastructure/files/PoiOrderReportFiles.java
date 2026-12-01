@@ -56,10 +56,16 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
             row(summary, "订单状态", filter.status() == null ? "全部" : OrderExportStatus.order(filter.status(), filter.fulfillmentType())); row(summary, "付款状态", label(filter.paymentStatus())); row(summary, "交接方式", label(filter.fulfillmentType()));
             if (continuationColumns(filter.size()) > 0)
                 longTextHeading(summary, header, "蛋糕尺寸", continuationColumns(filter.size()), "", "");
-            rowWithLongText(summary, 1, "蛋糕尺寸", filter.size()); row(summary, "归属员工 ID", filter.creditedEmployeeId());
+            rowWithLongText(summary, 1, "蛋糕尺寸", filter.size()); row(summary, "业绩归属员工 ID", filter.creditedEmployeeId());
             row(summary, "仅未归属", filter.unassigned()); row(summary, "包含已取消", filter.includeCancelled()); row(summary, "搜索", filter.keyword());
             row(summary, "商品名称", filter.productName());
-            row(summary, "下单方式", filter.orderingMethod());
+            if (filter.orderingMethod() != null) row(summary, "下单方式", filter.orderingMethod());
+            row(summary, "支付方式", switch (filter.paymentMethod()) {
+                case null -> "全部";
+                case "UNKNOWN" -> "已付款（方式未记录）";
+                case "UNPAID" -> "未付";
+                default -> PoiOrderExportFiles.label(filter.paymentMethod());
+            });
             row(summary, "订单数", totals.orderCount()); row(summary, "匹配商品件数", totals.matchingQuantity()); row(summary, "蛋糕件数", totals.cakeQuantity());
             row(summary, "尺寸未填写蛋糕件数", totals.unclassifiedCakeQuantity());
             row(summary, "匹配订单已填写的约定总额（元）", yuan(totals.totalAmountCents()));
@@ -76,13 +82,13 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
                 rowWithLongText(sizeSheet, 0, r.size() == null ? "尺寸未填写" : r.size(), r.orderCount(), r.cakeQuantity());
             }
             var employeeSheet = book.createSheet("员工业绩");
-            heading(employeeSheet, header, "归属工号", "归属员工（最近录单快照）", "订单数", "匹配商品件数", "蛋糕件数", "已填写约定金额（元）", "标记已付款约定金额（元）", "标记未付款约定金额（元）", "未填写金额订单数", "归属员工 ID");
+            heading(employeeSheet, header, "业绩归属员工工号", "业绩归属员工（最近录单快照）", "订单数", "匹配商品件数", "蛋糕件数", "已填写约定金额（元）", "标记已付款约定金额（元）", "标记未付款约定金额（元）", "未填写金额订单数", "业绩归属员工 ID");
             for (var r : employees) row(employeeSheet, r.employeeNumber(), r.employeeName() == null ? "未归属" : r.employeeName(), r.orderCount(), r.matchingQuantity(), r.cakeQuantity(),
                     yuan(r.totalAmountCents()), yuan(r.paidAmountCents()), yuan(r.unpaidAmountCents()), r.missingAmountOrders(), r.employeeId());
             var sheet = book.createSheet("订单明细");
             int orderColumns = longTextHeading(sheet, header, "匹配商品",
                     rows.stream().mapToInt(r -> continuationColumns(r.products())).max().orElse(0),
-                    "订单号", "取货日期", "状态", "付款", "客户", "电话", "归属工号", "归属员工", "创建员工 ID", "订单约定金额（元）", "匹配商品件数", "蛋糕件数", "匹配商品");
+                    "订单号", "取货日期", "状态", "付款", "客户", "电话", "业绩归属员工工号", "业绩归属员工", "订单创建员工 ID", "订单约定金额（元）", "匹配商品件数", "蛋糕件数", "匹配商品");
             for (var r : rows) {
                 checkDeadline.run();
                 rowWithLongText(sheet, 12, r.orderNo(), r.receiveDate(), OrderExportStatus.order(r.status(), r.fulfillmentType()), label(r.paymentStatus()), r.customerName(), r.phone(), r.employeeNumber(),

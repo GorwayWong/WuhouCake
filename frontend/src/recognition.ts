@@ -8,7 +8,7 @@ import type { RecognitionDraft, RecognitionField } from './types.ts';
 
 export const recognitionLimit = 12000;
 export const recognitionLabels: Record<string, string> = {
-  customerName: '客户姓名', phone: '联系电话', memberPhone: '会员手机', buyerName: '订购人姓名',
+  customerName: '客户姓名', phone: '联系电话', memberPhone: '会员手机', buyerName: '下单客户',
   fulfillmentType: '交接方式', address: '配送地址', requestedReceiveDate: '取货日期', requestedReceiveAt: '取货时间',
   plannedHandoffAt: '取货时间', plannedFinishAt: '出品时间', totalAmountCents: '约定总金额（元）',
   name: '商品名称', productType: '商品类型', quantity: '数量', specification: '商品说明', size: '尺寸', flavor: '奶油', base: '蛋糕胚',

@@ -13,7 +13,7 @@ function informationText(value: InformationEditDraft['value'], access: DraftAcce
     ...(customer ? [`客户：${value.customerName ?? ''}`, `会员手机：${value.memberPhone ?? ''}`, `交接方式：${value.fulfillmentType === 'DELIVERY' ? '配送上门' : '门店自提'}`,
       `地址：${value.address ?? ''}`, `取货时间：${value.requestedReceiveAt || value.requestedReceiveDate || ''}`, `出品时间：${value.plannedFinishAt ?? ''}`] : []),
     ...(phone ? [`联系电话：${value.phone ?? ''}`] : []),
-    ...(ordering ? [`订购人：${value.buyerName ?? ''}`, `下单方式：${value.orderingMethod ?? ''}`] : []),
+    ...(ordering ? [`下单客户：${value.buyerName ?? ''}`, `下单方式：${value.orderingMethod ?? ''}`] : []),
     ...(value.creditedEmployeeId ? [`业绩归属员工 ID：${value.creditedEmployeeId}`] : []),
     ...(amounts ? [`原价：${value.totalAmount ?? ''}`, `会员价：${value.memberAmount ?? ''}`] : []),
   ].join('\n');

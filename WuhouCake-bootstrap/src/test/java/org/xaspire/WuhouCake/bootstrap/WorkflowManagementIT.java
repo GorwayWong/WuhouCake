@@ -175,6 +175,25 @@ class WorkflowManagementIT {
         }
     }
 
+    @Test void paymentMethodFiltersDistinguishLegacyPaymentsAndDeliveryOrders() throws Exception {
+        var cash = new LinkedHashMap<>(create(a.id));
+        cash.put("paymentMethod", "CASH");
+        var id = a.data("POST", "/api/orders", cash).path("orderId");
+        var unpaid = a.data("POST", "/api/orders", create(a.id)).path("orderId");
+        var legacy = a.data("POST", "/api/orders", create(a.id)).path("orderId");
+        jdbc.update("UPDATE cake_order SET payment_method=NULL WHERE id=?::uuid", unpaid.asText());
+        jdbc.update("UPDATE cake_order SET payment_status='PAID', paid_at=now(), payment_method=NULL WHERE id=?::uuid", legacy.asText());
+        for (var entry : Map.of("CASH", id, "UNPAID", unpaid, "UNKNOWN", legacy).entrySet()) {
+            var report = admin.data("GET", search("&paymentMethod=" + entry.getKey()), null);
+            assertEquals(1, report.at("/totals/orderCount").asInt());
+            assertEquals(entry.getValue(), report.at("/items/0/orderId"));
+        }
+        jdbc.update("UPDATE cake_order SET fulfillment_type='DELIVERY', delivery_address='测试地址' WHERE id=?::uuid", id.asText());
+        assertEquals(id, admin.data("GET", search("&status=DELIVERY_VIEW&paymentMethod=CASH"), null).at("/items/0/orderId"));
+        assertEquals(0, admin.data("GET", search("&status=DELIVERY_VIEW&paymentMethod=UNKNOWN"), null).at("/totals/orderCount").asInt());
+        assertEquals(400, admin.raw("GET", search("&paymentMethod=INVALID"), null).statusCode());
+    }
+
     @Test void orderingMethodFiltersEveryReportAndExportUsingTheSameExactValue() throws Exception {
         var names = List.of("下单人", "小程序", "到店", "客服号", "微信%_'\\");
         var created = new LinkedHashMap<String, JsonNode>();

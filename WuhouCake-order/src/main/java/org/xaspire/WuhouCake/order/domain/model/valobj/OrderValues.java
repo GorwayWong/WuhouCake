@@ -16,6 +16,8 @@ public final class OrderValues {
     public static final Set<String> ORDER_STATUSES = Set.of("CAKE_BASE", "LAYER", "FROSTING", "DECORATING",
             "WAITING_DELIVERY", "COMPLETED", "CANCELLED");
 
+    public static final Set<String> PAYMENT_METHODS = Set.of("UNIONPAY", "MEMBER_CARD", "BANK_TRANSFER", "SERVICE_WECHAT", "WECHAT_PAY", "CASH", "DOUYIN_GROUP_BUY", "MEITUAN_GROUP_BUY", "UNPAID");
+
     public enum FulfillmentType { DELIVERY, PICKUP }
 
     public record CustomerContact(String customerName, String phone, String memberPhone, String buyerName) {
