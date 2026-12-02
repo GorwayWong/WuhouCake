@@ -41,7 +41,8 @@ public interface OrderManagementMapper {
             + " o.customer_phone AS phone,o.customer_name,o.credited_employee_number AS employee_number,o.credited_employee_name AS employee_name,"
             + " o.created_by::text,o.total_amount_cents,p.quantity AS matching_quantity,p.cakes AS cake_quantity,p.products,"
             + " (SELECT COALESCE(jsonb_agg(DISTINCT upper(COALESCE(category.product_type,'')) ORDER BY upper(COALESCE(category.product_type,''))),'[]'::jsonb)::text"
-            + " FROM cake_order_item category WHERE category.order_id=o.id AND NOT category.is_removed) AS product_types" + SOURCE
+            + " FROM cake_order_item category WHERE category.order_id=o.id AND NOT category.is_removed) AS product_types,"
+            + " o.payment_method,array_to_string(o.payment_methods, ',') AS channels" + SOURCE
             + "<choose><when test='filter.allUnpaid'> ORDER BY o.created_at ASC,o.order_no ASC,o.id ASC</when><otherwise> ORDER BY " + ORDER_PICKUP_DATE + "," + ORDER_PICKUP_AT + ",o.order_no,o.id</otherwise></choose> LIMIT #{limit} OFFSET #{offset}</script>")
     List<Row> search(@Param("filter") Filter filter, @Param("limit") int limit, @Param("offset") long offset);
     @Select("<script>SELECT count(*)" + SOURCE + "</script>")

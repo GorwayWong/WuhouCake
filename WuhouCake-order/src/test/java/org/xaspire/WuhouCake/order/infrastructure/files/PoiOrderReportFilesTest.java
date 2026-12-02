@@ -19,7 +19,7 @@ class PoiOrderReportFilesTest {
             var filter = new Filter(FILTER.from(), FILTER.to(), state, null, null, null, null, false, false, null, null);
             var rows = List.of("PICKUP", "DELIVERY").stream()
                     .map(type -> new Row(type, type, FILTER.from(), state, "UNPAID", type, null, null, null,
-                            null, null, null, 1, 1, "蛋糕", "[]")).toList();
+                            null, null, null, 1, 1, "蛋糕", "[]", null, "")).toList();
             var totals = new Totals(2, 2, 2, 0, "0", "0", "0", 2);
             var bytes = new PoiOrderReportFiles().generate(filter, rows, totals, List.of(), List.of(), List.of(), () -> { });
             try (var book = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
@@ -47,7 +47,7 @@ class PoiOrderReportFilesTest {
         var specs = List.of("", shortSpec, atBoundary, withPair, thirtyTwoK, overCellLimit + "\n原商品单价：12.30 元（仅供参考）");
         var totals = new Totals(1, 12, 0, 0, "8800", "8800", "0", 0);
         var order = new Row("id", "00001", FILTER.from(), "CAKE_BASE", "PAID", "PICKUP", "13800000000",
-                null, null, null, null, 8800L, 12, 0, "6 项", "其他");
+                null, null, null, null, 8800L, 12, 0, "6 项", "其他", null, "");
         var employee = new EmployeeSummary("employee", "0001", "客服", 1, 12, 0, "8800", "8800", "0", 0);
         byte[] bytes = new PoiOrderReportFiles().generate(FILTER, List.of(order), totals, List.of(), List.of(employee), products);
         try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {

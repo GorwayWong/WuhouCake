@@ -151,9 +151,7 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
             }
             row(info, "下单方式", order.orderingMethod());
             row(info, "付款状态", label(order.paymentStatus()));
-            var method = order.paymentMethod();
-            if (method == null) method = "PAID".equals(order.paymentStatus()) ? "UNKNOWN" : "UNPAID";
-            row(info, "支付方式", order.paymentMethods().isEmpty() ? paymentMethodLabel(method) : order.paymentMethods().stream().map(PoiOrderExportFiles::paymentMethodLabel).collect(java.util.stream.Collectors.joining("、")));
+            row(info, "支付方式", paymentMethodsLabel(order.paymentMethods(), order.paymentMethod(), order.paymentStatus()));
             row(info, "客户姓名", customer.customerName()); row(info, "客户手机号", customer.phone()); row(info, "会员手机号", customer.memberPhone());
             row(info, "下单客户", customer.buyerName()); row(info, "交付方式", label(plan.type().name())); row(info, "配送地址", plan.address());
             row(info, "取货时间", plan.pickupAt() == null ? plan.pickupDate() + " · 时刻待定" : time(plan.pickupAt()));
@@ -247,6 +245,12 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
     private static String money(Long cents) { return cents == null ? "未填写" : BigDecimal.valueOf(cents, 2).toPlainString(); }
     private static String time(Instant instant) { return instant == null ? "未填写" : TIME.format(instant); }
     private static String scope(UUID itemId, Map<UUID, String> names) { return itemId == null ? "整张订单" : names.getOrDefault(itemId, "历史商品"); }
+    static String paymentMethodsLabel(List<String> methods, String legacyMethod, String status) {
+        if (!methods.isEmpty()) return methods.stream().map(PoiOrderExportFiles::paymentMethodLabel)
+                .collect(java.util.stream.Collectors.joining("、"));
+        if (legacyMethod != null) return paymentMethodLabel(legacyMethod);
+        return paymentMethodLabel("PAID".equals(status) ? "UNKNOWN" : "UNPAID");
+    }
     static String paymentMethodLabel(String method) {
         return switch (method) {
             case "UNKNOWN" -> "已付款（方式未记录）";

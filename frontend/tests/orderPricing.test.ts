@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { effectiveOrderAmount, paymentMethodLabel } from '../src/orderPayment.ts';
+import { channelLabels, effectiveOrderAmount, paymentMethodLabel } from '../src/orderPayment.ts';
 import { createOrderRequest, newDraft, informationDraft, amountInformationRequest } from '../src/orderForm.ts';
 import { decodeOrderDraft, freshOrderDraft } from '../src/orderDraftStorage.ts';
 import type { Detail } from '../src/types.ts';
+
+test('团购与银豹付按逐单 Excel 的渠道顺序显示', () => {
+  assert.equal(channelLabels(['YINBAO_PAY', 'DOUYIN_GROUP_BUY']), '抖音团购、银豹付');
+});
 
 test('整单原价与会员价精确到分，零元会员价优先，支付方式独立于商品价格', () => {
   const draft = { ...newDraft('2026-11-09'), pricingMode: 'MANUAL' as const, phone: '13800000000', address: '自提', totalAmount: '158.01', memberAmount: '128.02', paymentMethod: 'MEMBER_CARD' };

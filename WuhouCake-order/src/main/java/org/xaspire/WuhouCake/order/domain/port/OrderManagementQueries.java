@@ -59,7 +59,7 @@ public interface OrderManagementQueries {
     }
     record Row(String orderId, String orderNo, LocalDate receiveDate, String status, String paymentStatus, String fulfillmentType,
             String phone, String customerName, String employeeNumber, String employeeName, String createdBy,
-            Long totalAmountCents, long matchingQuantity, long cakeQuantity, String products, String productTypes) { }
+            Long totalAmountCents, long matchingQuantity, long cakeQuantity, String products, String productTypes, String paymentMethod, String channels) { }
     record Totals(long orderCount, long matchingQuantity, long cakeQuantity, long unclassifiedCakeQuantity, String totalAmountCents,
             String paidAmountCents, String unpaidAmountCents, long missingAmountOrders) { }
     record SizeSummary(String size, long orderCount, long cakeQuantity) { }

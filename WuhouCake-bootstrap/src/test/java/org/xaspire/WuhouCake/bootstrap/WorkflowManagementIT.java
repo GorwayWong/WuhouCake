@@ -255,6 +255,19 @@ class WorkflowManagementIT {
             for (var row : book.getSheetAt(0)) fields.put(row.getCell(0).toString(), row.getCell(1).toString());
             assertEquals("扣卡、现金", fields.get("支付方式"));
         }
+        var summary = admin.raw("GET", search("&paymentMethod=CASH").replace("/api/admin/orders?", "/api/admin/orders/export?"), null);
+        assertEquals(200, summary.statusCode());
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(summary.body()))) {
+            var fields = new HashMap<String, String>();
+            for (var row : book.getSheet("统计")) fields.put(row.getCell(0).toString(), row.getCell(1).toString());
+            assertEquals("现金", fields.get("支付方式"));
+            var sheet = book.getSheet("订单明细");
+            assertEquals(2, sheet.getPhysicalNumberOfRows());
+            assertEquals("支付方式", sheet.getRow(0).getCell(13).toString());
+            assertEquals(order.path("orderNo").asText(), sheet.getRow(1).getCell(0).toString());
+            assertEquals("180.00", sheet.getRow(1).getCell(9).toString());
+            assertEquals("扣卡、现金", sheet.getRow(1).getCell(13).toString());
+        }
         assertEquals(409, a.raw("PATCH", path + "/payment-status", Map.of("expectedVersion", 0, "paymentStatus", "PAID", "paymentMethod", "CASH")).statusCode());
         var corrected = a.data("PATCH", path + "/payment-status", Map.of("expectedVersion", 0, "paymentStatus", "PAID", "paymentMethods", List.of("MEMBER_CARD", "WECHAT_PAY")));
         assertEquals(order.path("paidAt"), corrected.path("paidAt"));
@@ -272,10 +285,16 @@ class WorkflowManagementIT {
         var legacy = a.data("POST", "/api/orders", create(a.id)).path("orderId");
         jdbc.update("UPDATE cake_order SET payment_method=NULL WHERE id=?::uuid", unpaid.asText());
         jdbc.update("UPDATE cake_order SET payment_status='PAID', paid_at=now(), payment_method=NULL WHERE id=?::uuid", legacy.asText());
+        jdbc.update("UPDATE cake_order SET payment_methods='{}' WHERE id=?::uuid", id.asText());
+        var labels = Map.of("CASH", "现金", "UNPAID", "未付", "UNKNOWN", "已付款（方式未记录）");
         for (var entry : Map.of("CASH", id, "UNPAID", unpaid, "UNKNOWN", legacy).entrySet()) {
             var report = admin.data("GET", search("&paymentMethod=" + entry.getKey()), null);
             assertEquals(1, report.at("/totals/orderCount").asInt());
             assertEquals(entry.getValue(), report.at("/items/0/orderId"));
+            var download = admin.raw("GET", search("&paymentMethod=" + entry.getKey()).replace("/api/admin/orders?", "/api/admin/orders/export?"), null);
+            try (var book = new XSSFWorkbook(new ByteArrayInputStream(download.body()))) {
+                assertEquals(labels.get(entry.getKey()), book.getSheet("订单明细").getRow(1).getCell(13).toString());
+            }
         }
         jdbc.update("UPDATE cake_order SET fulfillment_type='DELIVERY', delivery_address='测试地址' WHERE id=?::uuid", id.asText());
         assertEquals(id, admin.data("GET", search("&status=DELIVERY_VIEW&paymentMethod=CASH"), null).at("/items/0/orderId"));
@@ -640,7 +659,9 @@ class WorkflowManagementIT {
             assertEquals("匹配商品续段 3", orders.getRow(0).getCell(14).getStringCellValue());
             assertEquals("A1:D3", sizes.getCTWorksheet().getAutoFilter().getRef());
             assertEquals("A1:L3", details.getCTWorksheet().getAutoFilter().getRef());
-            assertEquals("A1:O2", orders.getCTWorksheet().getAutoFilter().getRef());
+            assertEquals("支付方式", orders.getRow(0).getCell(15).toString());
+            assertEquals("未付", orders.getRow(1).getCell(15).toString());
+            assertEquals("A1:P2", orders.getCTWorksheet().getAutoFilter().getRef());
             var sizeQuantities = new HashMap<String, Double>();
             for (int i = 1; i <= 2; i++) {
                 var group = sizes.getRow(i);

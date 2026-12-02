@@ -80,14 +80,20 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
             for (var r : employees) row(employeeSheet, r.employeeNumber(), r.employeeName() == null ? "未归属" : r.employeeName(), r.orderCount(), r.matchingQuantity(), r.cakeQuantity(),
                     yuan(r.totalAmountCents()), yuan(r.paidAmountCents()), yuan(r.unpaidAmountCents()), r.missingAmountOrders(), r.employeeId());
             var sheet = book.createSheet("订单明细");
-            int orderColumns = longTextHeading(sheet, header, "匹配商品",
+            int paymentColumn = longTextHeading(sheet, header, "匹配商品",
                     rows.stream().mapToInt(r -> continuationColumns(r.products())).max().orElse(0),
                     "订单号", "取货日期", "状态", "付款", "客户", "电话", "业绩归属员工工号", "业绩归属员工", "订单创建员工 ID", "订单约定金额（元）", "匹配商品件数", "蛋糕件数", "匹配商品");
+            var paymentHeading = sheet.getRow(0).createCell(paymentColumn);
+            paymentHeading.setCellValue("支付方式");
+            paymentHeading.setCellStyle(header);
+            sheet.setColumnWidth(paymentColumn, 64 * 256);
             for (var r : rows) {
                 checkDeadline.run();
-                rowWithLongText(sheet, 12, r.orderNo(), r.receiveDate(), OrderExportStatus.order(r.status(), r.fulfillmentType()), label(r.paymentStatus()), r.customerName(), r.phone(), r.employeeNumber(),
+                var detail = rowWithLongText(sheet, 12, r.orderNo(), r.receiveDate(), OrderExportStatus.order(r.status(), r.fulfillmentType()), label(r.paymentStatus()), r.customerName(), r.phone(), r.employeeNumber(),
                     r.employeeName() == null ? "未归属" : r.employeeName(), r.createdBy(), r.totalAmountCents() == null ? "" : BigDecimal.valueOf(r.totalAmountCents()).movePointLeft(2).toPlainString(),
                     r.matchingQuantity(), r.cakeQuantity(), r.products());
+                List<String> methods = r.channels().isEmpty() ? List.of() : Arrays.asList(r.channels().split(","));
+                detail.createCell(paymentColumn).setCellValue(PoiOrderExportFiles.paymentMethodsLabel(methods, r.paymentMethod(), r.paymentStatus()));
             }
             var productSheet = book.createSheet("商品明细");
             int productColumns = longTextHeading(productSheet, header, "尺寸原值",
@@ -103,7 +109,7 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
             summary.setColumnWidth(1, 24 * 256);
             filter(sizeSheet, sizeColumns);
             filter(employeeSheet, 10);
-            filter(sheet, orderColumns);
+            filter(sheet, paymentColumn + 1);
             filter(productSheet, productColumns);
             productSheet.setColumnWidth(SPEC_COLUMN, 52 * 256);
             book.write(new PoiOrderExportFiles.BoundedOutputStream(output, REPORT_XLSX_BYTES, checkDeadline));
