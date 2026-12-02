@@ -342,3 +342,48 @@ for (const scenario of ['第二行核款', '末页核款', '未填写金额', '�
     } finally { await context.close(); }
   });
 }
+
+test('周历提前付款归付款日，未付款归出货日，两个明细跟随所选日', async () => {
+  const { context, page } = await createOrderFixture(browser, base);
+  const paidDay = '2026-12-02', shipDay = '2026-12-07';
+  const group = cents => ({ orderCount: cents ? 1 : 0, amountCents: String(cents), missingAmountOrderCount: 0 });
+  const ok = (route, data) => route.fulfill({ json: { success: true, data } });
+  const dateOf = route => new URL(route.request().url()).searchParams.get('date');
+  try {
+    await context.route('**/workbench/receipt-summary?**', route => ok(route, group(dateOf(route) === paidDay ? 12000 : 0)));
+    await context.route('**/workbench/payment-summary?**', route => {
+      const shipping = dateOf(route) === shipDay;
+      return ok(route, { totalOrderCount: shipping ? 2 : 0, waitingDeliveryOrderCount: 0,
+        paid: group(shipping ? 12000 : 0), unpaid: group(shipping ? 8000 : 0), paidWithoutDateOrderCount: 0 });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await context.route('**/workbench/payment-orders?**', route => {
+      const paid = dateOf(route) === paidDay;
+      return ok(route, { page: 1, total: 1, orders: [{ orderId, orderNo: paid ? 'A001' : 'A002',
+        orderName: paid ? '草莓蛋糕' : '黄油饼干', calendarDate: shipDay, paymentStatus: paid ? 'PAID' : 'UNPAID',
+        paidAt: paid ? paidDay + 'T03:00:00Z' : null, amountCents: paid ? '12000' : '8000', status: 'WAITING_DELIVERY' }] });
+    });
+    for (const [date, paid, unpaid, label, kind] of [
+      [paidDay, '¥120.00', '¥0.00', '当日已付款', 'RECEIPT'],
+      [shipDay, '¥0.00', '¥80.00', '当日未付款', 'SHIPPING_UNPAID'],
+    ]) {
+      await page.goto(base + '/#/?date=' + date);
+      await page.locator('.daily-statistics summary').click();
+      const row = name => page.getByRole('row').filter({ has: page.getByRole('rowheader', { name, exact: true }) });
+      await row('当日已付款').getByText(paid, { exact: true }).waitFor();
+      await row('当日未付款').getByText(unpaid, { exact: true }).waitFor();
+      assert.equal(await page.locator('.shipping-summary tbody tr').count(), 2);
+      await page.getByText(/已付款按付款登记日统计，未付款按所选日期出货且当前仍未付的订单统计/).waitFor();
+      if (date === paidDay) await page.getByText('当天暂无出货订单。').waitFor();
+      const request = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/workbench/payment-orders'));
+      await row(label).getByRole('link').click();
+      const params = new URL((await request).url()).searchParams;
+      assert.equal(params.get('date'), date);
+      assert.equal(params.get('kind'), kind);
+      await page.getByRole('columnheader', { name: '订单名称' }).waitFor();
+      const cells = page.locator('.management-table tbody tr').first().locator('td');
+      assert.equal(await cells.nth(0).innerText(), date === paidDay ? 'A001' : 'A002');
+      assert.equal(await cells.nth(1).innerText(), date === paidDay ? '草莓蛋糕' : '黄油饼干');
+    }
+  } finally { await context.close(); }
+});

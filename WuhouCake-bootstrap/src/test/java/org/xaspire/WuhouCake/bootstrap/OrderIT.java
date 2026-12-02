@@ -1564,7 +1564,16 @@ class OrderIT {
         assertEquals(2, summary.at("/unpaid/orderCount").asLong()); assertEquals("0", summary.at("/unpaid/amountCents").asText());
         assertEquals(1, summary.at("/unpaid/missingAmountOrderCount").asLong());
         String listPath = "/api/orders/workbench/payment-orders?date=2026-10-23&kind=";
+        jdbc.update("UPDATE cake_order_item SET product_type='OTHER',name='黄油饼干',position=0 WHERE order_id=?::uuid", paidId);
+        jdbc.update("""
+                INSERT INTO cake_order_item(id,order_id,name,product_type,quantity,position,is_removed,created_at,updated_at)
+                SELECT gen_random_uuid(),?::uuid,n,'CAKE',1,p,removed,now(),now()
+                FROM (VALUES ('已移除蛋糕',1,true),('草莓蛋糕',2,false),('巧克力蛋糕',3,false)) items(n,p,removed)
+                """, paidId);
+        jdbc.update("UPDATE cake_order_item SET product_type='OTHER',name='曲奇' WHERE order_id=?::uuid", completedId);
         var paidList = query(staff, listPath + "SHIPPING_PAID");
+        assertEquals("草莓蛋糕", paidList.at("/orders/0/orderName").asText());
+        assertEquals("曲奇", paidList.at("/orders/1/orderName").asText());
         assertEquals(2, paidList.path("total").asInt());
         assertEquals(paidId, paidList.at("/orders/0/orderId").asText());
         assertEquals("PICKUP", paidList.at("/orders/0/fulfillmentType").asText());

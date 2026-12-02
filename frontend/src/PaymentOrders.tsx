@@ -10,7 +10,7 @@ import { paymentKinds, paymentListHref } from './paymentListRoute';
 import type { PaymentListRoute } from './paymentListRoute';
 import { useReturnScroll } from './returnScroll';
 
-interface PaymentOrder { orderId: string; orderNo: string; createdAt: string | null; calendarDate: string; paidAt: string | null; amountCents: string | null; paymentStatus: string | null; status: string; fulfillmentType?: string }
+interface PaymentOrder { orderId: string; orderNo: string; orderName: string | null; createdAt: string | null; calendarDate: string; paidAt: string | null; amountCents: string | null; paymentStatus: string | null; status: string; fulfillmentType?: string }
 interface PaymentPage { page: number; total: number; orders: PaymentOrder[] }
 export function PaymentOrders({ route }: { route: PaymentListRoute }) {
   const client = useQueryClient();
@@ -38,12 +38,12 @@ export function PaymentOrders({ route }: { route: PaymentListRoute }) {
     {query.isPending || (!result && !query.isError && !denied) ? <Loading /> : result && <>
       <p>共 {result.total} 笔订单</p>
       <div className="table-scroll" tabIndex={0} role="region" aria-label="付款订单明细，可左右滚动">
-        <table className="management-table"><thead><tr><th>订单号</th><th>下单时间</th><th>客户取货日期</th><th>付款时间</th><th>订单总金额</th><th>付款状态</th><th>订单状态</th></tr></thead>
+        <table className="management-table"><thead><tr><th>订单号</th><th>订单名称</th><th>下单时间</th><th>客户取货日期</th><th>付款时间</th><th>订单总金额</th><th>付款状态</th><th>订单状态</th></tr></thead>
           <tbody>{result.orders.map(o => {
             const detailHref = orderHref(o.orderId, href);
             const payment = <Payment status={o.paymentStatus} />;
             return <tr key={o.orderId}>
-              <td><a href={detailHref}>{o.orderNo}</a></td>
+              <td><a href={detailHref}>{o.orderNo}</a></td><td>{o.orderName || '—'}</td>
               <td>{o.createdAt ? businessTime(o.createdAt) : '—'}</td>
               <td>{businessDate(o.calendarDate)}</td>
               <td>{o.paidAt ? businessTime(o.paidAt) : '未记录'}</td>

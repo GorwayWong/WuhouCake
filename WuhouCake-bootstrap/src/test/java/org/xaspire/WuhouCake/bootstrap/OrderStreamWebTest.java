@@ -234,7 +234,7 @@ class OrderStreamWebTest {
         var date = LocalDate.of(2026, 10, 23);
         when(queries.paymentOrders(date, "RECEIPT", 1)).thenReturn(new OrderQueryViews.PaymentOrders(date, "RECEIPT", 1, 1,
                 List.of(new OrderQueryViews.PaymentOrder(UUID.randomUUID(), "TEST001", Instant.now(), date,
-                        Instant.now(), "12345", "PAID", "CANCELLED", null, "DELIVERY"))));
+                        Instant.now(), "12345", "PAID", "CANCELLED", null, "DELIVERY", "蛋糕"))));
         mvc.perform(get(path).header("Authorization", "Bearer valid")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.orders[0].createdAt").isEmpty())
                 .andExpect(jsonPath("$.data.orders[0].fulfillmentType").value("DELIVERY"))

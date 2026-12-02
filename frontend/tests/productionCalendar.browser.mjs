@@ -196,7 +196,7 @@ test('制作日历准确时间、首项规格、缩略图归属、统计及权�
     await cakeBases.getByText('8 个', { exact: true }).first().waitFor();
     assert.deepEqual(await statistics.getByRole('heading').allTextContents(), ['11/05 蛋糕胚统计']);
     assert.doesNotMatch(await statistics.innerText(), /待配送|付款|查看明细/);
-    assert.equal(requests.some(url => url.includes('payment-summary')), false);
+    assert.equal(requests.some(url => /(?:payment|receipt)-summary/.test(url)), false);
     await page.locator('[data-control-label="订单状态"] button').click();
     await page.getByRole('option', { name: '出胚', exact: true }).click();
     assert.ok(await cakeBases.getByText('8 个', { exact: true }).first().isVisible());
@@ -228,7 +228,7 @@ test('制作日历准确时间、首项规格、缩略图归属、统计及权�
     await page.reload(); await card.waitFor(); await statistics.locator('summary').click();
     assert.equal(lastCardView(), 'production');
     assert.equal(await page.locator('[data-control-label="付款状态"]').count(), 1);
-    assert.equal(requests.some(url => url.includes('payment-summary')), false);
+    assert.equal(requests.some(url => /(?:payment|receipt)-summary/.test(url)), false);
     assert.doesNotMatch(await statistics.innerText(), /订单汇总|订单总数|待配送|付款/);
     for (const jobRoles of [['BAKER', 'FRONT_DESK_CLERK'], ['STORE_MANAGER']]) {
       roles = jobRoles;
