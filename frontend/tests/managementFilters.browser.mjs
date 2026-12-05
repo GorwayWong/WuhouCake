@@ -129,6 +129,33 @@ test('管理筛选双列布局、组合查询、导出、分页和详情返回�
       page.getByRole('button', { name: '查询', exact: true }).click()]);
     assert.equal(calls.at(-1).has('allUnpaid'), false);
     assert.equal(calls.at(-1).get('productName'), '草莓');
+    await page.clock.setFixedTime(new Date('2026-12-01T17:00:00Z'));
+    await page.getByRole('button', { name: '本月出货有备注' }).click();
+    const range = page.locator('.report-range').filter({ hasText: '仅有工作备注' });
+    await range.waitFor();
+    const notesQuery = calls.at(-1);
+    assert.equal(notesQuery.get('from'), '2026-12-01');
+    assert.equal(notesQuery.get('to'), '2026-12-03');
+    assert.equal(notesQuery.get('dateBasis'), 'RECEIVE');
+    assert.equal(notesQuery.get('hasWorkNotes'), 'true');
+    assert.equal(notesQuery.has('productName'), false);
+    assert.equal(notesQuery.get('page'), '1');
+    for (const label of ['导出统计汇总 Excel', '导出逐单 Excel ZIP']) {
+      await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: label, exact: true }).click()]);
+    }
+    assert.equal(new URL(exports.at(-2).url).searchParams.get('hasWorkNotes'), 'true');
+    assert.equal(exports.at(-1).body.hasWorkNotes, true);
+    const pagination = page.getByRole('navigation', { name: '订单明细分页（上方）' });
+    await pagination.getByRole('button', { name: '下一页' }).click();
+    await pagination.getByText('第 2 / 2 页').waitFor();
+    await page.locator('.mobile-order-results').getByRole('link', { name: /查看详情/ }).click();
+    await page.getByRole('link', { name: '返回查询结果' }).click();
+    await range.waitFor();
+    await pagination.getByText('第 2 / 2 页').waitFor();
+    await page.getByRole('button', { name: '清除筛选' }).click();
+    await range.waitFor({ state: 'hidden' });
+    assert.equal(calls.at(-1).has('hasWorkNotes'), false);
+    assert.equal(calls.at(-1).get('dateBasis'), 'RECEIVE');
     for (const amount of ['900719925474099100', '0']) {
       await context.route('**/api/admin/orders?**', route => route.fulfill({ json: { success: true, data: {
         items: [], totals: { orderCount: amount === '0' ? 0 : 1, matchingQuantity: 2, cakeQuantity: 2, unclassifiedCakeQuantity: 0,
@@ -143,13 +170,24 @@ test('管理筛选双列布局、组合查询、导出、分页和详情返回�
       if (amount !== '0') {
         await page.getByText('未报价 1 单', { exact: true }).waitFor();
         await page.getByRole('button', { name: '查看 8 明细', exact: true }).waitFor();
-      } else await page.getByText('暂无匹配蛋糕。', { exact: true }).waitFor();
+      } else {
+        await page.getByRole('button', { name: '本月出货有备注' }).click();
+        await range.waitFor();
+        await page.getByText('暂无匹配订单。', { exact: true }).waitFor();
+      }
       for (const width of [320, 390, 1280]) {
         await page.setViewportSize({ width, height: 1000 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         if (amount !== '0' && width === 390) await totals.screenshot({ path: '/private/tmp/wuhou-management-totals-long.png' });
       }
     }
+    const notesOnly = page.getByRole('checkbox', { name: '仅有工作备注', exact: true });
+    if (!await notesOnly.isVisible()) await page.getByRole('button', { name: '展开筛选条件' }).click();
+    assert.equal(await notesOnly.isChecked(), true);
+    await notesOnly.uncheck();
+    await Promise.all([page.waitForResponse(response => response.url().includes('/api/admin/orders?') && !response.url().includes('hasWorkNotes')),
+      page.getByRole('button', { name: '查询', exact: true }).click()]);
+    assert.equal(calls.at(-1).get('from'), notesQuery.get('from'));
     assert.deepEqual(errors, []);
   } finally { await context.close(); await browser.close(); }
 });

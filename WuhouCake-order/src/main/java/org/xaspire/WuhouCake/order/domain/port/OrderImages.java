@@ -1,6 +1,8 @@
 package org.xaspire.WuhouCake.order.domain.port;
 
 import java.util.*;
+import java.time.Instant;
+import org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.Actor;
 import org.xaspire.WuhouCake.order.domain.model.valobj.OrderImage;
 
 public interface OrderImages {
@@ -15,6 +17,11 @@ public interface OrderImages {
     Optional<Upload> findUpload(UUID orderId, UUID requestId);
     void recordUpload(UUID orderId, UUID requestId, UUID imageId, String fingerprint);
     void insert(OrderImage image, byte[] content);
+    /** 在建单事务内取得来源套餐共享锁，后续语句据此读取已提交的图片。 */
+    void lockPackagesForCopy(List<UUID> packageIds);
+    Optional<OrderImage> copyPackageImage(UUID orderId, UUID targetItemId, UUID newImageId, UUID packageId,
+            UUID sourceItemId, UUID sourceImageId, long selectedVersion, UUID importId, Actor actor,
+            Instant now);
     List<OrderImage> list(UUID orderId);
     List<OrderImage> listForOrders(List<UUID> ids);
     Optional<OrderImage> find(UUID orderId, UUID imageId);

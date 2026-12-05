@@ -343,6 +343,24 @@ for (const scenario of ['第二行核款', '末页核款', '未填写金额', '�
   });
 }
 
+test('手机已付款明细可从付款状态进入订单详情并返回原列表', async () => {
+  const { context, page } = await createOrderFixture(browser, base);
+  const date = '2026-12-02';
+  try {
+    await context.route('**/workbench/payment-orders?**', route => route.fulfill({ json: { success: true,
+      data: { page: 1, total: 1, orders: [{ orderId, orderNo: 'A001', calendarDate: date,
+        paymentStatus: 'PAID', amountCents: '18800', status: 'COMPLETED' }] } } }));
+    for (const kind of ['SHIPPING_PAID', 'RECEIPT']) {
+      await page.goto(`${base}/#/payment-orders?date=${date}&kind=${kind}`);
+      await page.getByRole('link', { name: '已付款，查看订单 A001' }).click();
+      assert.equal(new URL(page.url()).hash.split('?')[0], '#/orders/' + orderId);
+      await page.getByRole('link', { name: '返回付款订单列表' }).first().click();
+      await page.getByRole('link', { name: '已付款，查看订单 A001' }).waitFor();
+      assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('kind'), kind);
+    }
+  } finally { await context.close(); }
+});
+
 test('周历提前付款归付款日，未付款归出货日，两个明细跟随所选日', async () => {
   const { context, page } = await createOrderFixture(browser, base);
   const paidDay = '2026-12-02', shipDay = '2026-12-07';

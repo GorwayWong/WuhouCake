@@ -6,6 +6,8 @@ import java.util.*;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.support.TransactionOperations;
 import org.xaspire.WuhouCake.order.api.command.OrderCommands.Operator;
+import org.xaspire.WuhouCake.order.api.command.OrderCommands.PackageImage;
+import org.xaspire.WuhouCake.order.api.dto.OrderViews;
 import org.xaspire.WuhouCake.order.api.dto.OrderFileViews;
 import org.xaspire.WuhouCake.order.application.event.OrderChanged;
 import org.xaspire.WuhouCake.order.domain.model.entity.OrderActivity;
@@ -76,6 +78,37 @@ public class OrderImageService {
             return view(image);
         });
     }
+    void copyForNewOrder(OrderViews.Detail order, Map<UUID, PackageImage> selections, Operator operator) {
+        if (selections.size() > IMAGES_PER_ORDER) throw new OrderFailure("ORDER_IMAGE_COUNT_EXCEEDED");
+        var items = new HashMap<UUID, String>();
+        order.items().forEach(item -> items.put(item.itemId(), item.name()));
+        if (!items.keySet().containsAll(selections.keySet())) throw new OrderFailure("VALIDATION_FAILED");
+        var actor = new Actor(operator.accountId(), operator.nickname());
+        // 套餐更新先锁主行再清理旧图。等锁后用新的 READ COMMITTED 语句快照读取图片。
+        var livePackages = selections.values().stream().filter(source -> source.importId() == null)
+                .map(PackageImage::packageId).distinct().toList();
+        if (!livePackages.isEmpty()) images.lockPackagesForCopy(livePackages);
+        long bytes = 0;
+        for (var entry : selections.entrySet()) {
+            var target = entry.getKey();
+            var source = entry.getValue();
+            var image = images.copyPackageImage(order.orderId(), target, ids.nextId(), source.packageId(), source.itemId(),
+                    source.imageId(), source.packageVersion(), source.importId(), actor, clock.instant().truncatedTo(ChronoUnit.MICROS))
+                    .orElseThrow(() -> new PackageImageChanged(target, items.get(target)));
+            bytes += image.size();
+            if (bytes > STORED_IMAGE_BYTES_PER_ORDER) throw new OrderFailure("ORDER_IMAGE_STORAGE_EXCEEDED");
+            recordActivity(image, actor, OrderChanged.Type.IMAGE_ADDED,
+                    Map.of("imageId", image.imageId().toString(), "filename", image.filename(), "packageId", source.packageId().toString(),
+                            "sourceImageId", source.imageId().toString(), "size", image.size()));
+        }
+    }
+    public static final class PackageImageChanged extends RuntimeException {
+        public final UUID itemId;
+        public PackageImageChanged(UUID itemId, String name) {
+            super("「" + name + "」的套餐图已更换或删除。请移除这张图，核对款式后再创建订单。");
+            this.itemId = itemId;
+        }
+    }
     static String fingerprint(UUID itemId, String filename, byte[] content) {
         try {
             var hash = java.security.MessageDigest.getInstance("SHA-256");
@@ -99,11 +132,15 @@ public class OrderImageService {
     }
     private void changed(OrderImage image, Actor actor, OrderChanged.Type type) {
         var order = orders.find(image.orderId()).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND"));
+        recordActivity(image, actor, type,
+                Map.of("imageId", image.imageId().toString(), "filename", image.filename()));
+        events.publishEvent(new OrderChanged(image.orderId(), image.itemId(), type, order.version(), order.orderNo()));
+    }
+    private void recordActivity(OrderImage image, Actor actor, OrderChanged.Type type, Map<String, Object> details) {
         activities.append(OrderActivity.append(image.orderId(), image.itemId(), type.name(),
                 type == OrderChanged.Type.IMAGE_ADDED ? "添加参考图片" : "移除参考图片",
-                Map.of("imageId", image.imageId().toString(), "filename", image.filename()), actor,
+                details, actor,
                 clock.instant().truncatedTo(ChronoUnit.MICROS)));
-        events.publishEvent(new OrderChanged(image.orderId(), image.itemId(), type, order.version(), order.orderNo()));
     }
     public List<OrderFileViews.Image> list(UUID orderId) {
         requireReadable(orderId);

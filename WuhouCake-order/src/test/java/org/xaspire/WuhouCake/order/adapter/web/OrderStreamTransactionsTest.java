@@ -2,6 +2,8 @@ package org.xaspire.WuhouCake.order.adapter.web;
 
 import java.io.IOException;
 import java.sql.*;
+import org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess;
+import org.xaspire.WuhouCake.identity.api.facade.IdentityFacade;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -60,7 +62,11 @@ class OrderStreamTransactionsTest {
         context.register(Transactions.class);
         context.registerBean(PlatformTransactionManager.class, () -> manager);
         context.registerBean(OrderStreams.class, () -> streams);
-        context.registerBean(OrderService.class, () -> new OrderService(orders, activities, UUID::randomUUID, clock, context, mock(org.xaspire.WuhouCake.identity.api.facade.IdentityFacade.class), new org.xaspire.WuhouCake.shared.json.JsonCodec(new com.fasterxml.jackson.databind.ObjectMapper()), mock(org.xaspire.WuhouCake.order.domain.port.CustomerSubmissions.class)));
+        var identity = mock(IdentityFacade.class);
+        var account = mock(IdentityFacade.AccountView.class);
+        when(account.access()).thenReturn(EmployeeAccess.of(java.util.EnumSet.allOf(EmployeeAccess.Permission.class)));
+        when(identity.me()).thenReturn(account);
+        context.registerBean(OrderService.class, () -> new OrderService(orders, activities, UUID::randomUUID, clock, context, identity, new org.xaspire.WuhouCake.shared.json.JsonCodec(new com.fasterxml.jackson.databind.ObjectMapper()), mock(org.xaspire.WuhouCake.order.domain.port.CustomerSubmissions.class)));
         context.refresh(); streams.subscribe(subscriber, 0, NOW.plusSeconds(60), () -> true);
         order = Order.create(UUID.randomUUID(), "0000001", new CustomerContact(null, "13800000000", null, null),
                 new FulfillmentPlan(FulfillmentType.PICKUP, null, LocalDate.of(2026, 10, 16), NOW.plusSeconds(3600), null),

@@ -92,7 +92,7 @@ test('客户填单核对不再编辑商品报价，规格和整单金额仍可�
 });
 
 test('已付款草稿加购提示重新确认收款，取消不改草稿，确认后恢复及建单均为未付', async () => {
-  const { context, page, complete, saved, model, png, errors } = await createOrderFixture(browser, base);
+  const { context, page, complete, saved, model, errors } = await createOrderFixture(browser, base);
   try {
     model.permissions.push('ORDER_PAYMENT_UPDATE');
     await complete(); await restoreLegacy(page); await page.locator('#totalAmount').fill('100');
@@ -106,11 +106,8 @@ test('已付款草稿加购提示重新确认收款，取消不改草稿，确�
     const value = { id: crypto.randomUUID(), name: '加购套餐', version: 0, originalAmountCents: 9800, memberAmountCents: 8800,
       items: [{ itemId: crypto.randomUUID(), name: '果汁', imageId: crypto.randomUUID(), quantity: 1, productType: 'OTHER', attributes: {} }] };
     await context.route('**/api/order-packages**', route => route.fulfill({ json: { success: true,
-      data: new URL(route.request().url()).pathname === '/api/order-packages' ? { items: [value], total: 1, page: 1, size: 20 } : value } }));
-    let imageAvailable = false;
-    await context.route(`**/api/order-packages/${value.id}/items/*/images/*`, route => imageAvailable
-      ? route.fulfill({ contentType: 'image/png', body: png })
-      : route.fulfill({ status: 404, json: { success: false, code: 'IMAGE_NOT_FOUND' } }));
+      data: new URL(route.request().url()).pathname.endsWith('/changes') ? [] : new URL(route.request().url()).pathname === '/api/order-packages' ? { items: [value], total: 1, page: 1, size: 20 } : value } }));
+    await context.route(`**/api/order-packages/${value.id}/items/*/images/*`, route => route.fulfill({ status: 404, json: { success: false, code: 'IMAGE_NOT_FOUND' } }));
     await openOrderDraft(page);
     await page.getByRole('button', { name: '导入套餐', exact: true }).click();
     await page.getByRole('button', { name: /选择套餐/ }).click();
@@ -124,11 +121,6 @@ test('已付款草稿加购提示重新确认收款，取消不改草稿，确�
     assert.equal((await saved()).value.totalAmount, '100');
     await add.click();
     const confirm = dialog.getByRole('button', { name: '带入并采用建议金额' });
-    await confirm.click();
-    await dialog.getByRole('alert').waitFor();
-    assert.equal((await saved()).value.paymentMethod, 'CASH');
-    assert.equal((await saved()).value.totalAmount, '100');
-    imageAvailable = true;
     await confirm.click();
     await cycleOrderDraft(page);
     assert.equal((await saved()).value.totalAmount, '198.00');
@@ -197,7 +189,7 @@ test('追加赠品时可保留已填写的整单金额', async () => {
     const value = { id, name: '赠品套餐', version: 0, originalAmountCents: 0, memberAmountCents: null,
       items: [{ itemId: crypto.randomUUID(), name: '赠品蜡烛', productType: 'OTHER', quantity: 1, unitPriceCents: 0, attributes: { specification: '一盒' } }] };
     await context.route('**/api/order-packages**', route => route.fulfill({ json: { success: true,
-      data: new URL(route.request().url()).pathname === '/api/order-packages' ? { items: [value], total: 1, page: 1, size: 20 } : value,
+      data: new URL(route.request().url()).pathname.endsWith('/changes') ? [] : new URL(route.request().url()).pathname === '/api/order-packages' ? { items: [value], total: 1, page: 1, size: 20 } : value,
     } }));
     await complete();
     await page.locator('[id="items.0.unitPrice"]').fill('100');
@@ -207,7 +199,7 @@ test('追加赠品时可保留已填写的整单金额', async () => {
     await page.getByRole('option', { name: /赠品套餐/ }).click();
     await page.getByRole('button', { name: '带入商品', exact: true }).click();
     await page.getByRole('button', { name: '带入并保留金额' }).click();
-    await page.getByText('已带入「赠品套餐」。', { exact: true }).waitFor();
+    await page.getByText(/已带入「赠品套餐」/).waitFor();
     assert.equal(await page.getByRole('region', { name: '确认带入套餐' }).count(), 0);
     await cycleOrderDraft(page);
     assert.equal((await saved()).value.totalAmount, '100.00');

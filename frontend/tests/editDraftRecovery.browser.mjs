@@ -27,36 +27,182 @@ async function fixture() {
   return result;
 }
 
-test('商品追加提交后断线，刷新恢复并用相同键及请求体确认', async () => {
-  const { context, page, model, errors } = await fixture();
-  try {
-    const attempts = [];
-    await context.route(`**/api/orders/${orderId}/items`, async route => {
-      const request = route.request();
-      const key = request.headers()['idempotency-key'];
-      const body = request.postDataJSON();
-      attempts.push({ key, body });
-      assert.ok(key);
-      assert.ok(body.item.itemId);
-      if (attempts.length === 1) {
-        model.order = { ...model.order, version: 1, items: [...model.order.items, { ...body.item, recentNotes: [] }] };
-        return route.abort('failed');
+async function submitAddition(page, name = '蛋挞') {
+  await page.getByRole('button', { name: '添加商品', exact: true }).click();
+  await page.locator('#item-name').fill(name);
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+}
+
+async function markers(page, account) {
+  return page.evaluate(async account => {
+    const { additionCheckKeys, EditDraftSlot } = await import('/src/editDraftStorage.ts');
+    const rows = await additionCheckKeys(account);
+    const values = await Promise.all(rows.map(row => new EditDraftSlot(row.scope).read()));
+    return values.filter(value => value?.pending).length;
+  }, account);
+}
+
+for (const state of ['已添加', '后来移除', '本机存储不可用', '含蛋糕后无权追加', '已完成交接']) {
+  test(`追加断线后自动核对并清理：${state}`, async () => {
+    const { context, page, model } = await fixture();
+    try {
+      if (state === '本机存储不可用') {
+        await context.addInitScript(() => {
+          const open = indexedDB.open.bind(indexedDB);
+          indexedDB.open = (name, version) => {
+            if (name === 'wuhou-order-edits') throw new DOMException('unavailable', 'QuotaExceededError');
+            return open(name, version);
+          };
+        });
+        await page.reload();
       }
-      return route.fulfill({ status: 201, json: { success: true, data: model.order } });
+      const committed = !['含蛋糕后无权追加', '已完成交接'].includes(state);
+      let sends = 0, reads = 0, key, connected = false;
+      await context.route(`**/api/orders/${orderId}/items`, route => {
+        sends++; key = route.request().headers()['idempotency-key'];
+        const { item } = route.request().postDataJSON();
+        if (committed && state !== '后来移除') model.order.items.push({ ...item, recentNotes: [] });
+        model.order.version++;
+        if (state === '含蛋糕后无权追加') model.order.items.push({ ...model.order.items[0], itemId: crypto.randomUUID(), productType: 'CAKE' });
+        if (state === '已完成交接') model.order.status = 'COMPLETED';
+        return route.abort('failed');
+      });
+      await context.route('**/item-addition-receipts/**', route => {
+        reads++;
+        assert.equal(route.request().method(), 'GET');
+        assert.equal(new URL(route.request().url()).pathname.split('/').pop(), key);
+        if (!connected) return route.abort('failed');
+        return route.fulfill({ json: { success: true, data: { added: committed, canRetry: false, version: model.order.version } } });
+      });
+      await submitAddition(page);
+      await page.getByText('正在确认「蛋挞」有没有加上…').waitFor();
+      assert.equal(await page.getByRole('button', { name: '重新添加' }).count(), 0);
+      if (state !== '本机存储不可用') {
+        await page.reload();
+        await page.getByText('正在确认「蛋挞」有没有加上…').waitFor();
+      }
+      connected = true;
+      await page.evaluate(() => { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')); });
+      await page.getByText(committed ? /已添加「蛋挞」/ : /上次没有加上「蛋挞」/).waitFor();
+      if (state !== '本机存储不可用') assert.equal(await markers(page, model.account), 0);
+      assert.equal(sends, 1); assert.ok(reads > 0);
+      assert.equal(await page.getByRole('button', { name: '重新添加' }).count(), 0);
+    } finally { await context.close(); }
+  });
+}
+
+for (const retry of [true, false]) {
+  test(`确认未追加且有权编辑时由员工决定：${retry ? '重新添加' : '不用了'}`, async () => {
+    const { context, page, model } = await fixture();
+    try {
+      const attempts = [];
+      let committed = false;
+      await context.route(`**/api/orders/${orderId}/items`, route => {
+        const body = route.request().postDataJSON();
+        attempts.push({ key: route.request().headers()['idempotency-key'], body });
+        model.order.version++;
+        if (attempts.length === 1) return route.abort('failed');
+        model.order.items.push({ ...body.item, recentNotes: [] }); committed = true;
+        return route.abort('failed');
+      });
+      await context.route('**/item-addition-receipts/**', route => route.fulfill({ json: {
+        success: true, data: { added: committed, canRetry: !committed, version: model.order.version },
+      } }));
+      await submitAddition(page);
+      const decision = page.getByRole('button', { name: '重新添加', exact: true });
+      await decision.waitFor();
+      assert.equal(await markers(page, model.account), 1);
+      await page.reload();
+      await decision.waitFor();
+      assert.equal(attempts.length, 1);
+      if (retry) {
+        await decision.click();
+        await page.getByText(/已添加「蛋挞」/).waitFor();
+        assert.equal(attempts.length, 2); assert.ok(attempts[0].key);
+        assert.equal(attempts[1].key, attempts[0].key);
+        assert.deepEqual(attempts[1].body.item, attempts[0].body.item);
+        assert.equal(attempts[1].body.expectedVersion, 1);
+        assert.equal(model.order.items.filter(item => item.name === '蛋挞').length, 1);
+      } else {
+        await page.getByRole('button', { name: '不用了' }).click();
+        await decision.waitFor({ state: 'detached' }); assert.equal(attempts.length, 1);
+      }
+    } finally { await context.close(); }
+  });
+}
+
+test('工作台只自动清理本账号已提交的记录，保留后来主动保存的草稿', async () => {
+  const { context, page, model } = await fixture();
+  try {
+    let connected = false, key, sends = 0, reads = 0;
+    await context.route(`**/api/orders/${orderId}/items`, route => {
+      key = route.request().headers()['idempotency-key']; sends++;
+      return route.abort('failed');
     });
-    await page.getByRole('button', { name: '添加商品', exact: true }).click();
-    await page.locator('#item-name').fill('待确认商品');
-    await page.getByRole('button', { name: '保存', exact: true }).click();
-    await page.getByRole('button', { name: '确认追加结果' }).waitFor();
+    await context.route('**/item-addition-receipts/**', route => {
+      reads++;
+      assert.equal(new URL(route.request().url()).pathname.split('/').pop(), key);
+      return connected ? route.fulfill({ json: { success: true, data: { added: true, canRetry: false, version: 1 } } }) : route.abort('failed');
+    });
+    await submitAddition(page);
+    await page.getByText('正在确认「蛋挞」有没有加上…').waitFor();
+    model.account = '另一员工';
     await page.reload();
-    await page.getByRole('button', { name: '添加商品', exact: true }).click();
+    await page.getByRole('button', { name: '编辑资料', exact: true }).waitFor();
+    assert.equal(await page.getByText('正在确认「蛋挞」有没有加上…').count(), 0);
+    assert.equal(await markers(page, model.account), 0);
+    model.account = 'alice';
+    await page.reload();
+    await page.getByText('正在确认「蛋挞」有没有加上…').waitFor();
+    await page.getByRole('button', { name: '编辑资料', exact: true }).click();
+    await page.locator('#edit-customerName').fill('下次继续核对的资料');
+    await page.getByText('草稿已保存在本机。', { exact: true }).waitFor();
+    await page.goto('about:blank');
+    connected = true;
+    await page.goto(base + '/#/');
+    await page.getByText(/已添加「蛋挞」/).waitFor();
+    assert.equal(await markers(page, model.account), 0);
+    await page.goto(detailUrl);
+    await page.getByRole('button', { name: '编辑资料', exact: true }).click();
+    await page.getByRole('button', { name: '恢复草稿', exact: true }).click();
+    assert.equal(await page.locator('#edit-customerName').inputValue(), '下次继续核对的资料');
+    assert.equal(sends, 1); assert.ok(reads > 0);
+  } finally { await context.close(); }
+});
+
+test('纯其他订单撤销金额权限后能关闭金额草稿并继续推进', async () => {
+  const { context, page, model } = await fixture();
+  try {
+    const originalPermissions = model.permissions;
+    let decorator = false;
+    await context.route('**/api/me', route => route.fulfill({ json: { success: true, data: {
+      accountId: model.account, nickname: '测试员工', jobRoles: [decorator ? 'DECORATOR' : 'FRONT_DESK_CLERK'],
+      access: { permissions: decorator ? ['ORDER_READ', 'ORDER_OTHER_ONLY_MANAGE', 'ORDER_PRODUCTION_UPDATE'] : originalPermissions,
+        uiCapabilities: [] },
+    } } }));
+    await context.route(`**/api/orders/${orderId}/information`, route => {
+      decorator = true;
+      return route.fulfill({ status: 403, json: { success: false, code: 'FORBIDDEN' } });
+    });
+    await context.route(`**/api/orders/${orderId}/production-actions`, route => {
+      assert.deepEqual(route.request().postDataJSON(), { expectedVersion: 0, action: 'COMPLETE_BASE' });
+      model.order = { ...model.order, version: 1, status: 'LAYER' };
+      return route.fulfill({ json: { success: true, data: model.order } });
+    });
+    await page.getByRole('button', { name: '修改金额', exact: true }).click();
+    await page.locator('#edit-totalAmount').fill('99');
+    await page.getByText('草稿已保存在本机。', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '保存修改', exact: true }).click();
+    await page.getByText('当前岗位无法修改订单金额。已暂存的草稿会保留。').waitFor();
+    assert.equal(await page.locator('#edit-totalAmount').count(), 0);
+    await page.getByRole('button', { name: '关闭编辑草稿' }).click();
+    await page.getByRole('button', { name: '完成出胚', exact: true }).click();
+    await page.getByRole('button', { name: '完成夹层', exact: true }).waitFor();
+    decorator = false;
+    await page.reload();
+    await page.getByRole('button', { name: '修改金额', exact: true }).click();
     await page.getByRole('button', { name: '恢复草稿' }).click();
-    assert.equal(await page.locator('#item-name').inputValue(), '待确认商品');
-    await page.getByRole('button', { name: '确认追加结果' }).click();
-    await page.getByText(/商品已添加/).waitFor();
-    assert.deepEqual(attempts, [attempts[0], attempts[0]]);
-    assert.equal(model.order.items.filter(item => item.name === '待确认商品').length, 1);
-    assert.deepEqual(errors, []);
+    assert.equal(await page.locator('#edit-totalAmount').inputValue(), '99');
   } finally { await context.close(); }
 });
 
@@ -235,63 +381,6 @@ test('商品被移除后还能查看对应草稿，不写入其他商品', async
   } finally { await context.close(); }
 });
 
-for (const committed of [true, false]) {
-  test(`订单完成后的待确认追加只能查看，商品${committed ? '存在' : '未找到'}`, async () => {
-    const { context, page, model } = await fixture();
-    try {
-      const attempts = [];
-      await context.route(`**/api/orders/${orderId}/items`, async route => {
-        const request = route.request();
-        const body = request.postDataJSON();
-        attempts.push({ body, key: request.headers()['idempotency-key'] });
-        if (attempts.length === 1) {
-          model.order = { ...model.order, status: 'COMPLETED', version: 1,
-            items: committed ? [...model.order.items, { ...body.item, recentNotes: [] }] : model.order.items };
-          return route.abort('failed');
-        }
-        if (!committed && attempts.length === 2) {
-          assert.equal(body.expectedVersion, 0);
-          return route.fulfill({ status: 409, json: { success: false, code: 'CONCURRENT_MODIFICATION' } });
-        }
-        if (!committed) model.order = { ...model.order, version: 3, items: [...model.order.items, { ...body.item, recentNotes: [] }] };
-        return route.fulfill({ status: 201, json: { success: true, data: model.order } });
-      });
-      await page.getByRole('button', { name: '添加商品', exact: true }).click();
-      await page.locator('#item-name').fill('断线时的蜡烛');
-      await page.getByRole('button', { name: '保存', exact: true }).click();
-      const confirm = page.getByRole('button', { name: '确认追加结果' });
-      await page.waitForFunction(() => document.querySelector('.item-form button.primary')?.matches(':disabled') &&
-        document.querySelector('.item-form button.primary').textContent === '确认追加结果');
-      const result = committed ? '原商品已保存在当前订单。' : '追加结果待确认。订单重新可编辑后可使用原请求确认。';
-      await page.getByText(result, { exact: true }).waitFor();
-      assert.equal(await confirm.isDisabled(), true);
-      await page.reload();
-      await page.getByText('查看本机草稿', { exact: true }).click();
-      await page.getByRole('button', { name: '追加商品草稿' }).click();
-      await page.getByText(result, { exact: true }).waitFor();
-      assert.match(await page.getByRole('textbox', { name: '草稿内容' }).inputValue(), /断线时的蜡烛/);
-      assert.equal(await confirm.count(), 0);
-      assert.equal(attempts.length, 1);
-      model.order = { ...model.order, status: 'CAKE_BASE', version: 2 };
-      await page.reload();
-      await page.getByRole('button', { name: '添加商品', exact: true }).click();
-      await page.getByRole('button', { name: '恢复草稿' }).click();
-      await confirm.click();
-      if (!committed) {
-        await page.getByRole('button', { name: '核对后继续编辑' }).click();
-        await page.getByRole('button', { name: '保存', exact: true }).click();
-      }
-      await page.getByText(/商品已添加/).waitFor();
-      assert.equal(attempts.length, committed ? 2 : 3);
-      assert.deepEqual(attempts[1], attempts[0]);
-      if (!committed) {
-        assert.equal(attempts[2].body.expectedVersion, 2);
-        assert.deepEqual(attempts[2].body.item, attempts[0].body.item);
-      }
-    } finally { await context.close(); }
-  });
-}
-
 test('店长恢复订单后断线，读取原单确认恢复结果', async () => {
   const { context, page, model, errors } = await fixture();
   try {
@@ -364,38 +453,6 @@ test('已删除订单刷新后仍能复制资料草稿，失去读取权限后�
     await page.reload();
     await page.getByText(/当前岗位|权限/).first().waitFor();
     assert.equal(await page.getByText('查看本机草稿', { exact: true }).count(), 0);
-  } finally { await context.close(); }
-});
-
-test('本机暂存不可用时可继续追加，断线用同键确认', async () => {
-  const { context, page, model } = await fixture();
-  try {
-    await context.addInitScript(() => {
-      const open = indexedDB.open.bind(indexedDB);
-      indexedDB.open = (name, version) => {
-        if (name === 'wuhou-order-edits') throw new DOMException('synthetic storage denial', 'QuotaExceededError');
-        return open(name, version);
-      };
-    });
-    const attempts = [];
-    await context.route(`**/api/orders/${orderId}/items`, route => {
-      const request = route.request(), body = request.postDataJSON();
-      attempts.push({ key: request.headers()['idempotency-key'], body });
-      if (attempts.length === 1) {
-        model.order = { ...model.order, version: 1, items: [...model.order.items, { ...body.item, recentNotes: [] }] };
-        return route.abort();
-      }
-      return route.fulfill({ status: 201, json: { success: true, data: model.order } });
-    });
-    await page.reload();
-    await page.getByRole('button', { name: '添加商品', exact: true }).click();
-    await page.locator('#item-name').fill('本页追加');
-    page.once('dialog', dialog => dialog.accept());
-    await page.getByRole('button', { name: '保存', exact: true }).click();
-    await page.getByRole('button', { name: '确认追加结果' }).click();
-    await page.getByText(/商品已添加/).waitFor();
-    assert.deepEqual(attempts, [attempts[0], attempts[0]]);
-    assert.equal(model.order.items.filter(item => item.name === '本页追加').length, 1);
   } finally { await context.close(); }
 });
 

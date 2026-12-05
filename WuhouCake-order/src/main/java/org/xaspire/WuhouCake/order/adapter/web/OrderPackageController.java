@@ -17,9 +17,19 @@ public class OrderPackageController {
     @GetMapping public ApiResponse<Page<OrderPackageViews.Package>> list(@RequestParam(defaultValue = "") String keyword,
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) { return ApiResponse.success(packages.list(keyword, page, size)); }
     @GetMapping("/{id}") public ApiResponse<OrderPackageViews.Package> detail(@PathVariable UUID id) { return ApiResponse.success(packages.detail(id)); }
+    @PostMapping("/{id}/imports")
+    public ApiResponse<OrderPackageViews.Package> importPackage(@PathVariable UUID id, @RequestHeader("Idempotency-Key") UUID key,
+            @RequestBody OrderPackageViews.Import command) {
+        return ApiResponse.success(packages.importPackage(id, key, command));
+    }
+    @GetMapping("/imports/{draftId}/changes")
+    public ApiResponse<java.util.List<OrderPackageViews.Change>> importChanges(@PathVariable UUID draftId) {
+        return ApiResponse.success(packages.importChanges(draftId));
+    }
     @GetMapping("/{id}/items/{itemId}/images/{imageId}")
-    public org.springframework.http.ResponseEntity<byte[]> image(@PathVariable UUID id, @PathVariable UUID itemId, @PathVariable UUID imageId) {
-        var image = packages.image(id, itemId, imageId);
+    public org.springframework.http.ResponseEntity<byte[]> image(@PathVariable UUID id, @PathVariable UUID itemId, @PathVariable UUID imageId,
+            @RequestParam(required = false) Long selectedVersion, @RequestParam(required = false) UUID importId) {
+        var image = packages.image(id, itemId, imageId, selectedVersion, importId);
         return org.springframework.http.ResponseEntity.ok()
                 .contentType(org.springframework.http.MediaType.parseMediaType(image.contentType()))
                 .header("X-Content-Type-Options", "nosniff")

@@ -45,6 +45,7 @@ application_services = ["app", "image-worker"]
 release_services = [*application_services, "gateway"]
 journal = Path("maintenance/release-pending.json")
 receipt = journal.with_name("release-last.json")
+draft_version_file = journal.with_name("frontend-draft-db-version.json")
 
 if release or not check_only:
     journal.parent.mkdir(exist_ok=True)
@@ -168,16 +169,39 @@ class EntryPage(HTMLParser):
         super().__init__()
         self.assets = {}
         self.has_entry = False
+        self.package_import_protocol = None
+        self.package_image_protocol = None
         self.payment_methods = False
+        self.draft_db_version = None
         self.order_submission_protocol = None
 
     def handle_starttag(self, tag, attributes):
         attrs = dict(attributes)
+        if tag == "meta" and attrs.get("name") == "wuhou-creation-draft-db-version":
+            declared = attrs.get("content") or ""
+            if self.draft_db_version is not None or not re.fullmatch(r"[1-9][0-9]{0,8}", declared):
+                raise ReleaseError("前端草稿库版本声明无效。")
+            self.draft_db_version = int(declared)
+            return
         if tag == "meta" and attrs.get("name") == "wuhou-order-submission-protocol":
             declared = attrs.get("content")
             if self.order_submission_protocol is not None or not valid_order_submission_protocol(declared):
                 raise ReleaseError("前端产物中的建单协议声明无效。")
             self.order_submission_protocol = declared
+            return
+        if tag == "meta" and attrs.get("name") == "wuhou-package-image-submission-protocol":
+            declared = attrs.get("content") or ""
+            base, _, capability = declared.partition("+")
+            if self.package_image_protocol is not None or capability != "package-images" or not valid_order_submission_protocol(base):
+                raise ReleaseError("前端套餐图片建单协议声明无效。")
+            self.package_image_protocol = declared
+            return
+        if tag == "meta" and attrs.get("name") == "wuhou-package-import-submission-protocol":
+            declared = attrs.get("content") or ""
+            base, _, capability = declared.partition("+")
+            if self.package_import_protocol is not None or capability != "package-imports" or not valid_order_submission_protocol(base):
+                raise ReleaseError("前端套餐导入协议声明无效。")
+            self.package_import_protocol = declared
             return
         if tag == "meta" and attrs.get("name") == "wuhou-payment-methods":
             if self.payment_methods or attrs.get("content") != "1":
@@ -230,7 +254,8 @@ def frontend(command, expected_directory=None):
     if not shutil.which("curl"):
         stop("网关前端检查需要 curl。")
 
-    return assets, public_ip, https_port, page.order_submission_protocol, page.payment_methods
+    draft_db_version = page.draft_db_version or (2 if page.payment_methods else 1)
+    return assets, public_ip, https_port, page.order_submission_protocol, page.payment_methods, page.package_image_protocol, draft_db_version, page.package_import_protocol
 
 class ReleaseError(Exception):
     pass
@@ -255,7 +280,7 @@ def probe_application(command):
 
 
 def probe_gateway(site):
-    assets, public_ip, https_port, _, _ = site
+    assets, public_ip, https_port, *_ = site
     for path, (source, media_types) in assets.items():
         failure = f"网关前端检查失败：{path}。请核对 HTTPS、发布目录及静态文件响应。"
         try:
@@ -321,21 +346,54 @@ def flyway_history():
     return value
 
 
-def require_compatible_frontend(previous, target):
-    if previous[4] and not target[4]:
+def highest_exposed_draft_version():
+    try:
+        version = json.loads(draft_version_file.read_text())
+    except FileNotFoundError:
+        return 0
+    except (ValueError, OSError) as error:
+        raise ReleaseError("无法读取已暴露的草稿库版本，请核对部署维护目录。") from error
+    if type(version) is not int or not 1 <= version <= 999_999_999:
+        raise ReleaseError("已暴露的草稿库版本记录无效，请核对部署维护目录。")
+    return version
+
+
+def remember_exposed_frontend(site):
+    recorded = highest_exposed_draft_version()
+    if site[6] > recorded:
+        record(draft_version_file, site[6])
+    elif site[6] == recorded:
+        # A previous replace may be visible even if its directory fsync failed.
+        sync_directory(draft_version_file.parent)
+
+
+def require_compatible_frontend(target, *, previous=None):
+    if previous and previous[4] and not target[4]:
         raise ReleaseError("新版录单页已可能升级浏览器草稿库，不能切回旧录单页。请使用支持多渠道付款的前端。")
+    required = max(highest_exposed_draft_version(), previous[6] if previous else 0)
+    if target[6] < required:
+        raise ReleaseError(f"已发布的录单页可能已使用 v{required} 草稿库。请使用可读取该版本草稿的前端。")
 
 
-def check_payment_schema(site, migrations, *, cold_start=False, allow_first_start=False):
-    if any(owner.startswith("WuhouCake-order-") and name == "db/migration/V44__order_payment_methods.sql"
-           for owner, name in migrations):
+def check_order_schema(site, migrations, *, cold_start=False, allow_first_start=False):
+    required = {
+        "44": ("WuhouCake-order-", "db/migration/V44__order_payment_methods.sql"),
+        "45": ("bootstrap", "BOOT-INF/classes/db/migration/V45__package_image_dimensions.class"),
+        "46": ("WuhouCake-order-", "db/migration/V46__order_package_imports.sql"),
+        "47": ("WuhouCake-order-", "db/migration/V47__share_package_snapshot_image_content.sql"),
+    }
+    missing_versions = {v for v, (prefix, path) in required.items()
+                        if not any(owner.startswith(prefix) and name == path for owner, name in migrations)}
+    if not missing_versions:
         return None
-    if site[4]:
+    if site[4] and "44" in missing_versions:
         raise ReleaseError("该前端需要支持多渠道付款的应用镜像。")
+    if site[7] and missing_versions.intersection({"45", "46", "47"}):
+        raise ReleaseError("套餐导入镜像缺少完整的套餐快照迁移。")
     running = checked(compose + ["ps", "--status", "running", "-q", "postgres"], "无法检查 PostgreSQL 运行状态。").strip()
     if not running:
         if not cold_start:
-            raise ReleaseError("无法核实付款迁移版本，请先执行 ./deploy-ip.sh postgres 再检查。")
+            raise ReleaseError("无法核实订单迁移版本，请先执行 ./deploy-ip.sh postgres 再检查。")
         checked(compose + ["up", "-d", "--no-deps", "--wait", "postgres"], "数据库启动失败。", timeout=200)
     if allow_first_start:
         sql = """SELECT json_build_array((SELECT system_identifier::text FROM pg_control_system()),
@@ -353,12 +411,15 @@ def check_payment_schema(site, migrations, *, cold_start=False, allow_first_star
         if missing and empty:
             return None
     history = flyway_history()
-    if any(str(row["version"]) == "44" for row in history[1]):
+    applied_missing = missing_versions.intersection(str(row["version"]) for row in history[1])
+    if "44" in applied_missing:
         raise ReleaseError("目标数据库已应用 V44，不能启动只能写入单值付款方式的镜像。请使用支持多渠道的版本前滚修复。")
+    if applied_missing:
+        raise ReleaseError(f"目标数据库已应用 V{max(applied_missing, key=int)}，请使用支持已迁移套餐结构的镜像。")
     return history
 
 
-def application_artifact(image, collect_migrations=False):
+def application_artifact(image, site, collect_migrations=False):
     # Inspect the same resources the application loads from the packaged jar.
     command = ["docker", "run", "--pull=never", "--rm", "--network", "none", "--entrypoint", "cat",
                image, "/app/application.jar"]
@@ -367,6 +428,8 @@ def application_artifact(image, collect_migrations=False):
         with zipfile.ZipFile(jar) as boot:
             migrations = {}
             protocols = []
+            package_image_protocols = []
+            package_import_protocols = []
 
             def scan(archive, prefix, owner):
                 for name in archive.namelist():
@@ -385,12 +448,20 @@ def application_artifact(image, collect_migrations=False):
                     if collect_migrations:
                         scan(module, "", Path(name).name)
                     if order_module:
+                        package_import_protocols.extend(module.read(item).decode("ascii").strip()
+                                                        for item in module.infolist() if item.filename == "order/package-import-submission-protocol.txt")
+                        package_image_protocols.extend(module.read(item).decode("ascii").strip()
+                                                       for item in module.infolist() if item.filename == "order/package-image-submission-protocol.txt")
                         protocols.extend(module.read(item).decode("ascii").strip()
                                          for item in module.infolist() if item.filename == "order/submission-protocol.txt")
         if collect_migrations and not migrations:
             raise ReleaseError("镜像未包含可核实的 Flyway 迁移。")
         if len(protocols) > 1 or protocols and not valid_order_submission_protocol(protocols[0]):
             raise ReleaseError("应用镜像中的建单协议声明无效。")
+        if site[5] is not None and (package_image_protocols != [site[5]] or site[5] != f"{site[3]}+package-images"):
+            raise ReleaseError("该录单页需要支持套餐图片随建单保存的应用镜像。")
+        if site[7] is not None and (package_import_protocols != [site[7]] or site[7] != f"{site[3]}+package-imports"):
+            raise ReleaseError("该录单页需要支持套餐导入快照的应用镜像。")
         return (protocols[0] if protocols else None), migrations
 
 
@@ -420,13 +491,17 @@ def atomic_record(path, data):
             tmp.unlink(missing_ok=True)
 
 
-def record(path, data):
-    atomic_record(path, (json.dumps(data, ensure_ascii=False) + "\n").encode())
-    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+def sync_directory(directory):
+    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(parent)
     finally:
         os.close(parent)
+
+
+def record(path, data):
+    atomic_record(path, (json.dumps(data, ensure_ascii=False) + "\n").encode())
+    sync_directory(path.parent)
 
 
 @contextmanager
@@ -490,11 +565,13 @@ def recover_legacy_previous():
     if gateway_row["Id"] != evidence["gateway"]:
         raise ReleaseError(failure)
     site = frontend(compose, previous["directory"])
-    protocol, migrations = application_artifact(previous_image, collect_migrations=True)
-    check_payment_schema(site, migrations)
+    require_compatible_frontend(site)
+    protocol, migrations = application_artifact(previous_image, site, collect_migrations=True)
+    check_order_schema(site, migrations)
     if protocol is not None or site[3] is not None or frontend_fingerprint(site) != evidence["frontend"]:
         raise ReleaseError(failure)
     probe_gateway(site)
+    remember_exposed_frontend(site)
     start_release_application(compose)
     restored, hashes, gateway_id = previous_artifacts()
     if (restored != previous or hashes != evidence["compose"] or gateway_id != evidence["gateway"]
@@ -515,24 +592,25 @@ def publish():
     old, hashes, gateway = previous_artifacts()
     baseline_site = frontend(compose)
     probe(compose, baseline_site)
+    remember_exposed_frontend(baseline_site)
     new_id = image_id(image)
     if Path(directory).resolve() == Path(old["directory"]).resolve():
         raise ReleaseError("候选前端须使用新目录。")
     with candidate_config(new_id, directory) as (command, original, content):
         site = frontend(command, directory)
-        require_compatible_frontend(baseline_site, site)
+        require_compatible_frontend(site, previous=baseline_site)
         resolved = json.loads(checked(command + ["config", "--format", "json", "app", "image-worker"],
                                       "无法核对候选服务镜像。"))["services"]
         if any(resolved[name]["image"] != new_id for name in ("app", "image-worker")):
             raise ReleaseError("Compose 未选择指定的候选镜像。")
         inspect_migrations = rollback_safe or baseline_site[3] is None
-        new_protocol, new_migrations = application_artifact(new_id, collect_migrations=True)
+        new_protocol, new_migrations = application_artifact(new_id, site, collect_migrations=True)
         require_order_submission_protocol(site, new_protocol)
-        checked_history = check_payment_schema(site, new_migrations)
+        checked_history = check_order_schema(site, new_migrations)
         history = None
         legacy_baseline = False
         if inspect_migrations:
-            old_protocol, old_migrations = application_artifact(old["image"], collect_migrations=True)
+            old_protocol, old_migrations = application_artifact(old["image"], baseline_site, collect_migrations=True)
             legacy_baseline = old_protocol is None and baseline_site[3] is None
             if rollback_safe and not legacy_baseline and (old_protocol != new_protocol or baseline_site[3] != old_protocol):
                 raise ReleaseError("上一版缺少兼容的建单协议，不能自动回退。请去掉 --rollback-safe 后重新发布。")
@@ -554,6 +632,7 @@ def publish():
             start_release_application(command)
             metadata["gatewaySwitchStarted"] = True
             record(journal, metadata)
+            remember_exposed_frontend(site)
             gateway_switch_started = True
             start_release_gateway(command, site)
             if Path(".env").read_bytes() != original:
@@ -570,9 +649,8 @@ def publish():
                         or flyway_history() != history or Path(".env").read_bytes() != original
                         or image_id(environment["APP_IMAGE"]) != old["image"]):
                     raise ReleaseError("自动回退条件不满足，请执行人工恢复流程。")
-                if gateway_switch_started:
-                    require_compatible_frontend(site, baseline_site)
-                check_payment_schema(baseline_site, old_migrations)
+                require_compatible_frontend(baseline_site, previous=site if gateway_switch_started else None)
+                check_order_schema(baseline_site, old_migrations)
                 start_release_application(compose)
                 if gateway_switch_started:
                     start_release_gateway(compose, baseline_site)
@@ -582,7 +660,8 @@ def publish():
                 record(receipt, metadata)
                 journal.unlink()
             except (ReleaseError, OSError, ValueError, TypeError, KeyError) as rollback_error:
-                raise ReleaseError(f"{metadata['failure']} 自动回退未完成。请查阅发布记录和恢复手册。") from rollback_error
+                reason = str(rollback_error) if isinstance(rollback_error, ReleaseError) else "请查阅发布记录和恢复手册。"
+                raise ReleaseError(f"{metadata['failure']} 自动回退未完成。{reason}") from rollback_error
             raise ReleaseError(f"{metadata['failure']} 已回退并验证上一版。") from error
         metadata.update(state="published")
         record(receipt, metadata)
@@ -594,8 +673,9 @@ try:
     if check_only:
         if not services:
             site = frontend(compose)
-            protocol, migrations = application_artifact(image_id(environment["APP_IMAGE"]), collect_migrations=True)
-            check_payment_schema(site, migrations, allow_first_start=True)
+            require_compatible_frontend(site)
+            protocol, migrations = application_artifact(image_id(environment["APP_IMAGE"]), site, collect_migrations=True)
+            check_order_schema(site, migrations, allow_first_start=True)
             if protocol is None and site[3] is None:
                 print("前后端均无建单协议声明，可作为首次升级基线。普通启动不支持此组合。")
             else:
@@ -611,9 +691,16 @@ try:
         print("已恢复并验证网关切换前的旧版。")
     else:
         site = frontend(compose)
-        app_protocol, migrations = application_artifact(image_id(environment["APP_IMAGE"]), collect_migrations=True)
+        require_compatible_frontend(site)
+        app_protocol, migrations = application_artifact(image_id(environment["APP_IMAGE"]), site, collect_migrations=True)
         require_order_submission_protocol(site, app_protocol)
-        check_payment_schema(site, migrations, cold_start=True, allow_first_start=True)
+        # The legacy payment check may start PostgreSQL before it can read Flyway history.
+        same_draft_version = site[6] == highest_exposed_draft_version()
+        if same_draft_version:
+            sync_directory(draft_version_file.parent)
+        check_order_schema(site, migrations, cold_start=True, allow_first_start=True)
+        if not same_draft_version:
+            remember_exposed_frontend(site)
         checked(up, "容器启动失败，请核对 Compose 状态和服务日志。", timeout=200)
         probe(compose, site)
         print("应用 readiness 与网关前端检查通过。")

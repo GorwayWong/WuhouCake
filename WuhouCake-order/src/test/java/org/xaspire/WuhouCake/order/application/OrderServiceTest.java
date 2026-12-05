@@ -1,5 +1,7 @@
 package org.xaspire.WuhouCake.order.application;
 
+import org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess;
+import org.xaspire.WuhouCake.identity.api.facade.IdentityFacade;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
@@ -30,6 +32,9 @@ class OrderServiceTest {
     private final OrderService service = new OrderService(orders, activities, ids, Clock.fixed(NOW.plusSeconds(1), ZoneOffset.UTC), events, identity, new org.xaspire.WuhouCake.shared.json.JsonCodec(new com.fasterxml.jackson.databind.ObjectMapper()), mock(org.xaspire.WuhouCake.order.domain.port.CustomerSubmissions.class));
     private final OrderCommands.Operator operator = new OrderCommands.Operator(UUID.randomUUID(), "员工");
     @BeforeEach void lockLoadsTheOrder() {
+        var account = mock(IdentityFacade.AccountView.class);
+        when(account.access()).thenReturn(EmployeeAccess.of(java.util.EnumSet.allOf(EmployeeAccess.Permission.class)));
+        when(identity.me()).thenReturn(account);
         when(orders.lock(any())).thenAnswer(invocation -> orders.find(invocation.getArgument(0)));
     }
 

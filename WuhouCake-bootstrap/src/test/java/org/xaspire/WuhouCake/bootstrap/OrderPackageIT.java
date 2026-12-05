@@ -228,6 +228,335 @@ class OrderPackageIT {
         manager.data("PUT", path, update);
         assertEquals(404, staff.raw("GET", imagePath, null).statusCode());
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM cake_order_package_image", Integer.class));
+        update.put("expectedVersion", 2); update.put("items", List.of(first, second));
+        var restored = manager.multipart("PUT", path, update, Map.of(image, picture.toByteArray()), key);
+        assertEquals(200, restored.statusCode(), restored.body());
+        assertEquals(404, staff.raw("GET", imagePath + "?selectedVersion=0", null).statusCode());
+        assertEquals(200, staff.raw("GET", imagePath + "?selectedVersion=3", null).statusCode());
+    }
+
+    @Test void sixPackageImagesCommitWithOrderAndReplayIndependentlyOfTemplate() throws Exception {
+        var pictures = new LinkedHashMap<UUID, byte[]>();
+        var rows = new ArrayList<Map<String, Object>>();
+        var targets = new ArrayList<Map<String, Object>>();
+        var selections = new LinkedHashMap<UUID, Map<String, Object>>();
+        for (int i = 0; i < 6; i++) {
+            var image = UUID.randomUUID();
+            var bytes = new ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(12+i, 10, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", bytes);
+            pictures.put(image, bytes.toByteArray());
+            rows.add(Map.of("itemId", UUID.randomUUID(), "imageId", image, "name", "套餐商品" + i, "productType", "OTHER", "quantity", 1));
+            targets.add(Map.of("itemId", UUID.randomUUID(), "name", "订单款式" + i, "productType", "OTHER", "quantity", 1));
+        }
+        var saved = manager.multipart(Map.of("name", "六图套餐", "items", rows), pictures, UUID.randomUUID().toString());
+        assertEquals(201, saved.statusCode(), saved.body());
+        String packageId = json.readTree(saved.body()).at("/data/id").asText();
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            selections.put((UUID) targets.get(i).get("itemId"), Map.of("packageId", packageId,
+                    "itemId", row.get("itemId"), "imageId", row.get("imageId"), "packageVersion", 0));
+        }
+        manager.data("PUT", "/api/order-packages/" + packageId, Map.of("expectedVersion", 0, "name", "调价套餐", "originalAmountCents", 12000, "items", rows));
+        Collections.reverse(targets);
+        var order = Map.of("customer", Map.of("phone", "13800003321"), "fulfillment",
+                Map.of("type", "PICKUP", "requestedReceiveDate", "2026-12-05"), "items", targets, "packageImages", selections);
+        var key = UUID.randomUUID().toString();
+        var last = selections.lastEntry();
+        selections.put(last.getKey(), Map.of("packageId", packageId, "itemId", rows.getFirst().get("itemId"),
+                "imageId", last.getValue().get("imageId"), "packageVersion", 0));
+        var rejected = manager.raw("POST", "/api/orders", order, key);
+        assertEquals(409, rejected.statusCode(), rejected.body());
+        assertEquals("PACKAGE_IMAGE_CHANGED", json.readTree(rejected.body()).path("code").asText());
+        assertEquals(last.getKey().toString(), json.readTree(rejected.body()).at("/data/itemId").asText());
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM cake_order_item WHERE id=?::uuid", Integer.class, last.getKey()));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM cake_order_creation WHERE request_id=?::uuid", Integer.class, key));
+        selections.put(last.getKey(), last.getValue());
+        String id;
+        try (var stream = staff.stream()) {
+            var created = manager.raw("POST", "/api/orders", order, key);
+            assertEquals(201, created.statusCode(), created.body());
+            id = json.readTree(created.body()).at("/data/orderId").asText();
+            var event = stream.events.poll(5, TimeUnit.SECONDS);
+            assertNotNull(event);
+            assertEquals("order.changed", event.name());
+            assertEquals(id, event.data().path("orderId").asText());
+            assertEquals("CREATED", event.data().path("changeType").asText());
+            stream.none();
+        }
+        manager.data("DELETE", "/api/order-packages/" + packageId + "?expectedVersion=1", null);
+        var replay = manager.raw("POST", "/api/orders", order, key);
+        assertEquals(201, replay.statusCode(), replay.body());
+        assertEquals(id, json.readTree(replay.body()).at("/data/orderId").asText());
+        var images = staff.data("GET", "/api/orders/" + id + "/images", null);
+        assertEquals(6, images.size());
+        for (var image : images) {
+            int index = image.path("width").asInt() - 12;
+            assertEquals(10, image.path("height").asInt());
+            assertEquals(targets.get(5-index).get("itemId").toString(), image.path("itemId").asText());
+            assertEquals(200, staff.raw("GET", "/api/orders/" + id + "/images/" + image.path("imageId").asText(), null).statusCode());
+        }
+        assertEquals(6, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE order_id=?::uuid AND type='IMAGE_ADDED'", Integer.class, id));
+        assertEquals(200, manager.raw("POST", "/api/orders/" + id + "/exports/xlsx", null).statusCode());
+        selections.remove(last.getKey());
+        assertCode("IDEMPOTENCY_KEY_CONFLICT", manager.raw("POST", "/api/orders", order, key));
+    }
+
+    @Test void snapshotVersionsShareBytesUntilImageContentChanges() throws Exception {
+        var item = UUID.randomUUID();
+        var firstImage = UUID.randomUUID();
+        var row = new LinkedHashMap<String,Object>(Map.of("itemId", item, "imageId", firstImage,
+                "name", "点心", "productType", "OTHER", "quantity", 1));
+        var body = new LinkedHashMap<String,Object>(Map.of("name", "下午茶", "items", List.of(row), "originalAmountCents", 100));
+        var file = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(10, 8, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", file);
+        var created = manager.multipart(body, firstImage, file.toByteArray(), UUID.randomUUID().toString());
+        assertEquals(201, created.statusCode(), created.body());
+        var id = UUID.fromString(json.readTree(created.body()).at("/data/id").asText());
+        String path = "/api/order-packages/" + id;
+        var draft = UUID.randomUUID();
+        var key = UUID.randomUUID().toString();
+        assertEquals(200, staff.raw("POST", path + "/imports", Map.of("draftId", draft, "version", 0), key).statusCode());
+        String oldPath = path + "/items/" + item + "/images/" + firstImage + "?importId=" + key;
+        var original = staff.raw("GET", oldPath, null);
+        assertEquals(200, original.statusCode());
+        body.put("name", "周末下午茶"); body.put("originalAmountCents", 200); body.put("expectedVersion", 0);
+        row.put("attributes", Map.of("specification", "分开装"));
+        manager.data("PUT", path, body);
+        staff.data("POST", path + "/imports", Map.of("draftId", draft, "version", 1));
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM cake_package_snapshot_image WHERE package_id=?", Integer.class, id));
+        String blobs = "SELECT count(*) FROM cake_package_snapshot_blob b WHERE EXISTS (SELECT FROM cake_package_snapshot_image i WHERE i.package_id=? AND i.content_hash=b.content_hash)";
+        assertEquals(1, jdbc.queryForObject(blobs, Integer.class, id));
+
+        // 重选相同文件会产生新的图片 ID，仍可共用内容。
+        var reselected = UUID.randomUUID();
+        row.put("imageId", reselected); body.put("expectedVersion", 1);
+        assertEquals(200, manager.multipart("PUT", path, body, Map.of(reselected, file.toByteArray()), UUID.randomUUID().toString(), "renamed.png").statusCode());
+        var renamedKey = UUID.randomUUID().toString();
+        assertEquals(200, staff.raw("POST", path + "/imports", Map.of("draftId", draft, "version", 2), renamedKey).statusCode());
+        var renamed = staff.raw("GET", path + "/items/" + item + "/images/" + reselected + "?importId=" + renamedKey, null);
+        assertEquals(200, renamed.statusCode());
+        assertTrue(renamed.headers().firstValue("Content-Disposition").orElseThrow().contains("renamed.png"));
+        assertEquals(original.body(), renamed.body());
+        assertEquals(1, jdbc.queryForObject(blobs, Integer.class, id));
+        var replacement = UUID.randomUUID();
+        row.put("imageId", replacement); body.put("expectedVersion", 2); file.reset();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(16, 8, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", file);
+        assertEquals(200, manager.multipart("PUT", path, body, Map.of(replacement, file.toByteArray()), UUID.randomUUID().toString()).statusCode());
+        var newKey = UUID.randomUUID().toString();
+        assertEquals(200, staff.raw("POST", path + "/imports", Map.of("draftId", draft, "version", 3), newKey).statusCode());
+        assertEquals(2, jdbc.queryForObject(blobs, Integer.class, id));
+        manager.data("DELETE", path + "?expectedVersion=3", null);
+        assertEquals(original.body(), staff.raw("GET", oldPath, null).body());
+        var newer = staff.raw("GET", path + "/items/" + item + "/images/" + replacement + "?importId=" + newKey, null);
+        assertEquals(200, newer.statusCode()); assertNotEquals(original.body(), newer.body());
+    }
+
+    @Test void simultaneousImportsOfDifferentPackagesCanShareTheSameImage() throws Exception {
+        var picture = new java.awt.image.BufferedImage(18, 12, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        picture.setRGB(1, 1, UUID.randomUUID().hashCode());
+        var file = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(picture, "png", file);
+        var paths = new ArrayList<String>();
+        var ids = new ArrayList<UUID>();
+        for (var name : List.of("茶点", "茶会")) {
+            var image = UUID.randomUUID();
+            var row = Map.of("itemId", UUID.randomUUID(), "imageId", image, "productType", "OTHER", "quantity", 1, "name", name);
+            var created = manager.multipart(Map.of("name", name, "items", List.of(row)), image, file.toByteArray(), UUID.randomUUID().toString());
+            assertEquals(201, created.statusCode(), created.body());
+            var id = UUID.fromString(json.readTree(created.body()).at("/data/id").asText());
+            ids.add(id); paths.add("/api/order-packages/" + id + "/imports");
+        }
+        var start = new CyclicBarrier(2);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var jobs = paths.stream().map(path -> pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return staff.raw("POST", path, Map.of("draftId", UUID.randomUUID(), "version", 0));
+            })).toList();
+            for (var job : jobs) {
+                var response = job.get(10, TimeUnit.SECONDS);
+                assertEquals(200, response.statusCode(), response.body());
+            }
+        }
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM cake_package_snapshot_image_data WHERE package_id IN (?,?)",
+                Integer.class, ids.get(0), ids.get(1)));
+        assertEquals(1, jdbc.queryForObject("SELECT count(DISTINCT content_hash) FROM cake_package_snapshot_image WHERE package_id IN (?,?)",
+                Integer.class, ids.get(0), ids.get(1)));
+    }
+
+    @Test void deletingANeverEditedPackageShowsTheDeletingEmployee() throws Exception {
+        var id = manager.data("POST", "/api/order-packages", bundle("直接删除", 1)).path("id").asText();
+        var draft = UUID.randomUUID();
+        staff.data("POST", "/api/order-packages/" + id + "/imports", Map.of("draftId", draft, "version", 0));
+        manager.data("DELETE", "/api/order-packages/" + id + "?expectedVersion=0", null);
+        var change = staff.data("GET", "/api/order-packages/imports/" + draft + "/changes", null).get(0);
+        assertTrue(change.path("deleted").asBoolean());
+        assertEquals("套餐店长", change.path("actorName").asText());
+    }
+
+    @Test void confirmedImportsUseOneCommittedSnapshotWhileManagerWithdrawsAnImage() throws Exception {
+        var itemId = UUID.randomUUID();
+        var imageId = UUID.randomUUID();
+        var png = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(12, 8, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png);
+        var item = Map.of("name", "少糖点心", "itemId", itemId, "imageId", imageId, "productType", "OTHER", "quantity", 1);
+        var saved = manager.multipart(Map.of("name", "旧套餐", "items", List.of(item), "originalAmountCents", 800),
+                imageId, png.toByteArray(), UUID.randomUUID().toString());
+        assertEquals(201, saved.statusCode(), saved.body());
+        var id = UUID.fromString(json.readTree(saved.body()).at("/data/id").asText());
+        var path = "/api/order-packages/" + id;
+        var draft = UUID.randomUUID();
+        var key = UUID.randomUUID().toString();
+        var input = Map.of("version", 0, "draftId", draft);
+        var changePath = "/api/order-packages/imports/" + draft + "/changes";
+        var imagePath = path + "/items/" + itemId + "/images/" + imageId + "?importId=" + key;
+        var unchanged = manager.data("PUT", path, Map.of("name", "旧套餐", "expectedVersion", 0,
+                "originalAmountCents", 800, "items", List.of(item)));
+        assertEquals(0, unchanged.path("version").asInt());
+        var writing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(call -> {
+            call.callRealMethod(); writing.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS)); return null;
+        }).when(packageStore).cleanImages(id);
+        var target = UUID.randomUUID();
+        var order = Map.of("customer", Map.of("phone", "13800003876"), "fulfillment",
+                Map.of("type", "PICKUP", "requestedReceiveDate", "2026-12-05"),
+                "items", List.of(Map.of("itemId", target, "name", "少糖点心", "productType", "OTHER", "quantity", 1)),
+                "packageImages", Map.of(target, Map.of("packageId", id, "itemId", itemId, "imageId", imageId,
+                        "packageVersion", 0, "importId", key)), "packageImportIds", List.of(key));
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var edit = pool.submit(() -> manager.raw("PUT", path, Map.of("name", "新版", "expectedVersion", 0,
+                    "items", List.of(Map.of("name", "新商品", "itemId", itemId, "productType", "OTHER", "quantity", 2)))));
+            try {
+                assertTrue(writing.await(5, TimeUnit.SECONDS));
+                var first = pool.submit(() -> staff.raw("POST", path + "/imports", input, key));
+                var replay = staff.raw("POST", path + "/imports", input, key);
+                assertEquals(200, replay.statusCode(), replay.body());
+                assertEquals(json.readTree(replay.body()).path("data"), json.readTree(first.get().body()).path("data"));
+                assertEquals("旧套餐", json.readTree(replay.body()).at("/data/name").asText());
+                var anotherCopy = staff.raw("POST", path + "/imports", input);
+                assertEquals(200, anotherCopy.statusCode(), anotherCopy.body());
+                assertEquals(0, staff.data("GET", changePath, null).size());
+                var created = staff.raw("POST", "/api/orders", order);
+                assertEquals(201, created.statusCode(), created.body());
+            } finally { release.countDown(); }
+            assertEquals(200, edit.get().statusCode());
+        }
+        var update = staff.data("GET", changePath, null).get(0);
+        assertEquals("套餐店长", update.path("actorName").asText());
+        assertEquals(1, update.path("version").asInt());
+        assertFalse(update.path("updatedAt").asText().isBlank());
+        var deletingManager = employee("SECOND", List.of("STORE_MANAGER"), "STAFF");
+        deletingManager.data("DELETE", path + "?expectedVersion=1", null);
+        var deletion = staff.data("GET", changePath, null).get(0);
+        assertTrue(deletion.path("deleted").asBoolean());
+        assertEquals("SECOND", deletion.path("actorName").asText());
+        assertEquals(200, staff.raw("POST", path + "/imports", input, key).statusCode());
+        assertEquals(404, staff.raw("POST", path + "/imports", input).statusCode());
+        assertEquals(200, staff.raw("GET", imagePath, null).statusCode());
+        assertEquals(404, manager.raw("GET", imagePath, null).statusCode());
+        assertEquals(0, manager.data("GET", changePath, null).size());
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM cake_order_package_import WHERE draft_id=?", Integer.class, draft));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_package_snapshot_image WHERE package_id=?", Integer.class, id));
+        assertArrayEquals(jdbc.queryForObject("SELECT content FROM cake_package_snapshot_image_data WHERE package_id=?", byte[].class, id),
+                jdbc.queryForObject("SELECT content FROM cake_order_image WHERE item_id=?", byte[].class, target));
+        var next = new HashMap<String,Object>(order);
+        var second = UUID.randomUUID();
+        next.put("items", List.of(Map.of("itemId", second, "name", "旧款", "productType", "OTHER", "quantity", 1)));
+        next.put("customer", Map.of("phone", "13800003976"));
+        next.put("packageImages", Map.of(second, ((Map<?,?>)order.get("packageImages")).get(target)));
+        next.put("packageImportIds", List.of(UUID.randomUUID()));
+        var invalidSource = staff.raw("POST", "/api/orders", next);
+        assertEquals(400, invalidSource.statusCode(), invalidSource.body());
+        assertEquals("VALIDATION_FAILED", json.readTree(invalidSource.body()).path("code").asText());
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM cake_order_item WHERE id=?", Integer.class, second));
+        next.put("packageImportIds", List.of(key));
+        assertEquals(201, staff.raw("POST", "/api/orders", next).statusCode());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void orderWaitingForPackageEditUsesCommittedImageSelection(boolean withdrawImage) throws Exception {
+        var sourceItem = UUID.randomUUID();
+        var sourceImage = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var item = new LinkedHashMap<String, Object>(Map.of("name", "点心", "itemId", sourceItem,
+                "imageId", sourceImage, "productType", "OTHER", "quantity", 1));
+        var png = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(12, 8, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png);
+        var saved = manager.multipart(Map.of("name", "点心套餐", "items", List.of(item)), sourceImage, png.toByteArray(), UUID.randomUUID().toString());
+        assertEquals(201, saved.statusCode(), saved.body());
+        var id = UUID.fromString(json.readTree(saved.body()).at("/data/id").asText());
+        var writerPid = new CompletableFuture<Integer>();
+        var commit = new CountDownLatch(1);
+        doAnswer(call -> {
+            call.callRealMethod();
+            writerPid.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+            assertTrue(commit.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(packageStore).cleanImages(id);
+        var source = Map.of("packageId", id, "itemId", sourceItem, "imageId", sourceImage, "packageVersion", 0);
+        var order = Map.of("customer", Map.of("phone", "13800003456"), "fulfillment",
+                Map.of("type", "PICKUP", "requestedReceiveDate", "2026-12-05"),
+                "items", List.of(Map.of("itemId", target, "name", "点心", "productType", "OTHER", "quantity", 1)),
+                "packageImages", Map.of(target, source));
+        if (withdrawImage) item.remove("imageId");
+        try (var clients = Executors.newVirtualThreadPerTaskExecutor()) {
+            var edit = clients.submit(() -> manager.raw("PUT", "/api/order-packages/" + id, Map.of(
+                    "expectedVersion", 0, "name", "点心套餐", "originalAmountCents", 15000, "items", List.of(item))));
+            var pid = writerPid.get(5, TimeUnit.SECONDS);
+            var create = clients.submit(() -> staff.raw("POST", "/api/orders", order));
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!jdbc.queryForObject("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE ?=ANY(pg_blocking_pids(pid)))", Boolean.class, pid)) {
+                    assertTrue(System.nanoTime() < deadline, "建单应在套餐编辑事务提交前等待");
+                    Thread.sleep(20);
+                }
+            } finally { commit.countDown(); }
+            assertEquals(200, edit.get(5, TimeUnit.SECONDS).statusCode());
+            var result = create.get(5, TimeUnit.SECONDS);
+            if (withdrawImage) {
+                assertEquals(409, result.statusCode(), result.body());
+                assertCode("PACKAGE_IMAGE_CHANGED", result);
+                assertEquals(target.toString(), json.readTree(result.body()).at("/data/itemId").asText());
+                assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM cake_order_item WHERE id=?", Integer.class, target));
+            } else {
+                assertEquals(201, result.statusCode(), result.body());
+                assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order_image WHERE item_id=?", Integer.class, target));
+            }
+        } finally { commit.countDown(); }
+    }
+
+    @Test void copiesToDifferentProductsShareTheOrderCountAndStorageLimits() throws Exception {
+        var sourceItem = UUID.randomUUID();
+        var imageId = UUID.randomUUID();
+        var row = Map.of("name", "点心", "itemId", sourceItem, "imageId", imageId, "productType", "OTHER", "quantity", 1);
+        var raster = new java.awt.image.BufferedImage(512, 512, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        var pixels = new Random(1).ints(512 * 512).toArray();
+        raster.setRGB(0, 0, 512, 512, pixels, 0, 512);
+        var png = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(raster, "png", png);
+        var saved = manager.multipart(Map.of("name", "带图点心", "items", List.of(row)), imageId, png.toByteArray(), UUID.randomUUID().toString());
+        assertEquals(201, saved.statusCode(), saved.body());
+        var source = Map.of("packageId", json.readTree(saved.body()).at("/data/id").asText(), "itemId", sourceItem, "imageId", imageId, "packageVersion", 0);
+        var selections = new LinkedHashMap<UUID, Object>();
+        var items = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < 41; i++) {
+            var id = UUID.randomUUID();
+            selections.put(id, source);
+            items.add(Map.of("name", "独立款式" + i, "itemId", id, "quantity", 1, "productType", "OTHER"));
+        }
+        var order = Map.of("customer", Map.of("phone", "13800003322"), "fulfillment", Map.of("type", "PICKUP",
+                "requestedReceiveDate", "2026-12-05"), "items", items, "packageImages", selections);
+        var key = UUID.randomUUID().toString();
+        assertCode("ORDER_IMAGE_COUNT_EXCEEDED", manager.raw("POST", "/api/orders", order, key));
+        selections.pollLastEntry();
+        assertCode("ORDER_IMAGE_STORAGE_EXCEEDED", manager.raw("POST", "/api/orders", order, key));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM cake_order WHERE customer_phone='13800003322'", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM cake_order_creation WHERE request_id=?::uuid", Integer.class, key));
+        while (selections.size() > 1) selections.pollLastEntry();
+        assertEquals(201, manager.raw("POST", "/api/orders", order, key).statusCode());
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order WHERE customer_phone='13800003322'", Integer.class));
     }
 
     @Test void onlyAuthorizedRequestsReachAdmissionAndSixteenPartsCanBeSaved() throws Exception {
@@ -308,7 +637,7 @@ class OrderPackageIT {
         images.put(images.keySet().iterator().next(), new byte[]{1, 2, 3});
         assertCode("PACKAGE_CREATION_CONFLICT", manager.multipart(body, images, key));
         assertEquals(7, calls.get());
-        verify(packageStore, never()).image(any(), any(), any());
+        verify(packageStore, never()).image(any(), any(), any(), any());
     }
 
     @Test void largePackageChangesKeepFullAuditSnapshots() throws Exception {
@@ -341,6 +670,52 @@ class OrderPackageIT {
             assertNotNull(jdbc.queryForObject("SELECT items->0->>'itemId' FROM " + schema + ".cake_order_package WHERE id=?::uuid", String.class, originalId));
         } finally { jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); }
     }
+    @Test void existingPackagePngAndJpegRetainTheirBytesAndDimensions() throws Exception {
+        String schema = "package_dimensions_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            var config = org.flywaydb.core.Flyway.configure().dataSource(dataSource).locations("classpath:db/migration")
+                    .schemas(schema).defaultSchema(schema);
+            config.target("44").load().migrate();
+            var originals = new LinkedHashMap<UUID, byte[]>();
+            for (String format : List.of("png", "jpeg")) {
+                var id = UUID.randomUUID();
+                var itemId = UUID.randomUUID();
+                var imageId = UUID.randomUUID();
+                var item = Map.of("itemId", itemId, "imageId", imageId, "productType", "OTHER", "name", format, "quantity", 1);
+                jdbc.update("INSERT INTO " + schema + ".cake_order_package(id,name,items,updated_at) VALUES (?,?,?::jsonb,now())",
+                        id, format, json.writeValueAsString(List.of(item)));
+                var output = new ByteArrayOutputStream();
+                javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(29, 13, java.awt.image.BufferedImage.TYPE_INT_RGB), format, output);
+                originals.put(imageId, output.toByteArray());
+                jdbc.update("INSERT INTO " + schema + ".cake_order_package_image(package_id,item_id,image_id,filename,content_type,content,fingerprint) VALUES (?,?,?,?,?,?,?)",
+                        id, itemId, imageId, "old." + format, "image/" + format, output.toByteArray(), "old");
+            }
+            config.target("45").load().migrate();
+            for (var original : originals.entrySet())
+                assertArrayEquals(original.getValue(), jdbc.queryForObject("SELECT content FROM " + schema +
+                        ".cake_order_package_image WHERE image_id=? AND width=29 AND height=13 AND introduced_version=0", byte[].class, original.getKey()));
+            var legacyWrite = assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> jdbc.update(
+                    "INSERT INTO " + schema + ".cake_order_package_image(package_id,item_id,image_id,filename,content_type,content,fingerprint) " +
+                    "SELECT package_id,?,?,'replacement.png',content_type,content,fingerprint FROM " + schema +
+                    ".cake_order_package_image WHERE content_type='image/png'", UUID.randomUUID(), UUID.randomUUID()));
+            var constraint = assertInstanceOf(java.sql.SQLException.class, legacyWrite.getMostSpecificCause());
+            assertEquals("23502", constraint.getSQLState(), "V45 requires dimensions on new image writes");
+            config.target("46").load().migrate();
+            jdbc.update("INSERT INTO " + schema + ".cake_package_snapshot(package_id,version,name,items,updated_at) " +
+                    "SELECT id,v,name,items,updated_at FROM " + schema + ".cake_order_package CROSS JOIN generate_series(0,1) v");
+            jdbc.update("INSERT INTO " + schema + ".cake_package_snapshot_image(package_id,version,item_id,image_id,filename,content_type,width,height,content) " +
+                    "SELECT package_id,v,item_id,image_id,filename,content_type,width,height,content FROM " + schema +
+                    ".cake_order_package_image CROSS JOIN generate_series(0,1) v");
+            config.target("47").load().migrate();
+            assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM " + schema + ".cake_package_snapshot_blob", Integer.class));
+            for (var original : originals.entrySet()) {
+                var copies = jdbc.queryForList("SELECT content FROM " + schema + ".cake_package_snapshot_image_data WHERE image_id=?", byte[].class, original.getKey());
+                assertEquals(2, copies.size());
+                copies.forEach(bytes -> assertArrayEquals(original.getValue(), bytes));
+            }
+        } finally { jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); }
+    }
+
     @Test void categoryMigrationPreservesOriginalsAttributesAndHistoricalSnapshots() throws Exception {
         String schema = "category_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         try {
@@ -405,19 +780,25 @@ class OrderPackageIT {
             return multipart(body, Map.of(imageId, image), key);
         }
         HttpResponse<String> multipart(Object body, Map<UUID, byte[]> images, String key) throws Exception {
+            return multipart("POST", "/api/order-packages", body, images, key);
+        }
+        HttpResponse<String> multipart(String method, String path, Object body, Map<UUID, byte[]> images, String key) throws Exception {
+            return multipart(method, path, body, images, key, "item.png");
+        }
+        HttpResponse<String> multipart(String method, String path, Object body, Map<UUID, byte[]> images, String key, String filename) throws Exception {
             String boundary = "wuhou-" + UUID.randomUUID();
             var utf8 = java.nio.charset.StandardCharsets.UTF_8;
             var parts = new ArrayList<HttpRequest.BodyPublisher>();
             parts.add(HttpRequest.BodyPublishers.ofString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"package\"; filename=\"manifest.json\"\r\nContent-Type: application/json\r\n\r\n" + json.writeValueAsString(body), utf8));
             for (var image : images.entrySet()) {
-                parts.add(HttpRequest.BodyPublishers.ofString("\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + image.getKey() + "\"; filename=\"item.png\"\r\nContent-Type: image/png\r\n\r\n", utf8));
+                parts.add(HttpRequest.BodyPublishers.ofString("\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + image.getKey() + "\"; filename=\"" + filename + "\"\r\nContent-Type: image/png\r\n\r\n", utf8));
                 parts.add(HttpRequest.BodyPublishers.ofByteArray(image.getValue()));
             }
             parts.add(HttpRequest.BodyPublishers.ofString("\r\n--" + boundary + "--\r\n", utf8));
             var content = HttpRequest.BodyPublishers.concat(parts.toArray(HttpRequest.BodyPublisher[]::new));
-            var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/order-packages"))
+            var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                     .timeout(java.time.Duration.ofSeconds(15)).header("Idempotency-Key", key)
-                    .header("Content-Type", "multipart/form-data; boundary=" + boundary).POST(content);
+                    .header("Content-Type", "multipart/form-data; boundary=" + boundary).method(method, content);
             if (token != null) request.header("Authorization", "Bearer " + token);
             return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         }
@@ -425,7 +806,9 @@ class OrderPackageIT {
         HttpResponse<String> raw(String method, String path, Object body, String key) throws Exception {
             boolean auth = path.startsWith("/api/auth/"); if (auth && !method.equals("GET")) raw("GET", "/api/auth/csrf", null);
             var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).header("Content-Type", "application/json").timeout(java.time.Duration.ofSeconds(15));
-            if (method.equals("POST") && path.equals("/api/order-packages")) request.header("Idempotency-Key", key);
+            if (method.equals("POST") && path.equals("/api/orders"))
+                request.header("Idempotency-Key", key).header("X-Wuhou-Order-Submission", body instanceof Map<?,?> fields && fields.containsKey("packageImportIds") ? "3+package-imports" : "3+package-images");
+            if (method.equals("POST") && (path.equals("/api/order-packages") || path.endsWith("/imports"))) request.header("Idempotency-Key", key);
             if (!auth && token != null) request.header("Authorization", "Bearer " + token);
             if (auth && !method.equals("GET")) cookies.getCookieStore().getCookies().stream().filter(c -> c.getName().equals("XSRF-TOKEN")).findFirst().ifPresent(c -> request.header("X-XSRF-TOKEN", c.getValue()));
             request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));

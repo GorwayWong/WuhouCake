@@ -30,6 +30,38 @@ public interface OrderImageMapper {
             + " CAST(#{image.itemId} AS uuid), #{image.contentType}, #{image.filename}, #{image.size}, #{image.width}, #{image.height},"
             + " CAST(#{image.uploadedBy} AS uuid), #{image.uploaderNameSnapshot}, #{image.uploadedAt}, #{content}, 1)")
     void insert(@Param("image") Row image, @Param("content") byte[] content);
+    @Select("""
+            <script>
+            SELECT id::text FROM cake_order_package WHERE id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">CAST(#{id} AS uuid)</foreach>
+            ORDER BY id FOR SHARE
+            </script>
+            """)
+    List<String> lockPackagesForCopy(@Param("ids") List<String> ids);
+
+    @Select(value = """
+            <script>
+            INSERT INTO cake_order_image (id, order_id, item_id, content_type, filename, size, width, height,
+                uploaded_by, uploader_name_snapshot, uploaded_at, content, processing_version)
+            SELECT CAST(#{newImageId} AS uuid), CAST(#{orderId} AS uuid), CAST(#{targetItemId} AS uuid),
+                i.content_type, i.filename, octet_length(i.content), i.width, i.height, CAST(#{actorId} AS uuid),
+                #{actorName}, #{now}, i.content, 1
+            <choose><when test="importId != null">
+            FROM cake_order_package_import r JOIN cake_package_snapshot_image_data i USING (package_id,version)
+            WHERE r.actor_id=CAST(#{actorId} AS uuid) AND r.import_id=CAST(#{importId} AS uuid)
+                AND i.package_id=CAST(#{packageId} AS uuid) AND i.version=#{selectedVersion}
+                AND i.item_id=CAST(#{sourceItemId} AS uuid) AND i.image_id=CAST(#{sourceImageId} AS uuid)
+            </when><otherwise>
+            FROM cake_order_package_image i JOIN cake_order_package p ON p.id=i.package_id
+            WHERE p.deleted_at IS NULL AND p.id=CAST(#{packageId} AS uuid)
+                AND i.item_id=CAST(#{sourceItemId} AS uuid) AND i.image_id=CAST(#{sourceImageId} AS uuid)
+                AND #{selectedVersion} BETWEEN i.introduced_version AND p.version
+            </otherwise></choose>
+            RETURNING
+            """ + COLUMNS + "</script>", affectData = true)
+    @Options(flushCache = Options.FlushCachePolicy.TRUE)
+    Row copyPackageImage(String orderId, String targetItemId, String newImageId, String packageId,
+            String sourceItemId, String sourceImageId, long selectedVersion, String importId, String actorId, String actorName, Instant now);
     @Select("SELECT " + COLUMNS + " FROM cake_order_image WHERE order_id=CAST(#{id} AS uuid) AND NOT is_removed ORDER BY uploaded_at, id")
     List<Row> list(String id);
     @Select("<script>SELECT " + COLUMNS + " FROM cake_order_image WHERE order_id IN "

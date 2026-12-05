@@ -73,12 +73,14 @@ export async function synchronize(client: QueryClient, orderId?: string, deleted
 }
 export async function synchronizePackages(client: QueryClient, packageId?: string) {
   const lists: QueryFilters = { queryKey: ['order-packages'], predicate: query => query.queryKey[1] !== 'detail' };
+  const imports: QueryFilters = { queryKey: ['order-package-import-changes'],
+    predicate: query => !packageId || Array.isArray(query.queryKey[2]) && query.queryKey[2].includes(packageId) };
   // 首次列表读取也必须取消，否则失效操作可能复用通知之前的旧请求。
   await Promise.all([
-    client.cancelQueries(lists),
+    client.cancelQueries(lists), client.cancelQueries(imports),
     client.cancelQueries({ queryKey: packageId ? ['order-packages', 'detail', packageId] : ['order-packages', 'detail'] }),
   ]);
-  return client.invalidateQueries(lists);
+  return Promise.all([client.invalidateQueries(lists), client.invalidateQueries(imports)]);
 }
 export const changeLabels: Record<string, string> = { CREATED: '新订单', ITEM_CHANGED: '商品资料已更新', NOTE: '新增协作备注', PAYMENT_STATUS_CHANGED: '付款状态已更新',
   ORDER_PRODUCTION_CHANGED: '制作进度已更新', ORDER_FULFILLMENT_CHANGED: '交付状态已更新', ORDER_CANCELLED: '订单已取消', ORDER_INFORMATION_CHANGED: '订单资料已更新',

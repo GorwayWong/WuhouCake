@@ -31,6 +31,48 @@ test('复制标签页的旧草稿版本不能覆盖或删除新版本', async ()
   } finally { await closeTestContext(fixture.context); }
 });
 
+test('套餐维护首次拦截可继续编辑，回执丢失后再遇维护仍按原键确认', async () => {
+  const { context, page, model } = await createOrderFixture(browser, base);
+  const calls = [], records = new Map();
+  try {
+    await context.route('**/api/me', route => route.fulfill({ json: { success: true, data: {
+      accountId: model.account, jobRoles: ['STORE_MANAGER'], access: { permissions: [], uiCapabilities: [] },
+    } } }));
+    await context.route('**/api/order-packages**', route => {
+      const req = route.request();
+      if (req.method() === 'GET') return route.fulfill({ json: { success: true, data: { items: [...records.values()], total: records.size, size: 20, page: 1 } } });
+      const key = req.headers()['idempotency-key'], body = req.postDataJSON();
+      calls.push({ key, body });
+      if (calls.length === 1 || calls.length === 3) return route.fulfill({ status: 503, json: { success: false, code: 'PACKAGE_MAINTENANCE' } });
+      if (!records.has(key)) records.set(key, { ...body, id: crypto.randomUUID(), version: 0, updatedAt: new Date().toISOString() });
+      return calls.length === 2 ? route.abort('failed') : route.fulfill({ status: 201, json: { success: true, data: records.get(key) } });
+    });
+    await page.goto(base + '/#/admin/order-packages'); await page.reload();
+    await page.getByRole('button', { name: '新建套餐', exact: true }).first().click();
+    await page.locator('#package-name').fill('茶歇套餐');
+    await page.getByLabel('商品 1 的名称', { exact: true }).fill('点心');
+    const save = page.getByRole('button', { name: '保存套餐', exact: true });
+    const confirm = page.getByRole('button', { name: '确认原操作结果' });
+    const maintenance = page.getByText('套餐正在维护，请稍后重试。', { exact: true });
+    await save.click();
+    await maintenance.waitFor({ timeout: 5000 });
+    assert.equal(await confirm.count(), 0);
+    assert.equal(await page.locator('#package-name').inputValue(), '茶歇套餐');
+    await page.locator('#package-name').fill('周末茶歇套餐');
+    await save.click();
+    await confirm.click();
+    await maintenance.waitFor();
+    assert.equal(await save.isDisabled(), true);
+    await page.reload();
+    await confirm.click();
+    await page.getByText('套餐已保存，员工下单时即可选用。').waitFor();
+    assert.equal(calls.length, 4);
+    assert.ok(calls[1].key);
+    assert.deepEqual(calls[2], calls[1]); assert.deepEqual(calls[3], calls[1]);
+    assert.equal(records.size, 1);
+  } finally { await closeTestContext(context); }
+});
+
 test('七张套餐图片保存响应丢失后刷新，使用原文件和原幂等键确认且不重复创建', async () => {
   const fixture = await createOrderFixture(browser, base);
   const { context, page, png, model } = fixture;

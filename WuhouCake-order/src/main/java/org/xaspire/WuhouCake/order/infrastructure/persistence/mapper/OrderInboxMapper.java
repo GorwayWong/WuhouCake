@@ -16,9 +16,20 @@ public interface OrderInboxMapper extends OrderInbox {
     void put(String account,String orderId,String orderNo,String category,String changeType,long version);
     @Select("SELECT count(*) FROM order_inbox" + FILTER)
     long count(String account,String category);
-    @Select("SELECT order_id::text,order_no,change_type,version,received_at, EXISTS (SELECT 1 FROM cake_order o WHERE o.id=order_inbox.order_id AND o.deleted_at IS NOT NULL) AS deleted FROM order_inbox" + FILTER
-          + " ORDER BY received_at DESC, order_id LIMIT 20 OFFSET #{offset}")
-    List<Entry> entries(String account,String category,long offset);
+    @Select("""
+        SELECT n.order_id::text,n.order_no,n.change_type,n.version,n.received_at,o.deleted_at IS NOT NULL AS deleted,
+               item.name AS order_name,item.size
+        FROM order_inbox n JOIN cake_order o ON o.id=n.order_id
+        LEFT JOIN LATERAL (
+            SELECT i.name,CASE WHEN upper(btrim(i.product_type))='CAKE' THEN cake_size_text(i.attributes) END AS size
+            FROM cake_order_item i WHERE i.order_id=n.order_id AND NOT i.is_removed AND btrim(i.name) != ''
+            ORDER BY CASE WHEN upper(btrim(i.product_type))='CAKE' THEN 0 ELSE 1 END,i.position NULLS LAST,i.created_at,i.id
+            LIMIT 1
+        ) item ON o.deleted_at IS NULL OR #{canReadDeleted}
+        WHERE n.account_id=CAST(#{account} AS uuid) AND n.category=#{category}
+        ORDER BY n.received_at DESC,n.order_id LIMIT 20 OFFSET #{offset}
+        """)
+    List<Entry> entries(String account,String category,long offset,boolean canReadDeleted);
     @Select("SELECT pg_current_snapshot()::text")
     String snapshot();
     @Delete("DELETE FROM order_inbox" + FILTER + " AND pg_visible_in_snapshot(written_by, CAST(#{snapshot} AS pg_snapshot))")

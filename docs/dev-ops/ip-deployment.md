@@ -2,6 +2,16 @@
 
 ## 当前实例
 
+2026-11-30 起，生产入口为 [https://8.163.112.40](https://8.163.112.40)，部署目录为 `/srv/wuhou`，Compose 项目名为 `wuhou-ip`。使用 `wuhou` 登录并通过 `sudo` 管理服务。新机的日志、备份任务与迁移验收记录见[新机交接](server-migration-20261130.md)。
+
+2026-11-30 21:21（北京时间）核实，生产主机为 `iZ7xv6u968rx8eobajs6n0Z`，运行 Ubuntu 24.04.2 LTS，2 核、1,613 MiB 内存，40 GiB 系统盘当时可用约 27 GiB。网关监听公网 80/443，应用端口 8080 绑定回环地址。应用、图片服务、PostgreSQL、Redis 均为 healthy，应用就绪检查返回 `UP`，公网 HTTPS 首页返回 200。Docker 与 cron 正在运行，生产备份、备份状态采集和证书续期由 `/etc/cron.d/wuhou-production` 调度。
+
+运维 Mac 使用 `ssh wuhou-prod` 登录生产机，执行 `sudo -n /usr/local/sbin/wuhou-inspect status` 查看服务。测试机为 `47.106.168.39`，部署目录为 `/home/tago-deploy/wuhou`。两台主机的 Compose 项目都叫 `wuhou-ip`，启停前应核对 SSH 目标和部署目录。
+
+## 原服务器部署记录
+
+测试机 `47.106.168.39` 的午逅服务与三项运维定时任务已于 2026-11-30 21:22（北京时间）停止，数据卷保留。停机记录和原任务位置见[迁移交接中的原机材料](server-migration-20261130.md#原机材料)。
+
 2026-11-01 部署于 `47.106.168.39`，访问入口为 `https://47.106.168.39`，HTTP 自动跳转到 HTTPS。使用 Let's Encrypt 的 IP 证书，不需要配置域名。IP 证书有效期约六天，必须保持 80 端口可达并正常执行续期。
 
 部署目录为 `/home/tago-deploy/wuhou`，Compose 项目名为 `wuhou-ip`。前后端来自部署时的当前工作区，包含已有未提交的业务修改。未迁移本机业务数据库，线上为独立的新数据库。旧 TAGO 环境保持停止，其卷、证书和恢复资料保留。
@@ -84,6 +94,12 @@ V40 在有效订单上建立取货日和出品时间索引。普通建索引会�
 
 已发布多渠道前端后，发布脚本会在备份前拒绝换回旧录单页。首次启用多渠道前端时，若在网关切换前失败，仍按原有条件判断能否回退；一旦开始切换网关，故障恢复须使用兼容新版草稿库的前端。
 
+带套餐图的录单页另外声明 `wuhou-package-image-submission-protocol=3+package-images`。导入快照的录单页还声明 `wuhou-package-import-submission-protocol=3+package-imports`。完整预检、普通启动和发布均核对订单模块 JAR 内的对应协议。候选缺少 V45–V47 中任何已应用的迁移时，脚本拒绝启动旧镜像。首次上线套餐快照按下文停写。恢复后端服务时，镜像须支持迁移后的图片宽高及快照表结构。
+
+发布前同步本版 `deploy-ip.sh`。录单页用 `wuhou-creation-draft-db-version=3` 声明它支持的浏览器草稿库版本。脚本核实运行中的基线页面后登记其版本，在开始切换网关前将候选页面的版本原子写入 `maintenance/frontend-draft-db-version.json`，只保留该站点可能已提供给浏览器的最高版本。普通启动遇到相同版本时，先同步记录所在目录，再按需启动 PostgreSQL 核对付款迁移。更高版本在付款检查通过后、启动网关前登记。完整预检仅读取该记录。
+
+候选应用在网关切换前失败时，仍可按原条件回退。网关开始切换后，若上一版读不了已登记的草稿版本，就保留 `manual-recovery` 记录并使用兼容前端恢复。归档 `release-pending.json` 时保留独立的版本文件。例如已登记 v3 后，发布、完整预检及普通启动都会拒绝 v2，支持 v3 的前端可以继续恢复。备份或迁移部署目录时一同保留最高版本，浏览器草稿不会随服务器数据库恢复而降级。首次为已有站点引入本版脚本时，若尚无该记录，应先核实曾对外提供的前端版本，使用兼容产物初始化。
+
 新版前端入口声明 `wuhou-payment-methods=1`。完整预检、普通启动、发布及恢复会核对前端和镜像，该声明要求订单模块包含 V44。对已登记、已初始化且尚无业务对象的数据库，完整预检和普通首次启动允许 Flyway 建表。发布回退仍须核实完整、成功的迁移历史。数据库成功应用 V44 后，脚本拒绝启动缺少多渠道付款迁移的应用镜像。旧镜像需要查询数据库历史。数据库停机时，完整预检提示先单独执行 `./deploy-ip.sh postgres`；普通启动会先启动登记的数据库，核验成功后再启动应用。故障时使用支持多渠道的应用版本前滚修复；如必须恢复迁移前的数据状态，按[整库恢复流程](backup-recovery.md)处理。
 
 若回退条件不满足、回退探测失败或发布中断，先保留 `maintenance/release-pending.json`，核对当前容器、`.env`、数据库迁移历史和发布期间的写入。
@@ -98,6 +114,41 @@ V40 在有效订单上建立取货日和出品时间索引。普通建索引会�
 套餐和订单图片上传分别允许一个请求解析 Multipart，竞争同一个解码槽。Caddy 2.10.2 为套餐 multipart 单独提供 90 秒请求体读取期限，浏览器对带附件的套餐保存等待最多 150 秒。套餐入口超额时立即返回 `503 IMAGE_PROCESSING_BUSY`。订单入口保留两个等待位，每个最多等 2 秒。套餐按顺序解码，整批处理期限 30 秒，每次调用最多 12 秒且不得超过剩余批次时间。输入和输出都受大小限制，超时或解码失败时尚未进入套餐写事务。
 
 图片端以只读文件系统和 16 MiB tmpfs 运行。子 JVM 可在异常退出后重新启动处理下一张图。子进程强杀后两秒仍存活或临时文件无法清理时，监督进程退出，容器由 `restart: unless-stopped` 恢复。若健康检查持续失败，检查 tmpfs、容器退出状态、cgroup OOM 与网络。运行时监控和预发布压测步骤见专项报告。
+
+### 套餐快照迁移停写
+
+在部署目录操作，保持 `app`、`image-worker`、`gateway` 运行。请店员先保存正在编辑的草稿；切换完成后刷新旧录单页。暂停经宿主机 `127.0.0.1:8080` 直连写套餐的脚本（如有）。
+
+1. 备份宿主机的 `gateway/Caddyfile`，在其 `handle /api/*` 块内、`reverse_proxy` 之前临时加入以下两条指令。目录挂载会让网关重建后继续使用同一规则。
+
+   ```caddyfile
+   @packageWrites {
+       path /api/order-packages /api/order-packages/*
+       method POST PUT PATCH DELETE
+   }
+   respond @packageWrites `{"success":false,"code":"PACKAGE_MAINTENANCE","message":"套餐正在维护，请稍后重试。"}` 503
+   ```
+
+2. 校验并加载规则，再用无凭据的探测请求确认响应为 503 且错误码为 `PACKAGE_MAINTENANCE`。新版页面遇到首次拦截时保留输入，提示稍后重试。之前丢过回执的操作继续用原请求键核对。仍在运行的旧页面沿用原有的结果核对流程。校验或加载失败时先恢复原配置、核对网关状态。静态页面和应用 readiness 仍用于发布基线探测。
+
+   ```bash
+   docker compose exec -T gateway caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile &&
+     docker compose exec -T gateway caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+   site_ip=$(docker compose exec -T gateway printenv PUBLIC_IP)
+   curl --noproxy '*' --connect-to "$site_ip:443:127.0.0.1:443" -i -X POST "https://$site_ip/api/order-packages/maintenance-probe/imports"
+   ```
+
+3. 等切换前的录入、上传请求完成。以下命令从旧应用读取所有在途 HTTP 写请求数量。读数大于零时稍后再查；抓取失败或没有指标时暂停发布。确认读数为零且直连脚本已停后，执行现有的 `./deploy-ip.sh --release "$candidate_image" "$candidate_release_dir"`。
+
+   ```bash
+   set -o pipefail
+   docker compose exec -T app wget -qO- http://127.0.0.1:8080/actuator/prometheus |
+     awk '/^http_server_requests_active_seconds_bucket\{/ && /le="\+Inf"/ {
+       seen=1; if (/method="(POST|PUT|PATCH|DELETE)"/) active += $NF
+     } END { if (!seen) exit 2; print "在途写请求:", active+0; exit (active != 0) }'
+   ```
+
+4. 发布成功并登记候选版本后，从 `gateway/Caddyfile` 移除第 1 步的匹配器和响应指令，重复第 2 步的校验和重载，恢复直连脚本，执行[带图创建、换图和旧草稿建单冒烟](../verification/2026-12-04-package-import-handoff.md#上线交接)。发布失败时保留停写规则，按上文恢复兼容版本后再开放。
 
 ## 日常操作
 
@@ -118,10 +169,14 @@ docker compose restart app
 
 生产每天北京时间 03:35 备份到本机，备份失败、漏跑与磁盘告警显示在管理员「服务器情况」并写入主机日志。保留和恢复步骤见[单机单盘备份与恢复](backup-recovery.md)。异机、异盘和[时间点恢复](pitr-ip.md)为可选项。
 
-证书续期每 12 小时运行，用 `flock` 避免重叠，日志位于 `maintenance/renew.log`。
+证书续期的目标排程为每天北京时间 03:00，使用生产主机的 `/etc/cron.d/wuhou-production` 调度。Certbot 成功更新证书后写入待重载标记。Caddy 重载成功后清除标记，失败则保留至下次检查重试。检查日志位于 `maintenance/renew.log`。
+
+```cron
+0 3 * * * root /usr/bin/flock -n /srv/wuhou/maintenance/cert-renew.lock /srv/wuhou/renew-ip-certificate.sh >> /srv/wuhou/maintenance/renew.log 2>&1
+```
 
 ```bash
-cd /home/tago-deploy/wuhou
+cd /srv/wuhou
 ./renew-ip-certificate.sh
 docker compose run --rm -T certbot renew --dry-run --no-random-sleep-on-renew
 ```

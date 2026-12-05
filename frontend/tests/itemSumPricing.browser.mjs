@@ -66,7 +66,7 @@ test('套餐售价与商品明细有差额仍可带入，改商品不覆盖整�
   try {
     const value = { id: 'p', name: '茶歇', version: 1, updatedAt: '', originalAmountCents: 999, memberAmountCents: null,
       items: [{ itemId: crypto.randomUUID(), imageId: null, name: '点心', productType: 'OTHER', quantity: 2, unitPriceCents: 1000, memberPriceCents: null, attributes: { specification: '少糖\n独立包装' } }] };
-    await context.route('**/api/order-packages**', route => route.fulfill({ json: { success: true, data: new URL(route.request().url()).pathname.endsWith('/p') ? value : { items: [value], total: 1, page: 1, size: 20 } } }));
+    await context.route('**/api/order-packages**', route => route.fulfill({ json: { success: true, data: new URL(route.request().url()).pathname.endsWith('/changes') ? [] : new URL(route.request().url()).pathname !== '/api/order-packages' ? value : { items: [value], total: 1, page: 1, size: 20 } } }));
     await page.getByRole('button', { name: '导入套餐', exact: true }).click();
     await page.locator('.package-picker select').selectOption('p');
     await page.getByRole('button', { name: '带入商品', exact: true }).click();
@@ -88,7 +88,7 @@ test('未报价套餐可带入并保存未付订单', async () => {
     const value = { id: 'unpriced', name: '未报价套餐', version: 1, originalAmountCents: null, memberAmountCents: null,
       items: [{ itemId: crypto.randomUUID(), imageId: null, name: '果盘', productType: 'OTHER', quantity: 5, attributes: {} }] };
     await context.route('**/api/order-packages**', route => route.fulfill({ json: { success: true, data:
-      new URL(route.request().url()).pathname.endsWith('/unpriced') ? value : { items: [value], total: 1, page: 1, size: 20 } } }));
+      new URL(route.request().url()).pathname.endsWith('/changes') ? [] : new URL(route.request().url()).pathname !== '/api/order-packages' ? value : { items: [value], total: 1, page: 1, size: 20 } } }));
     await page.locator('#phone').fill('13800000000');
     await page.getByRole('button', { name: /交接方式/ }).click();
     await page.getByRole('option', { name: '门店自提' }).click();
@@ -122,6 +122,7 @@ for (const change of ['updated', 'deleted', 'timeout', 'cancelled', 'offline', '
     const images = [];
     await context.route('**/api/order-packages?*', route => route.fulfill({ json: { success: true,
       data: { items: value ? [value] : [], total: value ? 1 : 0, page: 1, size: 20 } } }));
+    await context.route(`**/api/order-packages/${id}/imports`, route => route.fulfill({ json: { success: true, data: value } }));
     await context.route(`**/api/order-packages/${id}`, async route => {
       detailReads++;
       if (detailReads === 2 && ['timeout', 'cancelled', 'offline'].includes(change)) await pending.promise;
@@ -190,59 +191,300 @@ for (const change of ['updated', 'deleted', 'timeout', 'cancelled', 'offline', '
     if (change !== 'deleted' && change !== 'redacted') {
       await confirm.click();
       await dialog.waitFor({ state: 'detached' });
-      assert.equal(detailReads, 4);
+      assert.equal(detailReads, 3);
       await cycleOrderDraft(page);
       assert.equal((await saved()).value.items.at(-1).name, value.items[0].name);
       assert.equal(await page.locator('#totalAmount').inputValue(), change === 'updated' ? '125.00' : '110.00');
-      assert.equal(images.length, 1);
-      assert.ok(images[0].endsWith(value.items[0].imageId));
+      assert.equal((await saved()).value.items.at(-1).packageImage.imageId, value.items[0].imageId);
     }
     assert.deepEqual(errors, []);
   } finally { pending.resolve(); sendEvent.resolve(); await context.close(); }
 });
 
-for (const change of ['updated', 'deleted']) test(`套餐图片读取期间${change === 'updated' ? '更新' : '删除'}，保留原草稿`, async () => {
-  const { context, page, complete, png, errors } = await createOrderFixture(browser, base);
-  const imageRequested = Promise.withResolvers(), releaseImage = Promise.withResolvers();
-  const id = crypto.randomUUID(), itemId = crypto.randomUUID();
-  let current = { id, name: '点心套餐', version: 1, originalAmountCents: 10000, memberAmountCents: null,
-    items: [{ itemId, imageId: crypto.randomUUID(), name: '原款点心', productType: 'OTHER', quantity: 1,
-      unitPriceCents: 10000, memberPriceCents: null, attributes: {} }] };
+test('仅缺图片上传权限的员工仍可用原价和数量导入套餐下单', async () => {
+  const { context, page, model } = await createOrderFixture(browser, base);
+  const id = crypto.randomUUID();
+  const item = { itemId: crypto.randomUUID(), imageId: crypto.randomUUID(), name: '礼盒', productType: 'OTHER', quantity: 2, attributes: {} };
+  const value = { id, name: '礼盒套餐', version: 1, originalAmountCents: 800, memberAmountCents: null, items: [item] };
   try {
-    if (change === 'deleted') {
-      await complete();
-      await page.locator('#totalAmount').fill('88');
-    }
-    const before = await visibleOrderFields(page);
-    await context.route('**/api/order-packages?*', route => route.fulfill({ json: { success: true,
-      data: { items: current ? [current] : [], total: current ? 1 : 0, page: 1, size: 20 } } }));
-    await context.route(`**/api/order-packages/${id}`, route => current
-      ? route.fulfill({ json: { success: true, data: current } })
-      : route.fulfill({ status: 404, json: { success: false, code: 'PACKAGE_NOT_FOUND' } }));
-    await context.route(`**/api/order-packages/${id}/items/*/images/*`, async route => {
-      imageRequested.resolve();
-      await releaseImage.promise;
-      await route.fulfill({ contentType: 'image/png', body: png });
+    model.permissions = model.permissions.filter(permission => permission !== 'ORDER_IMAGE_UPLOAD');
+    await page.reload();
+    await page.locator('#phone').fill('13800000000');
+    await page.getByRole('button', { name: /交接方式/ }).click();
+    await page.getByRole('option', { name: '门店自提' }).click();
+    await context.route('**/api/order-packages**', route => {
+      const path = new URL(route.request().url()).pathname;
+      return route.fulfill({ json: { success: true, data: path.endsWith('/changes') ? [] : path.endsWith('/order-packages')
+        ? { items: [value], total: 1, page: 1, size: 20 } : value } });
     });
     await page.getByRole('button', { name: '导入套餐', exact: true }).click();
     await page.locator('.package-picker select').selectOption(id);
     await page.getByRole('button', { name: '带入商品', exact: true }).click();
-    if (change === 'deleted') await page.getByRole('button', { name: '带入并采用建议金额', exact: true }).click();
-    await imageRequested.promise;
-    current = change === 'deleted' ? null : { ...current, version: 2, originalAmountCents: 20000,
-      items: [{ ...current.items[0], imageId: null, name: '新版点心', unitPriceCents: 20000 }] };
-    releaseImage.resolve();
-    await page.getByText(change === 'deleted' ? /所选套餐已删除或不可用/ : /套餐内容已更新，当前录单内容已保留/).waitFor();
-    assert.deepEqual(await visibleOrderFields(page), before);
-    assert.equal(await page.getByText(/已带入「点心套餐」/).count(), 0);
-    if (current) {
-      await page.getByRole('button', { name: '带入商品', exact: true }).click();
-      await page.getByText(/已带入「点心套餐」/).waitFor();
-      assert.equal(await page.locator('[id="items.0.name"]').inputValue(), '新版点心');
-      assert.equal(await page.locator('#totalAmount').inputValue(), '200.00');
-    }
+    await page.getByRole('status').filter({ hasText: '当前岗位未带入 1 张参考图' }).waitFor();
+    await page.getByRole('button', { name: '创建订单', exact: true }).click();
+    await until(() => model.createCalls.length === 1);
+    const input = model.createCalls[0].input;
+    assert.equal(input.items[0].quantity, 2);
+    assert.equal(input.totalAmountCents, 800);
+    assert.equal(input.packageImportIds.length, 1);
+    assert.equal(input.packageImages, undefined);
+  } finally { await context.close(); }
+});
+
+test('套餐参考图超出整单容量后保留输入，移除图片可以重新建单', async () => {
+  const { context, page, model, png } = await createOrderFixture(browser, base);
+  const id = crypto.randomUUID();
+  const item = { itemId: crypto.randomUUID(), imageId: crypto.randomUUID(), name: '有图礼盒', productType: 'OTHER', quantity: 1, attributes: {} };
+  const value = { id, name: '礼盒套餐', version: 1, originalAmountCents: 800, memberAmountCents: null, items: [item] };
+  try {
+    await page.locator('#phone').fill('13800000000');
+    await page.getByRole('button', { name: /交接方式/ }).click();
+    await page.getByRole('option', { name: '门店自提' }).click();
+    await context.route('**/api/order-packages?*', route => route.fulfill({ json: { success: true, data: { items: [value], total: 1, page: 1, size: 20 } } }));
+    await context.route(`**/api/order-packages/${id}`, route => route.fulfill({ json: { success: true, data: value } }));
+    await context.route(`**/api/order-packages/${id}/imports`, route => route.fulfill({ json: { success: true, data: value } }));
+    await context.route('**/api/order-packages/imports/*/changes', route => route.fulfill({ json: { success: true, data: [] } }));
+    await context.route(`**/api/order-packages/${id}/items/*/images/*?importId=*`, route => route.fulfill({ contentType: 'image/png', body: png }));
+    await context.route('**/api/orders', route => route.fulfill({ status: 409, json: { success: false, code: 'ORDER_IMAGE_STORAGE_EXCEEDED' } }), { times: 1 });
+    await page.getByRole('button', { name: '导入套餐', exact: true }).click();
+    await page.locator('.package-picker select').selectOption(id);
+    await page.getByRole('button', { name: '带入商品', exact: true }).click();
+    await page.getByText('已选 1 / 5 张').waitFor();
+    const submit = page.getByRole('button', { name: '创建订单', exact: true });
+    await submit.click();
+    await page.getByRole('alert').filter({ hasText: '请从草稿移除部分参考图后重试' }).waitFor();
+    assert.equal(await page.locator('#phone').inputValue(), '13800000000');
+    await page.getByRole('button', { name: '移除套餐参考图' }).click();
+    await submit.click();
+    await until(() => model.createCalls.length === 1);
+    assert.equal(model.createCalls[0].input.packageImages, undefined);
+    assert.equal(model.createCalls[0].input.items[0].name, '有图礼盒');
+  } finally { await context.close(); }
+});
+
+test('旧草稿建单时套餐图已更换，刷新录单页后仍恢复款式提示、整单输入和相册图', async () => {
+  const { context, page, select, model, errors } = await createOrderFixture(browser, base);
+  const id = crypto.randomUUID();
+  const item = { itemId: crypto.randomUUID(), imageId: crypto.randomUUID(), name: '原款点心', productType: 'OTHER', quantity: 1, attributes: {} };
+  const value = { id, name: '点心套餐', version: 1, originalAmountCents: null, memberAmountCents: null, items: [item] };
+  try {
+    await page.locator('#phone').fill('13800000000');
+    await page.getByRole('button', { name: /交接方式/ }).click(); await page.getByRole('option', { name: '门店自提' }).click();
+    await context.route('**/api/order-packages?*', route => route.fulfill({ json: { success: true, data: { items: [value], total: 1, page: 1, size: 20 } } }));
+    await context.route(`**/api/order-packages/${id}/imports`, route => route.fulfill({ json: { success: true, data: value } }));
+    await context.route(`**/api/order-packages/${id}`, route => route.fulfill({ json: { success: true, data: value } }));
+    await context.route('**/api/orders', route => route.fulfill({ status: 409, json: { success: false, code: 'PACKAGE_IMAGE_CHANGED',
+      data: { itemId: route.request().postDataJSON().items[0].itemId } } }), { times: 1 });
+    await page.getByRole('button', { name: '导入套餐', exact: true }).click();
+    await page.getByRole('button', { name: /选择套餐/ }).click(); await page.getByRole('option', { name: /点心套餐/ }).click();
+    await page.getByRole('button', { name: '带入商品', exact: true }).click();
+    await page.getByText('已选 1 / 5 张').waitFor();
+    await seedLegacyOrderDraft(page);
+    await page.evaluate(() => {
+      const key = 'wuhou:order-draft:v1:alice', record = JSON.parse(localStorage.getItem(key));
+      delete record.value.packageImports; delete record.value.packageImportDraftId;
+      delete record.value.items[0].packageImage.importId;
+      localStorage.setItem(key, JSON.stringify(record));
+    });
+    await openOrderDraft(page);
+    await select(['confirmed.png']);
+    await page.getByText('已选 2 / 5 张').waitFor();
+    await page.getByRole('button', { name: '创建订单', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: '「原款点心」的套餐图已更换或删除' }).waitFor();
+    await page.reload();
+    await page.getByRole('alert').filter({ hasText: '「原款点心」的套餐图已更换或删除' }).waitFor();
+    await page.getByRole('button', { name: '查看该商品' }).click();
+    assert.equal(await page.locator('#phone').inputValue(), '13800000000');
+    await page.getByAltText('confirmed.png').waitFor();
+    await page.getByRole('button', { name: '移除套餐参考图' }).click();
+    await page.getByText('已选 1 / 5 张').waitFor();
+    await page.getByRole('button', { name: '创建订单', exact: true }).click();
+    await until(() => model.uploads.length === 1);
+    assert.equal(model.createCalls[0].input.packageImages, undefined);
+    assert.equal(model.uploads[0].name, 'confirmed.png');
     assert.deepEqual(errors, []);
-  } finally { releaseImage.resolve(); await context.close(); }
+  } finally { await context.close(); }
+});
+
+test('套餐详情读取中可以保存退出，迟到的响应不会导入商品', async () => {
+  const { context, page, saved, errors } = await createOrderFixture(browser, base);
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const id = crypto.randomUUID();
+  const value = { id, name: '慢预览', version: 0, originalAmountCents: 1000, memberAmountCents: null,
+    items: [{ itemId: crypto.randomUUID(), name: '点心', productType: 'OTHER', imageId: null, quantity: 1, attributes: {} }] };
+  let writes = 0;
+  try {
+    await context.route('**/api/order-packages?*', route => route.fulfill({ json: { success: true,
+      data: { items: [value], total: 1, page: 1, size: 20 } } }));
+    await context.route(`**/api/order-packages/${id}`, async route => {
+      started.resolve(); await release.promise;
+      await route.fulfill({ json: { success: true, data: value } }).catch(() => {});
+    });
+    await context.route(`**/api/order-packages/${id}/imports`, route => { writes++; return route.fulfill({ json: { success: true, data: value } }); });
+    await page.getByRole('button', { name: '导入套餐', exact: true }).click();
+    await page.locator('.package-picker select').selectOption(id);
+    await page.getByRole('button', { name: '带入商品', exact: true }).click();
+    await started.promise;
+    await page.locator('#phone').fill('13800003901');
+    await saveOrderDraftAndExit(page);
+    release.resolve();
+    await openOrderDraft(page);
+    assert.equal(await page.locator('#phone').inputValue(), '13800003901');
+    assert.equal((await saved()).value.packageImports, undefined);
+    assert.equal(writes, 0); assert.deepEqual(errors, []);
+  } finally { release.resolve(); await context.close(); }
+});
+
+test('套餐导入回执丢失后按原操作重试，恢复草稿提示修改人并用旧图下单', async () => {
+  const { context, page, model, png, saved, errors } = await createOrderFixture(browser, base);
+  const id = crypto.randomUUID(), itemId = crypto.randomUUID(), imageId = crypto.randomUUID();
+  const value = { id, name: '点心套餐', version: 0, originalAmountCents: 800, memberAmountCents: null,
+    items: [{ itemId, imageId, name: '少糖点心', productType: 'OTHER', quantity: 2, attributes: {} }] };
+  const keys = [];
+  let changes = [];
+  const draftIds = [];
+  try {
+    await page.locator('#phone').fill('13800000000');
+    await page.getByRole('button', { name: /交接方式/ }).click();
+    await page.getByRole('option', { name: '门店自提' }).click();
+    await context.route('**/api/order-packages?*', route => route.fulfill({ json: { success: true,
+      data: { items: changes.length ? [] : [value], total: changes.length ? 0 : 1, page: 1, size: 20 } } }));
+    await context.route(`**/api/order-packages/${id}`, route => changes.length ? route.fulfill({ status: 404, json: { success: false, code: 'PACKAGE_NOT_FOUND' } }) : route.fulfill({ json: { success: true, data: value } }));
+    await context.route(`**/api/order-packages/${id}/imports`, route => {
+      draftIds.push(route.request().postDataJSON().draftId);
+      keys.push(route.request().headers()['idempotency-key']);
+      if (keys.length === 1 || keys.length === 3)
+        return route.fulfill({ status: 503, json: { success: false, code: 'PACKAGE_MAINTENANCE' } });
+      return keys.length === 2 ? route.abort('failed') : route.fulfill({ json: { success: true, data: value } });
+    });
+    let changesUnavailable = true;
+    await context.route('**/api/order-packages/imports/*/changes', route => changesUnavailable
+      ? route.fulfill({ status: 503, json: { success: false, code: 'SERVICE_UNAVAILABLE' } })
+      : route.fulfill({ json: { success: true, data: changes } }));
+    await context.route(`**/api/order-packages/${id}/items/*/images/*?importId=*`, route => route.fulfill({ contentType: 'image/png', body: png }));
+    await page.getByRole('button', { name: '导入套餐', exact: true }).click();
+    await page.locator('.package-picker select').selectOption(id);
+    await page.getByRole('button', { name: '带入商品', exact: true }).click();
+    await page.getByText('套餐正在维护，请稍后重试。', { exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(await page.getByRole('region', { name: '确认带入套餐' }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '创建订单', exact: true }).isEnabled(), true);
+    await page.getByRole('button', { name: '带入商品', exact: true }).click();
+    await page.getByRole('button', { name: '继续上次导入' }).waitFor();
+    await cycleOrderDraft(page);
+    assert.equal((await saved()).version, 5, '未确认的套餐也必须保存在旧页不能提交的草稿中');
+    changes = [{ packageId: id, version: 1, updatedAt: '2026-12-04T06:32:00Z', actorName: '王店长', deleted: true }];
+    assert.equal(await page.getByRole('button', { name: '创建订单', exact: true }).isDisabled(), true);
+    await page.getByRole('button', { name: '收起套餐', exact: true }).click();
+    await page.getByRole('button', { name: '继续上次导入' }).click();
+    await page.getByText('套餐正在维护，请稍后重试。', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '创建订单', exact: true }).isDisabled(), true);
+    await page.getByRole('button', { name: '继续上次导入' }).click();
+    await page.getByText(/已带入「点心套餐」/).waitFor();
+    assert.equal(keys.length, 4); assert.equal(new Set(keys.slice(1)).size, 1); assert.equal(new Set(draftIds).size, 1);
+    await page.getByRole('button', { name: '移除套餐参考图' }).scrollIntoViewIfNeeded();
+    await page.getByAltText('套餐商品参考图').waitFor();
+    await cycleOrderDraft(page);
+    assert.equal((await saved()).version, 5);
+    const retryChanges = page.getByRole('button', { name: '重试核对' });
+    await retryChanges.waitFor();
+    assert.equal(await page.getByRole('button', { name: '创建订单', exact: true }).isEnabled(), true);
+    changesUnavailable = false;
+    await retryChanges.click();
+    await retryChanges.waitFor({ state: 'detached' });
+    await page.getByRole('status').filter({ hasText: /王店长.*14:32.*删除，本单沿用导入时的内容/ }).waitFor();
+    await page.getByRole('button', { name: '移除套餐参考图' }).scrollIntoViewIfNeeded();
+    await page.getByAltText('套餐商品参考图').waitFor();
+    assert.equal(await page.locator('#totalAmount').inputValue(), '8.00');
+    await page.getByRole('button', { name: '创建订单', exact: true }).click();
+    await until(() => model.createCalls.length === 1);
+    const request = model.createCalls[0].input;
+    assert.equal(request.items[0].quantity, 2);
+    assert.deepEqual(request.packageImportIds, [keys[1]]);
+    assert.equal(request.packageImages[request.items[0].itemId].importId, keys[1]);
+    const versions = await page.evaluate(async () => ({
+      declared: document.querySelector('meta[name="wuhou-creation-draft-db-version"]')?.content,
+      stored: (await indexedDB.databases()).find(db => db.name === 'wuhou-create-drafts')?.version,
+    }));
+    assert.equal(versions.stored, 3);
+    assert.equal(versions.declared, String(versions.stored));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('旧标签页不能漏下待确认套餐，刷新后可保留手填商品与金额并一次建单',
+  { skip: !process.env.PRE_IMPORT_FRONTEND_DIST }, async () => {
+  const { context, page, model, complete, saved } = await createOrderFixture(browser, base);
+  const id = crypto.randomUUID(), keys = [];
+  const value = { id, name: '茶歇套餐', version: 1, originalAmountCents: 2000, memberAmountCents: null,
+    items: [{ itemId: crypto.randomUUID(), imageId: null, name: '小点心', productType: 'OTHER', quantity: 2, attributes: {} }] };
+  try {
+    await complete();
+    await page.locator('#totalAmount').fill('88');
+    await context.route('**/api/order-packages?*', route => route.fulfill({ json: { success: true, data: { items: [value], total: 1, page: 1, size: 20 } } }));
+    await context.route(`**/api/order-packages/${id}`, route => route.fulfill({ json: { success: true, data: value } }));
+    await context.route(`**/api/order-packages/${id}/imports`, route => {
+      keys.push(route.request().headers()['idempotency-key']);
+      return keys.length === 1 ? route.abort('failed') : route.fulfill({ json: { success: true, data: value } });
+    });
+    await page.getByRole('button', { name: '导入套餐', exact: true }).click();
+    await page.locator('.package-picker select').selectOption(id);
+    await page.getByRole('button', { name: '带入商品', exact: true }).click();
+    await page.getByRole('button', { name: '带入并保留金额' }).click();
+    await page.getByRole('region', { name: '确认带入套餐' }).getByRole('alert').waitFor();
+    await saveOrderDraftAndExit(page);
+    const snapshot = await saved();
+
+    const old = await context.newPage();
+    await old.route('**/*', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/' || path.startsWith('/assets/'))
+        return route.fulfill({ path: process.env.PRE_IMPORT_FRONTEND_DIST + (path === '/' ? '/index.html' : path) });
+      return route.fallback();
+    });
+    await old.goto(base + '/#/orders/new');
+    await old.getByRole('button', { name: '继续填写', exact: true }).click();
+    await old.getByText(/若草稿版本较新，请刷新页面/).waitFor();
+    assert.equal(await old.getByRole('button', { name: '创建订单', exact: true }).count(), 0);
+    assert.deepEqual(await saved(), snapshot);
+    assert.equal(model.createCalls.length, 0);
+
+    await page.goto(base + '/#/orders/new');
+    await page.getByRole('button', { name: '继续填写', exact: true }).click();
+    await page.getByRole('button', { name: '继续上次导入' }).click();
+    await page.getByText('上次选择保留订单金额。').waitFor();
+    await page.getByRole('button', { name: '带入并保留金额' }).click();
+    await page.getByText(/已带入「茶歇套餐」/).waitFor();
+    model.loseCreate = true;
+    await page.getByRole('button', { name: '创建订单', exact: true }).click();
+    await page.getByRole('button', { name: '重试提交', exact: true }).waitFor();
+    const pending = await saved();
+    assert.equal(model.orders.size, 1);
+    await old.reload();
+    await old.getByText(/本机草稿无法读取|无法打开上次的草稿/).waitFor();
+    assert.equal(await old.getByRole('button', { name: '放弃并新建', exact: true }).count(), 0);
+    await old.locator('#phone').fill('13800000000');
+    await old.getByRole('button', { name: /交接方式/ }).click();
+    await old.getByRole('option', { name: '门店自提' }).click();
+    await old.locator('[id="items.0.name"]').fill('旧页重录');
+    await old.getByRole('button', { name: '创建订单', exact: true }).click();
+    await old.getByText(/本机提交记录保存失败/).waitFor();
+    assert.equal(model.createCalls.length, 1);
+    assert.deepEqual(await saved(), pending);
+    await old.unroute('**/*');
+    await old.reload();
+    const retry = old.getByRole('button', { name: '重试提交', exact: true });
+    await retry.waitFor();
+    assert.equal(model.createCalls.length, 1);
+    await retry.click();
+    await until(() => model.createCalls.length === 2);
+    assert.deepEqual(model.createCalls[1], model.createCalls[0]);
+    assert.equal(model.orders.size, 1);
+    const request = model.createCalls[0].input;
+    assert.deepEqual(keys, [snapshot.value.pendingPackageImport.key, snapshot.value.pendingPackageImport.key]);
+    assert.deepEqual(request.packageImportIds, [keys[0]]);
+    assert.deepEqual(request.items.map(item => [item.name, item.quantity]), [['蛋糕A', 1], ['小点心', 2]]);
+    assert.equal(request.totalAmountCents, 8800);
+  } finally { await context.close(); }
 });
 
 test('前台详情并排显示整单金额，编辑时查看商品价格差额', async () => {

@@ -68,15 +68,21 @@ JSON 使用 ApiResponse。创建订单、追加商品、备注和图片返回 20
 
 每个套餐至少一项商品。条目使用稳定 UUID `itemId`、`name`、固定类型 `OTHER`、正整数 `quantity`、可选多行备注 `attributes.specification`、可选报价 `unitPriceCents`／`memberPriceCents` 及可空 `imageId`。套餐原价与会员价以保存请求提交的金额为准，均可留空，单位为整数分。商品报价单独保存，会员单价未填时参考合计使用原单价。
 
-无新图片时可提交 JSON。带新图片的 POST/PUT 使用 multipart：`package` 部件为相同契约的 application/json，文件部件名为该行的新 `imageId`。每行最多一张，图片限 JPEG/PNG、单张 5 MiB、整次请求 64 MiB。保留原图时使用同一条目和图片 ID，无需再次上传。保存、替换、清理图片与套餐写入在同一事务；已删除或替换的图片不再可读。可下单的员工仍可读取模板与图片；只有店长或具备金额查看权限的员工可读取套餐价格。
+无新图片时可提交 JSON。带新图片的 POST/PUT 使用 multipart：`package` 部件为相同契约的 application/json，文件部件名为该行的新 `imageId`。每行最多一张，图片限 JPEG/PNG、单张 5 MiB、整次请求 64 MiB。保留原图时使用同一条目和图片 ID，无需再次上传。保存、替换、清理图片与套餐写入在同一事务；已删除或替换的图片退出当前模板。可下单的员工仍可读取模板与图片；只有店长或具备金额查看权限的员工可读取套餐价格。
 
-带入时仅合并类型、名称、规格和报价均一致的其他商品，保留已有图、缺图才补。新汇总草稿复制商品报价和数量后统一重算；既有套餐报价缺失或整套售价与明细不一致时禁止带入，须先在套餐管理核对保存。历史手填草稿仍按份累计整套金额，有内容或金额的草稿先显示确认。带入后图片随草稿和订单独立保存，套餐修改或删除不影响已经带入的内容。
+带入时仅合并类型、名称、规格和报价均一致的其他商品，保留已有图、缺图才补。无图片上传权限的录单员工仍可导入商品及报价，页面提示本次未带入的参考图。空白草稿采用套餐售价，有内容或金额的草稿先确认合并结果和整单金额。员工确认带入时，前端向 `POST /api/order-packages/{id}/imports` 提交 `draftId`、所见的 `version` 和本次操作的 `Idempotency-Key`。数据库在同一条语句中固定该版本的商品、报价、图片及员工的导入记录。同版由不同员工或不同草稿导入时共用一份快照。跨版本图片按实际存储字节的 SHA-256 共用快照图片内容，各版本保留自己的文件名、商品关联和报价。改名、改备注、调价以及重新选择同内容文件只增加版本引用。相同账号和操作键重试可取回原版本。主动再加一份使用新键。导入完成后可以在订单上调整数量、金额和商品。
+
+草稿携带每次导入的标识。预览图片使用原图片路径加 `?importId=…`，按账号读取快照。建单请求的 `packageImportIds` 记录本单采用的导入操作，`packageImages` 以目标订单商品 UUID 为键，值含 `packageId`、`itemId`、`imageId`、`packageVersion` 和 `importId`。提交协议后缀为 `+package-imports`。建单事务一次性写入订单、所选快照图片及活动记录，成功重试返回原订单。模板调价、撤图或删除均不影响已确认的导入。原有本机相册图继续走上传队列。
+
+单实例升级时，在网关暂停店长创建、编辑（含换图）、删除套餐以及录单页导入，排空旧后端在途写请求。V45 回填图片宽高并将两列设为必填，V46 建立导入快照，V47 归并历史快照图片。迁移完成并确认新版后端就绪后接入流量，再发布前端并解除停写。故障恢复时，按数据库已完成的迁移选择兼容镜像：V45 生效后写入套餐新图必须提供宽高，V47 生效后写快照必须使用共享图片内容表。[单机停写、排空与解除命令](../docs/dev-ops/ip-deployment.md#套餐快照迁移停写)
+
+旧草稿中没有导入标识的图片沿用 `+package-images` 提交协议及有效来源核对。旧图已经撤下时，返回 `409 PACKAGE_IMAGE_CHANGED` 和目标商品 ID，员工可以恢复草稿核对。
 
 PUT 与 DELETE 以 expectedVersion 条件更新，旧版本返回 409 CONCURRENT_MODIFICATION；已删除套餐详情返回 404 PACKAGE_NOT_FOUND。有效套餐同名写入由数据库唯一索引保证，返回 409 PACKAGE_NAME_CONFLICT。发生版本冲突后，店长可读取最新版本，按商品标识合并独立的图片、价格和备注修改。双方修改同一字段或发生删除与编辑冲突时，先选择保留的内容，再保存合并结果。
 
 创建请求携带 UUID Idempotency-Key，相同标识和相同内容返回原套餐，不增加套餐及审计记录；同标识并发请求在现有事务内串行核实，避免误报名称冲突。原套餐已被修改或删除时分别返回 409 PACKAGE_CREATION_CONFLICT 或 404 PACKAGE_NOT_FOUND。前端在结果未确认时锁住输入，按原标识确认创建；修改、删除先读取详情核实，必要时按原版本重试。新建、修改、删除与 order.package_created / order.package_updated / order.package_deleted 审计同事务提交。完整 before/after 保存在 cake_order_package_change，审计 details.changeId 关联快照，并含名称、版本和商品项数摘要，避免通用审计单字段长度限制影响套餐保存。
 
-套餐创建、修改和删除成功提交后，通过现有 `/api/orders/stream` 连接发送 `package.changed`，仅携带 packageId、version、deleted，不包含套餐名称或商品内容。前端取消旧的列表读取和目标套餐在途带入读取，再重新查询所有活动套餐列表；ready、网络恢复和页面回到前台时补读，进入新建订单时也重新核对。已删除或移出当前筛选的选项清空，当前分页失效时回到有效页。刷新只更新套餐候选，不重建订单草稿或套餐编辑表单；在途带入取消后提示核对，迟到响应不追加旧商品。回滚、旧版本冲突、幂等创建重试及重复删除不发送变更通知。通知沿用现有单实例 SSE 会话与权限边界，不增加连接或轮询。
+套餐创建、修改和删除成功提交后，通过现有 `/api/orders/stream` 连接发送 `package.changed`，仅携带 packageId、version、deleted，不包含套餐名称或商品内容。前端取消旧的列表读取和目标套餐在途带入读取，再重新查询所有活动套餐列表；ready、网络恢复和页面回到前台时补读，进入新建订单时也重新核对。已删除或移出当前筛选的选项清空，当前分页失效时回到有效页。已导入套餐的草稿通过 `GET /api/order-packages/imports/{draftId}/changes` 补读本账号的最新变更，按导入版本轻提示修改人和时间，包括删除。录单页在实时连接不可用且已有导入时每分钟补查，恢复草稿和返回前台也会核对。在途带入取消后提示核对，迟到响应不追加旧商品。回滚、内容未变的保存、旧版本冲突、幂等创建重试及重复删除不发送变更通知。通知沿用现有单实例 SSE 会话与权限边界，复用订单实时连接。
 
 V18 为 V17 的增量迁移，保留既有商品和创建时间并初始化版本、修改时间。启用唯一索引前检查去空格后重名，发现重名即停止，不自动改名或删除；应由店长确认名称调整后重试迁移。可在升级前只读检查：`SELECT btrim(name), count(*) FROM cake_order_package GROUP BY btrim(name) HAVING count(*) > 1;`。
 
@@ -109,7 +115,7 @@ V18 为 V17 的增量迁移，保留既有商品和创建时间并初始化版�
 - 员工手工创建订单固定归属当前认证员工；请求中的 creditedEmployeeId 保留兼容接收，但不用于选择手工订单归属。客户扫码填单确认仍使用核对时显式选择的在职员工。旧单不推定归属。详情 creditedEmployee 含 ID、工号和姓名快照；createdBy 始终是实际创建人。资料 changes 还接受 creditedEmployeeId，改变归属同事务记录前后值和实际操作者。
 - 资料 changes 接受 customerName、phone、memberPhone、buyerName、fulfillmentType、address、requestedReceiveDate、requestedReceiveAt、plannedHandoffAt、plannedFinishAt、totalAmountCents、creditedEmployeeId。商品 changes 接受 name、productType、quantity、unitPriceCents、memberPriceCents、attributes。未提交字段保持，允许清空的字段为 null；attributes 顶层合并、null 删除（蛋糕 base/filling/flavor 回落默认），结构值整体替换。
 - 所有状态都能更正资料和约定金额；商品仅在出胚、夹层、抹面、装饰可增删改，待配送须先退回装饰。至少一件有效商品；软移除保留历史，不能再编辑该商品或为其添加备注。
-- 手工追加支持可选 UUID `Idempotency-Key`，按订单和操作者隔离。首次使用 `expectedVersion`。同键同商品内容重放返回当前可见订单且不再写入，同键异内容返回 `409 IDEMPOTENCY_KEY_CONFLICT`。
+- 手工追加支持可选 UUID `Idempotency-Key`，按订单和操作者隔离。首次使用 `expectedVersion`。同键同商品内容重放返回当前可见订单且不再写入，同键异内容返回 `409 IDEMPOTENCY_KEY_CONFLICT`。工作台自动通过 `GET /api/orders/{id}/item-addition-receipts/{requestId}` 查询当前操作者的提交结果，需 `ORDER_READ` 及该订单读取权限。查询参数 `productType` 和 `priced`（默认 false）用于判断重新添加资格，返回 `added`、`canRetry`、订单号 `orderNo` 和订单 `version`。查询与追加按同一订单锁排序，查询不会修改订单、记录活动或执行追加。新追加按订单当前有效商品和岗位写权限校验。
 - 追加商品时回到出胚。若此前已进入下一工序，则重置有效商品的备齐勾选。商品名称、类型、数量或规格变更会清除该项备齐勾选。价格修改和移除保留节点。商品变化保留整单原价、会员价和成交金额。已付款订单的成交金额受锁定。显式登记支付方式需要已填写成交金额。更正交接方式时，整单状态保持当前节点。
 
 写请求带当前 expectedVersion。有效资料、商品、付款和状态变化同事务推进一次版本并记录活动；无实际变化仍校验版本，但不写版本/时间/活动。409 CONCURRENT_MODIFICATION 后须读取最新状态人工复核，不自动重试。备注、图片不增加订单版本，仍会发 SSE；导出不记新活动、不发 SSE。
@@ -158,7 +164,7 @@ V18 为 V17 的增量迁移，保留既有商品和创建时间并初始化版�
 
 `GET /api/admin/orders/export` 使用相同业务条件及可重复读快照，返回“统计”“尺寸统计”“员工业绩”“订单明细”“商品明细”五张 XLSX 表。最多 10,000 单、50,000 项商品。订单商品描述和商品明细各限 8 MiB，商品规格与历史价格说明计入商品明细限额。长规格继续分段写入商品续行，数量仅在首行填写。超长尺寸和订单商品描述的续段写在同一行右侧带段号的列，排序和筛选时随业务行移动。超限返回 REPORT_LIMIT_EXCEEDED。默认排除取消单；includeCancelled=true 包含，status=CANCELLED 明确只看取消。约定总额不是实收或提成；JSON 金额汇总/明细用整数分字符串保留精度。导出数量为可计算的数值单元格，工号/订单号等为文本，不执行输入公式；表头冻结并支持筛选。
 
-SSE 使用带 Bearer 的 Fetch，先发送 ready/data={}，提交成功后发送 order.changed，载荷为 orderId、itemId、changeType、version、orderNo，不携带客户联系方式。资料迁日、备注和图片同版本通知都触发 REST 重取；不能用版本相同丢弃通知。读取和导出不推送。订单与接收人的未读提醒在同一事务写入，按账号、分类和订单合并。本人操作不计入未读。前端在收到订单变更、连接就绪时重新查询未读；标记已读提交后，服务端向该账号的在线连接发送 inbox.changed，以同步其他设备。完整操作可查订单日志。
+SSE 使用带 Bearer 的 Fetch，先发送 ready/data={}，提交成功后发送 order.changed，载荷为 orderId、itemId、changeType、version、orderNo，不携带客户联系方式。资料迁日、备注和图片同版本通知都触发 REST 重取；不能用版本相同丢弃通知。读取和导出不推送。订单与接收人的未读提醒在同一事务写入，按账号、分类和订单合并。本人操作不计入未读。提醒显示订单名称及对应商品的尺寸，优先选取第一件有效蛋糕商品，无尺寸时仅显示名称；状态修改另附变更类型。前端在收到订单变更、连接就绪时重新查询未读；标记已读提交后，服务端向该账号的在线连接发送 inbox.changed，以同步其他设备。完整操作可查订单日志。
 
 连接绑定账号、会话和凭证版本，注册及每个 ready/事件/心跳发送前复验身份。同进程凭证撤销成功提交后清空旧流队列并关闭，回滚不误断；新版本和其他员工保持。单实例、15 秒心跳、最长 5 分钟，不持久化、不重放、不支持 Last-Event-ID。跨进程账号变更由后续复验兜底，空闲连接最迟下一次心跳关闭。
 

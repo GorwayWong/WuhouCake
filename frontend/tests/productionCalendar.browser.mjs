@@ -288,7 +288,7 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       items: [cake, cookies], pricingMode: 'ITEM_SUM', paymentStatus: 'PAID', paymentMethod: 'CASH',
       paidAt: '2026-11-04T08:01:00Z', totalAmountCents: 16900 };
     model.images = [cake, cookies].map(item => ({ imageId: crypto.randomUUID(), orderId, itemId: item.itemId,
-      filename: item.name + '.png', contentType: 'image/png' }));
+      filename: item.name + '.png', contentType: 'image/png', uploadedAt: model.order.createdAt, uploaderNameSnapshot: '测试员工' }));
     model.images.push({ ...model.images[0], imageId: crypto.randomUUID(), filename: '第二张款式.png' });
     model.images.push({ ...model.images[0], imageId: crypto.randomUUID(), itemId: null, filename: '历史款式.png' });
     model.images.push({ ...model.images[0], imageId: crypto.randomUUID(), itemId: crypto.randomUUID(), filename: '已移除商品款式.png' });
@@ -419,6 +419,8 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       await page.getByRole('button', { name: '确认自提', exact: true }).waitFor();
       assert.equal(await payment.count(), 0);
     }
+    const paymentWrites = [];
+    page.on('request', request => { if (request.url().endsWith('/payment-status')) paymentWrites.push(request.method()); });
     model.permissions = [...originalPermissions, ...decoratorPermissions, 'ORDER_PAYMENT_UPDATE'];
     for (const [width, otherRole] of [[390, 'FRONT_DESK_CLERK'], [1280, 'STORE_MANAGER']]) {
       roles = ['DECORATOR', otherRole];
@@ -436,11 +438,21 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       await paymentSummary.press('Enter');
       await payment.getByText('成交金额', { exact: true }).waitFor();
       await supplement.waitFor();
+      assert.equal(await reversePayment.count(), 0);
+      await page.getByRole('button', { name: '修改付款登记' }).click();
+      const transfer = payment.getByRole('checkbox', { name: '对公转账', exact: true });
+      await transfer.check();
+      await paymentSummary.click();
+      await paymentSummary.press('Enter');
+      await payment.getByRole('button', { name: '修改付款登记' }).click();
+      assert.equal(await transfer.isChecked(), false);
+      assert.equal(await payment.getByRole('checkbox', { name: '现金', exact: true }).isChecked(), true);
+      assert.deepEqual(paymentWrites, []);
       for (const entry of [cancelOrder, reversePayment]) assert.ok(await entry.isEnabled());
       if (otherRole === 'STORE_MANAGER') assert.ok(await downloadOrder.isEnabled());
       else assert.equal(await downloadOrder.count(), 0);
       await products.getByText('原单价', { exact: true }).waitFor();
-      await uploadHelp.waitFor();
+      assert.equal(await uploadHelp.count(), 0);
       await images.getByRole('button', { name: '移除图片：历史款式.png' }).waitFor();
       for (const button of await removeSavedImage.all()) assert.ok(await button.isEnabled());
       await addImage.waitFor();
@@ -543,6 +555,50 @@ test('前厅改价期间兼任制作岗位，原编辑器继续显示，取消�
   } finally {
     await context.close();
   }
+});
+
+test('纯其他订单在制作详情可编辑岗位可见资料并继续确认送达', async () => {
+  const { context, page, model, errors } = await createOrderFixture(browser, base);
+  try {
+    model.permissions = ['ORDER_READ', 'ORDER_OTHER_ONLY_MANAGE', 'ORDER_PHONE_READ', 'ORDER_ORDERING_DETAILS_READ'];
+    await context.route('**/api/me', route => route.fulfill({ json: { success: true, data: {
+      accountId: model.account, nickname: '测试裱花师', jobRoles: ['DECORATOR'], access: { permissions: model.permissions, uiCapabilities: [] },
+    } } }));
+    model.order = { orderId, orderNo: 'TEST-OTHER', version: 0, status: 'DECORATING',
+      customer: { phone: '13900000000' }, fulfillment: { type: 'DELIVERY', requestedReceiveDate: date },
+      items: [{ itemId: crypto.randomUUID(), name: '饼干', productType: 'OTHER', quantity: 1,
+        attributes: {}, productionStatus: 'COMPLETED', recentNotes: [] }],
+    };
+    await context.route(`**/api/orders/${orderId}/information`, route => {
+      const { changes } = route.request().postDataJSON();
+      assert.deepEqual(changes, { phone: '13800000001' });
+      model.order.customer.phone = changes.phone; model.order.version++;
+      return route.fulfill({ json: { success: true, data: model.order } });
+    });
+    for (const [path, action, status] of [['production-actions', 'COMPLETE_DECORATION', 'WAITING_DELIVERY'],
+      ['fulfillment-actions', 'COMPLETE_DELIVERY', 'COMPLETED']]) {
+      await context.route(`**/api/orders/${orderId}/${path}`, route => {
+        assert.equal(route.request().postDataJSON().action, action);
+        model.order.status = status; model.order.version++;
+        return route.fulfill({ json: { success: true, data: model.order } });
+      });
+    }
+    await page.goto('about:blank');
+    await page.goto(`${base}/#/orders/${orderId}?from=${encodeURIComponent('#/?date=' + date)}`);
+    await page.getByRole('button', { name: '编辑资料' }).click();
+    await page.locator('#edit-phone').waitFor();
+    assert.equal(await page.locator('#edit-address, #edit-totalAmount, #edit-memberPhone').count(), 0);
+    await page.locator('#edit-phone').fill('13800000001');
+    await page.getByRole('button', { name: '保存修改' }).click();
+    await page.getByRole('button', { name: '编辑', exact: true }).click();
+    await page.locator('.item-form').waitFor();
+    await page.locator('.item-form').getByRole('button', { name: '取消', exact: true }).click();
+    await page.getByRole('button', { name: '完成装饰', exact: true }).click();
+    await page.getByRole('button', { name: '确认送达', exact: true }).click();
+    await page.getByRole('button', { name: '确认送达', exact: true }).waitFor({ state: 'detached' });
+    assert.equal(model.order.status, 'COMPLETED');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
 });
 
 test('单岗裱花师完成装饰后回原工作台，有未发布备注时留在详情，兼岗继续交接', async () => {
@@ -763,7 +819,7 @@ for (const scenario of ['已收款', '未收款', '补读失败', '补读挂起'
       if (scenario === '已收款') {
         model.order = { ...model.order, version: 2, paymentStatus: 'PAID', paymentMethod: 'CASH' };
         await recoverNetwork(page);
-        await page.getByRole('button', { name: '撤销付款登记' }).waitFor();
+        await page.getByRole('button', { name: '修改付款登记' }).waitFor();
       }
       if (scenario.startsWith('补读')) readMode = scenario;
       const fresh = page.waitForRequest(r => new URL(r.url()).pathname === endpoint);
@@ -810,7 +866,7 @@ for (const scenario of ['已收款', '未收款', '补读失败', '补读挂起'
           const nextRead = page.waitForRequest(r => new URL(r.url()).pathname === endpoint);
           await recoverNetwork(page);
           await nextRead;
-          assert.ok(await page.getByRole('button', { name: '撤销付款登记' }).isEnabled());
+          assert.ok(await page.getByRole('button', { name: '修改付款登记' }).isEnabled());
         } else await pay();
       }
       assert.equal(payments.length, scenario === '已收款' ? 1 : 2);

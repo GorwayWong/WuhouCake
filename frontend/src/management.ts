@@ -6,7 +6,7 @@ import { orderingMethodError, type OrderingMethodDraft } from './orderingMethod.
 import { paymentMethods } from './orderPayment.ts';
 
 export interface ManagementDraft extends OrderingMethodDraft { from: string; through: string; status: string; paymentStatus: string; fulfillmentType: string;
-  sizeInches: string; creditedEmployeeId: string; unassigned: boolean; includeCancelled: boolean; keyword: string; productName?: string; paymentMethod?: string; dateBasis: string; allUnpaid?: boolean; deleted?: boolean }
+  sizeInches: string; creditedEmployeeId: string; unassigned: boolean; includeCancelled: boolean; keyword: string; productName?: string; paymentMethod?: string; dateBasis: string; hasWorkNotes?: boolean; allUnpaid?: boolean; deleted?: boolean }
 export interface ManagementView { draft: ManagementDraft; applied: ManagementDraft; page: number }
 export const orderPageSize = 10;
 export function orderPagination(total: number, page: number) {
@@ -31,6 +31,7 @@ export function managementQuery(draft: ManagementDraft): string {
   const to = shiftDate(draft.through, 1);
   if ((Date.parse(to) - Date.parse(draft.from)) / 86400000 > 366) throw new Error('一次最多查询 366 天，请缩小日期范围。');
   const query = new URLSearchParams({ from: draft.from, to, includeCancelled: String(draft.includeCancelled), unassigned: String(draft.unassigned) });
+  if (draft.hasWorkNotes) query.set('hasWorkNotes', 'true');
   if (draft.deleted) query.set('deleted', 'true');
   if (!['RECEIVE', 'CREATED'].includes(draft.dateBasis)) throw new Error('请选择有效的日期口径。');
   query.set('dateBasis', draft.dateBasis);

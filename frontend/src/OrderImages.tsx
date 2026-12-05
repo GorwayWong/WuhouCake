@@ -2,10 +2,10 @@ import { readEditManifest, writeEditManifest } from './editImageSession';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Images, Plus, Trash, X } from '@phosphor-icons/react';
-import { errorText, uploadOrderImage, readQuery, writeRequest } from './api';
+import { ApiError, errorText, uploadOrderImage, readQuery, writeRequest } from './api';
 import { time } from './dates';
 import { loadImagePreview, whenImageVisible } from './imagePreview';
-import { editImageQueue, validateEditImages, commitEditImages, removeDraftImages, removeEditImage, imageQueue, imageQueueMetadata, localImageError, readDraftImage, removeQueuedImage, saveDraftImages, updateQueuedImage } from './draftImages';
+import { readQueuedUpload, replaceQueuedImage, UnreadableQueuedImage, editImageQueue, validateEditImages, commitEditImages, removeDraftImages, removeEditImage, imageQueue, imageQueueMetadata, localImageError, readDraftImage, removeQueuedImage, saveDraftImages, updateQueuedImage } from './draftImages';
 import type { ImageScope, QueuedImage } from './draftImages';
 import { synchronize } from './realtime';
 import type { Detail, OrderImage } from './types';
@@ -15,6 +15,7 @@ function ImageTile({ image, scope, blocked, remove, productionView, caption = 'f
   const [url, setUrl] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
+  const sized = Number.isInteger(image.width) && image.width > 0 && Number.isInteger(image.height) && image.height > 0;
   const tile = useRef<HTMLLIElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -22,19 +23,39 @@ function ImageTile({ image, scope, blocked, remove, productionView, caption = 'f
     return whenImageVisible(tile.current, () => loadImagePreview(image.orderId, image.imageId, setUrl, setError));
   }, [image.orderId, image.imageId, attempt]);
   return <li className="reference-image" ref={tile}>
-    {url ? <button className="image-thumbnail" aria-label={`查看大图：${image.filename}`} onClick={() => dialog.current?.showModal()}><img src={url} alt={image.filename} /></button> : <div className="image-placeholder">{error ? <><span>{errorText(error)}</span><button className="text-button" onClick={() => setAttempt(value => value + 1)}>重试读取</button></> : '正在读取图片…'}</div>}
-    {caption !== 'none' && <div className="image-caption"><strong className="image-scope">{scope}</strong>
-      {caption === 'full' && <><span className="image-filename" title={image.filename}>{image.filename}</span>{!productionView && <span>{image.uploaderNameSnapshot} · <time dateTime={image.uploadedAt}>{time(image.uploadedAt, true)}</time></span>}{remove && <button className="text-button danger" disabled={blocked} aria-label={`移除图片：${image.filename}`} onClick={remove}><Trash />移除</button>}</>}
+    {url ? (
+      <button className="image-thumbnail" aria-label={`查看大图：${image.filename}`} onClick={() => dialog.current?.showModal()}>
+        <img src={url} alt={image.filename} width={sized ? image.width : undefined} height={sized ? image.height : undefined} />
+      </button>
+    ) : (
+      <div className={sized && !error ? 'image-placeholder sized-placeholder' : 'image-placeholder'}
+        style={sized && !error ? { aspectRatio: `${image.width} / ${image.height}` } : undefined}>
+        {error ? <><span>{errorText(error)}</span><button className="text-button" onClick={() => setAttempt(value => value + 1)}>重试读取</button></> : '正在读取图片…'}
+      </div>
+    )}
+    {(caption !== 'none' || remove) && <div className="image-caption">
+      {caption !== 'none' && <strong className="image-scope">{scope}</strong>}
+      {caption === 'full' && <><span className="image-filename" title={image.filename}>{image.filename}</span>{!productionView && <span>{image.uploaderNameSnapshot} · <time dateTime={image.uploadedAt}>{time(image.uploadedAt, true)}</time></span>}</>}
+      {remove && <button className="text-button danger" disabled={blocked} aria-label={`移除图片：${image.filename}`} onClick={remove}><Trash />移除</button>}
     </div>}
-    <dialog ref={dialog} className="image-dialog" aria-label={`参考图片：${image.filename}`} onClick={event => { if (event.target === dialog.current) dialog.current.close(); }}>
-      <div className="image-dialog-heading"><div><strong>{scope}</strong><p>{image.filename}{!productionView && ` · ${image.uploaderNameSnapshot} · ${time(image.uploadedAt, true)}`}</p></div><button className="icon-button" aria-label="关闭大图" onClick={() => dialog.current?.close()}><X size={24} /></button></div>
+    <dialog ref={dialog} className="order-image-dialog" aria-label={`参考图片：${image.filename}`} onClick={event => { if (event.target === dialog.current) dialog.current.close(); }}>
+      <button className="icon-button" aria-label="关闭大图" onClick={() => dialog.current?.close()}><X size={24} /></button>
       {url && <img src={url} alt={image.filename} />}
     </dialog>
   </li>;
 }
 
-function QueuedImageTile({ image, busy, retry, remove }: { image: QueuedImage; busy: boolean; retry?: () => void; remove: () => void }) {
+function needsNewFile(image: QueuedImage) {
+  // 旧版队列只保存了用户看到的错误文案。
+  return image.needsNewFile ?? (image.error === '图片为空或已损坏，请重新选择。');
+}
+
+function QueuedImageTile({ image, busy, retry, retrying, replace, remove }: {
+  image: QueuedImage; busy: boolean; retry?: () => void; retrying?: boolean;
+  replace?: (file: File) => void; remove: () => void;
+}) {
   const [url, setUrl] = useState('');
+  const picker = useRef<HTMLInputElement>(null);
   useEffect(() => {
     let cancelled = false, url = '';
     void readDraftImage(image, image.itemId, image.id).then(row => {
@@ -42,7 +63,26 @@ function QueuedImageTile({ image, busy, retry, remove }: { image: QueuedImage; b
     }).catch(() => {});
     return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
   }, [image.key]);
-  return <li className="reference-image">{url && <img className="draft-image-thumbnail" src={url} alt={image.name} />}<div className="image-caption"><span className="image-filename">{image.name}</span><span role="status">{image.error || '等待上传'}</span><div className="actions">{retry && <button type="button" className="text-button" disabled={busy} onClick={retry}>重试上传</button>}<button type="button" className="text-button danger" disabled={busy} onClick={remove}>{retry ? '移除待上传图片' : '移除暂存图片'}</button></div></div></li>;
+  return <li className="reference-image">
+    {url && <img className="draft-image-thumbnail" src={url} alt={image.name} />}
+    <div className="image-caption">
+      <span className="image-filename">{image.name}</span>
+      <span role="status">{retrying ? '正在重试…' : image.error || '等待上传'}</span>
+      {replace && <span>请从相册或文件中选择 JPG 或 PNG 图片，每张不超过 5 MiB。</span>}
+      <div className="actions">
+        {replace ? <>
+          <button type="button" className="text-button" disabled={busy} onClick={() => picker.current?.click()}>重新选择图片</button>
+          <input ref={picker} type="file" className="sr-only" tabIndex={-1} aria-label={`替换图片：${image.name}`}
+            accept="image/jpeg,image/png,.jpg,.jpeg,.png" onChange={event => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) replace(file);
+            }} />
+        </> : retry && <button type="button" className="text-button" disabled={busy} onClick={retry}>重试上传</button>}
+        <button type="button" className="text-button danger" disabled={busy} onClick={remove}>{image.orderId ? '移除待上传图片' : '移除暂存图片'}</button>
+      </div>
+    </div>
+  </li>;
 }
 
 export interface EditImageActions { hasImages: () => boolean; validate: () => Promise<void>; commit: (order: Detail) => Promise<void>; discard: () => Promise<void> }
@@ -98,6 +138,7 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
   };
   const [saving, setSaving] = useState(false), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null), active = useRef<AbortController | null>(null), alive = useRef(true);
+  const [retryingKey, setRetryingKey] = useState('');
   const attempted = useRef(new Set<string>());
   const product = itemId ? order.items.find(item => item.itemId === itemId) : order.items[0];
   const currentImages = (query.data || []).filter(image => image.itemId === product?.itemId);
@@ -112,10 +153,11 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
   async function refresh() {
     await Promise.all([client.invalidateQueries({ queryKey: localKey }), synchronize(client, id)]);
   }
-  async function upload(rows: QueuedImage[], savingEdit = false) {
+  async function upload(rows: QueuedImage[], savingEdit = false, retryingKey = '') {
     if (!rows.length) return true;
     if (active.current || !savingEdit && (blocked || editSession) || !canUpload) return false;
     const controller = new AbortController(); active.current = controller; setSaving(true); onWritingChange(true); setError('');
+    setRetryingKey(retryingKey);
     const uploaded: OrderImage[] = [];
     let failed = false;
     const run = async () => {
@@ -126,13 +168,17 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
         if (!existing) continue;
         try {
           if (!order.items.some(item => item.itemId === existing.itemId)) throw new Error('对应商品已移除，请移除此待上传图片。');
-          const image = await uploadOrderImage(id, new File([existing.file], existing.name, { type: existing.type }), existing.itemId, controller.signal, existing.id);
+          const image = await uploadOrderImage(id, await readQueuedUpload(existing), existing.itemId, controller.signal, existing.id);
           await removeQueuedImage(existing);
           uploaded.push(image);
         } catch (failure) {
           if (controller.signal.aborted) return;
           failed = true;
-          await updateQueuedImage(existing, failure instanceof Error && failure.message.startsWith('对应商品') ? failure.message : errorText(failure));
+          const unreadable = failure instanceof UnreadableQueuedImage;
+          const chooseAgain = unreadable || failure instanceof ApiError &&
+            ['INVALID_IMAGE', 'UNSUPPORTED_IMAGE_FORMAT', 'IMAGE_TOO_LARGE', 'IMAGE_DIMENSIONS_EXCEEDED'].includes(failure.code);
+          const message = unreadable || failure instanceof Error && failure.message.startsWith('对应商品') ? failure.message : errorText(failure);
+          await updateQueuedImage(existing, message, chooseAgain);
         }
       }
     };
@@ -157,7 +203,7 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
         if (active.current === controller) {
           active.current = null;
           if (alive.current) {
-            setSaving(false); onWritingChange(false);
+            setRetryingKey(''); setSaving(false); onWritingChange(false);
             // 远端补读在离线时可能暂停，本机队列结算后即可离开工作台。
             void synchronize(client, id);
           }
@@ -181,6 +227,16 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
       await client.invalidateQueries({ queryKey: localKey });
     } catch (failure) { setError(localImageError(failure)); }
     finally { if (alive.current) { setSaving(false); onWritingChange(false); if (input.current) input.current.value = ''; } }
+  }
+  async function replaceFile(image: QueuedImage, file: File, sameEdit: boolean) {
+    if (busy || active.current || !canUpload || (editSession && !sameEdit)) return;
+    setSaving(true); onWritingChange(true); setError('');
+    try {
+      const replacement = await replaceQueuedImage(image, file);
+      await client.invalidateQueries({ queryKey: localKey });
+      if (alive.current) await upload([replacement], sameEdit);
+    } catch (failure) { if (alive.current) setError(localImageError(failure)); }
+    finally { if (alive.current) { setSaving(false); onWritingChange(false); } }
   }
   async function remove(image: OrderImage) {
     if (busy || active.current || editSession || !canDelete || !window.confirm(`移除参考图片「${image.filename}」？历史记录会保留。`)) return;
@@ -222,7 +278,7 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
     }
   }
   async function removeLocal(image: QueuedImage) {
-    if (saving || active.current || image.accountId !== accountId || (image.requestId.startsWith(`edit:${id}:`) && image.requestId !== scope?.requestId) || (editSession && image.orderId)) return;
+    if (saving || active.current || image.accountId !== accountId || (!image.orderId && image.requestId.startsWith(`edit:${id}:`) && image.requestId !== scope?.requestId) || (editSession && image.orderId && image.requestId !== scope?.requestId)) return;
     try { if (!image.orderId && scope) await removeEditImage(scope, image); else await removeQueuedImage(image); if (!image.orderId) remember(expected.filter(row => row.key !== image.key)); setError(''); await client.invalidateQueries({ queryKey: localKey }); await client.invalidateQueries({ queryKey: stagedKey }); }
     catch { setError('本机待上传图片未能移除，请重试。'); }
   }
@@ -230,7 +286,6 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
     {hideImageManagement ? <h2 id="reference-images-title" className="sr-only">图片</h2> : (
       <div className="section-heading"><h2 id="reference-images-title"><Images />{compact ? '图片' : productionView ? '款式图片' : '参考图片'}</h2><div className="item-heading-actions"><span className="muted">{currentImages.length} / 5 张{currentQueue.length > 0 && ` · ${currentQueue.length} 张待上传`}{currentStaged.length > 0 && ` · ${currentStaged.length} 张待保存`}</span>{canUpload && <button type="button" className="secondary compact" disabled={busy || !ownerSession || Boolean(manifestError) || !product || count >= 5 || !query.data || !local.data || !staged.data} onClick={() => input.current?.click()}><Plus />添加图片</button>}</div></div>
     )}
-    {!hideImageManagement && <p className="form-help">{product ? `商品 ${order.items.indexOf(product) + 1} · ${product.name}` : '暂无商品'} · 每商品最多 5 张，JPG / PNG，每张不超过 5 MiB。</p>}
     {!hideImageManagement && <input className="sr-only" tabIndex={-1} aria-label="选择当前商品图片" ref={input} type="file" multiple accept="image/jpeg,image/png,.jpg,.jpeg,.png" disabled={busy || !canUpload} onChange={event => void select(Array.from(event.target.files || []))} />}
     <ErrorNotice error={query.error} retry={() => void query.refetch()} />
     {local.error && <p className="notice error" role="alert">本机待上传图片无法读取。<button type="button" className="text-button" onClick={() => void local.refetch()}>重试读取</button></p>}
@@ -248,18 +303,19 @@ export function OrderImages({ order, itemId, accountId, canUpload, canDelete, bl
           {query.isPending ? '正在读取图片…' : currentStaged.length ? '以上图片尚未保存。' : '该商品暂无款式图片。'}
         </p>
       </div>
-    ) : <ul className="image-grid">{currentImages.map(image => <ImageTile key={image.imageId} image={image} scope={product?.name || '商品图片'} blocked={busy || Boolean(editSession) || !canDelete} productionView={productionView} caption={hideImageManagement ? 'none' : 'full'} remove={hideImageManagement ? undefined : () => void remove(image)} />)}{currentQueue.map(image => {
+    ) : <ul className="image-grid">{currentImages.map(image => <ImageTile key={image.imageId} image={image} scope={product?.name || '商品图片'} blocked={busy || Boolean(editSession) || !canDelete} productionView={productionView} caption="none" remove={hideImageManagement || !canDelete ? undefined : () => void remove(image)} />)}{currentQueue.map(image => {
       const sameEdit = Boolean(editSession && image.requestId === scope?.requestId);
       return <QueuedImageTile key={image.key} image={image} busy={busy || Boolean(editSession && !sameEdit) || !canUpload}
-        retry={() => void upload([image], sameEdit)} remove={() => void removeLocal(image)} />;
+        retrying={retryingKey === image.key} replace={needsNewFile(image) ? file => void replaceFile(image, file, sameEdit) : undefined}
+        retry={() => void upload([image], sameEdit, image.key)} remove={() => void removeLocal(image)} />;
     })}</ul>}
     {!hideImageManagement && currentImages.length >= 5 && <p className="form-help">该商品已达上限，移除到 5 张以下可继续添加。历史图片保留。</p>}
-    {history.length > 0 && <div className="historical-images"><h3>历史图片</h3>{!hideImageManagement && <p className="form-help">未关联商品或原商品已移除的图片。</p>}<ul className="image-grid">{history.map(image => <ImageTile key={image.imageId} image={image} scope={image.itemId ? '已移除商品' : '整单历史图片'} blocked={busy || Boolean(editSession) || !canDelete} productionView={productionView} caption={hideImageManagement ? 'scope' : 'full'} remove={hideImageManagement ? undefined : () => void remove(image)} />)}</ul></div>}
-    {orphanQueue.length > 0 && <div className="notice error"><p>以下待上传图片的商品已移除，请核对后移除本机图片。</p><ul className="image-grid">{orphanQueue.map(image => <QueuedImageTile key={image.key} image={image} busy={busy} retry={() => void upload([image])} remove={() => void removeLocal(image)} />)}</ul></div>}
+    {history.length > 0 && <div className="historical-images"><h3>历史图片</h3>{!hideImageManagement && <p className="form-help">未关联商品或原商品已移除的图片。</p>}<ul className="image-grid">{history.map(image => <ImageTile key={image.imageId} image={image} scope={image.itemId ? '已移除商品' : '整单历史图片'} blocked={busy || Boolean(editSession) || !canDelete} productionView={productionView} caption={hideImageManagement ? 'scope' : 'full'} remove={hideImageManagement || !canDelete ? undefined : () => void remove(image)} />)}</ul></div>}
+    {orphanQueue.length > 0 && <div className="notice error"><p>以下待上传图片的商品已移除，请核对后移除本机图片。</p><ul className="image-grid">{orphanQueue.map(image => <QueuedImageTile key={image.key} image={image} busy={busy} remove={() => void removeLocal(image)} />)}</ul></div>}
     {selected.filter(row => !order.items.some(item => item.itemId === row.itemId)).map(row => <div key={row.key} className="notice error"><p>暂存图片对应的商品已移除，请移除这张本机图片。</p><QueuedImageTile image={row} busy={busy} remove={() => void removeLocal(row)} /></div>)}
-    {saving && <p className="form-help" role="status">正在保存图片，请稍候…</p>}
+    {saving && !retryingKey && <p className="form-help" role="status">正在保存图片，请稍候…</p>}
     {error && <p className="notice error" role="alert">{error}</p>}
-    {currentQueue.some(row => row.error) && <p className="notice error" role="alert">{!editSession && '资料已保存，'}仍有图片上传未完成，请重试失败图片。</p>}
+    {!saving && currentQueue.some(row => row.error) && <p className="notice error" role="alert">{!editSession && '资料已保存，'}仍有图片上传未完成。{currentQueue.some(needsNewFile) ? '请在对应图片下重新选择文件。' : '请点击图片下方的“重试上传”。'}</p>}
     <div aria-live="polite">{notice && <p className="form-help">{notice}</p>}</div>
   </section>;
 }

@@ -1,5 +1,6 @@
 package org.xaspire.WuhouCake.order.application.service;
 
+import org.xaspire.WuhouCake.order.domain.model.valobj.OrderFailure;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
@@ -13,18 +14,23 @@ import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permissio
 import org.springframework.transaction.annotation.*;
 import org.xaspire.WuhouCake.order.api.command.OrderCommands;
 import org.xaspire.WuhouCake.order.domain.port.OrderCreations;
+import org.xaspire.WuhouCake.order.domain.port.OrderPackages;
 import org.xaspire.WuhouCake.shared.json.JsonCodec;
 
 public class OrderCreationService {
     private final OrderService orders;
     private final OrderCreations creations;
+    private final OrderImageService images;
+    private final OrderPackages packages;
     private final JsonCodec json;
     private final CustomerSubmissions submissions;
     private final IdentityFacade identity;
     private final SecretKeySpec reviewKey;
 
     public OrderCreationService(OrderService orders, OrderCreations creations, JsonCodec json,
-            CustomerSubmissions submissions, IdentityFacade identity) {
+            CustomerSubmissions submissions, IdentityFacade identity, OrderImageService images, OrderPackages packages) {
+        this.packages = packages;
+        this.images = images;
         this.orders = orders;
         this.creations = creations;
         this.json = json;
@@ -51,12 +57,25 @@ public class OrderCreationService {
             var existing = creations.claim(operator.accountId(), requestId, requestFingerprint);
             if (existing.isPresent()) return existing.get();
         }
+        var imports = command.packageImportIds();
+        if (imports != null && !imports.isEmpty() && packages.countImports(operator.accountId(), imports) != imports.size())
+            throw new OrderFailure("VALIDATION_FAILED");
+        if (command.packageImages() != null) {
+            var imported = imports == null ? Set.<UUID>of() : new HashSet<>(imports);
+            if (command.packageImages().values().stream().anyMatch(image -> image.importId() != null && !imported.contains(image.importId())))
+                throw new OrderFailure("VALIDATION_FAILED");
+        }
         var created = orders.createManual(command, operator, group -> {
             var access = identity.lockCurrentEmployee().access();
+            if (command.packageImages() != null && !command.packageImages().isEmpty()
+                    && !(access.allows(ORDER_IMAGE_UPLOAD) && access.allows(ORDER_READ)))
+                throw new OrderFailure("FORBIDDEN");
             if (access.allows(ORDER_READ) && (access.allows(ORDER_PHONE_READ) || access.allows(ORDER_CUSTOMER_READ)))
                 return requireDuplicateReview(group, operator.accountId(), requestId, requestFingerprint, reviewToken);
             return List.of();
         });
+        if (command.packageImages() != null && !command.packageImages().isEmpty())
+            images.copyForNewOrder(created, command.packageImages(), operator);
         if (requestId != null) creations.complete(operator.accountId(), requestId, created.orderId());
         return created.orderId();
     }

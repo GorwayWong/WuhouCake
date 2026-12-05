@@ -9,7 +9,11 @@ import static org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.invali
 
 public interface OrderManagementQueries {
     record Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
+            String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName, String orderingMethod, String paymentMethod, boolean hasWorkNotes) {
+        public Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
             String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName, String orderingMethod, String paymentMethod) {
+            this(from, to, status, paymentStatus, fulfillmentType, size, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, allUnpaid, deleted, productName, orderingMethod, paymentMethod, false);
+        }
         public Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
             String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName, String orderingMethod) {
             this(from, to, status, paymentStatus, fulfillmentType, size, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, allUnpaid, deleted, productName, orderingMethod, null);
@@ -36,7 +40,7 @@ public interface OrderManagementQueries {
             }
             if (allUnpaid) {
                 from = null; to = null; status = null; paymentStatus = "UNPAID"; fulfillmentType = null; size = null;
-                creditedEmployeeId = null; unassigned = false; includeCancelled = true; keyword = null; productName = null; orderingMethod = null; paymentMethod = null; dateBasis = "CREATED";
+                creditedEmployeeId = null; unassigned = false; includeCancelled = true; keyword = null; productName = null; orderingMethod = null; paymentMethod = null; hasWorkNotes = false; dateBasis = "CREATED";
             } else if (from == null || to == null || from.getYear() < 1 || to.getYear() > 9999 || !from.isBefore(to) || ChronoUnit.DAYS.between(from, to) > 366) throw invalid();
             if (!"DELIVERY_VIEW".equals(status)) status = option(status, ORDER_STATUSES);
             if (!"UNKNOWN".equals(paymentMethod)) paymentMethod = option(paymentMethod, org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.PAYMENT_METHODS);

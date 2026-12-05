@@ -6,7 +6,7 @@ import type { CreateOrderRequest } from './types.ts';
 import { randomUUID } from './uuid.ts';
 import { validDraftImages } from './draftImageMetadata.ts';
 import { protectMigratedDraftImages } from './draftImages.ts';
-import { readCreationDraft, updateCreationDraft } from './creationDraftStorage.ts';
+import { DraftUpgradeBlocked, protectPendingOrderStorage, readCreationDraft, updateCreationDraft } from './creationDraftStorage.ts';
 import type { SavedCreationDraft } from './creationDraftStorage.ts';
 
 export interface DraftEditor {
@@ -21,10 +21,11 @@ export interface DuplicateOrderMatch {
 type DuplicateOrderDraft = { state: 'REQUIRED'; request: CreateOrderRequest; match: DuplicateOrderMatch } | { state: 'EDITING' };
 
 export interface OrderDraftRecord {
-  version: 2; accountId: string; requestId: string; revision: string; updatedAt: string;
+  version: 2 | 3 | 4 | 5; accountId: string; requestId: string; revision: string; updatedAt: string;
   initial: OrderDraft; value: OrderDraft; editor: DraftEditor; pending?: CreateOrderRequest;
   pendingDuplicateCheck?: string;
   duplicateReview?: DuplicateOrderDraft;
+  packageImageReview?: { itemId?: string };
   createdOrderId?: string;
   imageStorageUsed?: boolean;
   savedRevision?: string;
@@ -44,10 +45,34 @@ export function freshOrderDraft(accountId: string, date: string): OrderDraftReco
 export function hasDraftContent(record: OrderDraftRecord | null): boolean {
   return Boolean(record && (record.pending || record.editor.text.trim() || JSON.stringify(record.initial) !== JSON.stringify(record.value)));
 }
+
+/** 保存为能完整恢复本次编辑和原始提交的最低草稿版本。 */
+export function forOrderDraftStorage(record: OrderDraftRecord): OrderDraftRecord {
+  const request = record.pending ?? (record.duplicateReview?.state === 'REQUIRED' ? record.duplicateReview.request : undefined);
+  const images = [...record.value.items.flatMap(item => item.packageImage ? [item.packageImage] : []),
+    ...Object.values(request?.packageImages ?? {})];
+  if (record.value.pendingPackageImport || record.value.packageImports?.length || request?.packageImportIds?.length || images.some(image => image.importId))
+    return { ...record, version: 5 };
+  if (record.packageImageReview) return { ...record, version: 4 };
+  return { ...record, version: images.length ? 3 : 2 };
+}
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const strings = (value: Record<string, unknown>, keys: string[]) => keys.every(key => typeof value[key] === 'string');
+const uuid = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+function packageImage(value: unknown) {
+  return object(value) && uuid(value.packageId) && uuid(value.itemId) && uuid(value.imageId) && (value.importId === undefined || uuid(value.importId))
+    && typeof value.packageVersion === 'number' && Number.isSafeInteger(value.packageVersion) && value.packageVersion >= 0;
+}
 function form(value: unknown): value is OrderDraft {
   if (!object(value) || !strings(value, ['customerName', 'phone', 'memberPhone', 'buyerName', 'address', 'requestedReceiveDate', 'requestedReceiveAt', 'plannedHandoffAt', 'plannedFinishAt', 'totalAmount'])
+    || value.pendingPackageImport !== undefined && (!uuid(value.packageImportDraftId) || !object(value.pendingPackageImport)
+      || !uuid(value.pendingPackageImport.key) || !uuid(value.pendingPackageImport.packageId)
+      || typeof value.pendingPackageImport.version !== 'number' || !Number.isSafeInteger(value.pendingPackageImport.version)
+      || value.pendingPackageImport.version < 0 || typeof value.pendingPackageImport.name !== 'string'
+      || typeof value.pendingPackageImport.suggested !== 'boolean')
+    || value.packageImports !== undefined && (!uuid(value.packageImportDraftId) || !Array.isArray(value.packageImports)
+      || !value.packageImports.every(source => object(source) && uuid(source.importId) && uuid(source.packageId)
+        && typeof source.name === 'string' && typeof source.version === 'number' && Number.isSafeInteger(source.version) && source.version >= 0))
     || value.pricingMode !== undefined && !['MANUAL', 'ITEM_SUM'].includes(String(value.pricingMode))
     || value.memberAmount !== undefined && typeof value.memberAmount !== 'string'
     || value.paymentMethods !== undefined && !validChannels(value.paymentMethods)
@@ -63,6 +88,7 @@ function form(value: unknown): value is OrderDraft {
     if (!object(item) || !strings(item, ['key', 'name', 'productType', 'quantity', 'unitPrice', 'memberPrice']) || !item.key || keys.has(String(item.key))
       || !object(item.attributes) || !strings(item.attributes, specificationFields.map(([key]) => key))
       || item.defaultSpecifications !== undefined && (!Array.isArray(item.defaultSpecifications) || !item.defaultSpecifications.every(key => key === 'base' || key === 'filling' || key === 'flavor'))
+      || item.packageImage !== undefined && !packageImage(item.packageImage)
       || item.images !== undefined && !validDraftImages(item.images)
       || item.requiresTypeConfirmation !== undefined && typeof item.requiresTypeConfirmation !== 'boolean'
       || item.preservedAttributes !== undefined && !object(item.preservedAttributes)) return false;
@@ -92,6 +118,8 @@ function request(value: unknown): value is CreateOrderRequest {
     && ['address', 'plannedHandoffAt', 'plannedFinishAt'].every(key => nullableString((value.fulfillment as Record<string, unknown>)[key]))
     && (value.fulfillment.requestedReceiveAt === undefined || nullableString(value.fulfillment.requestedReceiveAt))
     && (value.pricingMode === undefined || ['MANUAL', 'ITEM_SUM'].includes(String(value.pricingMode)))
+    && (value.packageImportIds === undefined || Array.isArray(value.packageImportIds) && value.packageImportIds.every(uuid))
+    && (value.packageImages === undefined || object(value.packageImages) && Object.entries(value.packageImages).every(([id, source]) => uuid(id) && packageImage(source)))
     && money(value.totalAmountCents)
     && (value.originalAmountCents === undefined || money(value.originalAmountCents))
     && (value.memberAmountCents === undefined || money(value.memberAmountCents))
@@ -103,7 +131,7 @@ function request(value: unknown): value is CreateOrderRequest {
 export function decodeOrderDraft(raw: string, accountId: string): OrderDraftRecord | null {
   try {
     const value: unknown = JSON.parse(raw);
-    if (!object(value) || (value.version !== 1 && value.version !== 2) || value.accountId !== accountId || !strings(value, ['requestId', 'revision', 'updatedAt'])
+    if (!object(value) || (value.version !== 1 && value.version !== 2 && value.version !== 3 && value.version !== 4 && value.version !== 5) || value.accountId !== accountId || !strings(value, ['requestId', 'revision', 'updatedAt'])
       || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value.requestId))
       || !value.revision || !Number.isFinite(Date.parse(String(value.updatedAt))) || !form(value.initial) || !form(value.value)
       || !object(value.editor) || !strings(value.editor, ['text', 'selectedItemKey']) || typeof value.editor.open !== 'boolean'
@@ -114,6 +142,9 @@ export function decodeOrderDraft(raw: string, accountId: string): OrderDraftReco
         && [null, 'RULE', 'MODEL', 'DEFAULT'].includes(mark.source as string | null) && typeof mark.needsReview === 'boolean')
       || value.pending !== undefined && !request(value.pending)
       || value.pendingDuplicateCheck !== undefined && (!value.pending || !duplicateCheckToken(value.pendingDuplicateCheck))
+      || value.packageImageReview !== undefined && (value.version < 4 || value.pending !== undefined || value.createdOrderId !== undefined
+        || value.duplicateReview !== undefined || !object(value.packageImageReview)
+        || value.packageImageReview.itemId !== undefined && !uuid(value.packageImageReview.itemId))
       || value.duplicateReview !== undefined && (value.pending !== undefined || value.createdOrderId !== undefined
         || !object(value.duplicateReview) || value.duplicateReview.state !== 'EDITING'
           && (value.duplicateReview.state !== 'REQUIRED' || !request(value.duplicateReview.request)
@@ -130,7 +161,7 @@ export function decodeOrderDraft(raw: string, accountId: string): OrderDraftReco
       return { ...migrated, explicitFulfillment: true, fulfillmentType: pickup ? 'PICKUP' : 'DELIVERY',
         address: pickup ? '' : migrated.address };
     };
-    return { ...record, version: 2, initial: restore(record.initial), value: restore(record.value) };
+    return { ...record, version: value.version === 1 ? 2 : value.version, initial: restore(record.initial), value: restore(record.value) };
   } catch { return null; }
 }
 
@@ -153,7 +184,7 @@ export class OrderDraftSlot {
   write(record: OrderDraftRecord) {
     this.check();
     if (record.accountId !== this.accountId) throw new DraftConflict();
-    const next = { ...record, revision: randomUUID(), updatedAt: new Date().toISOString() };
+    const next = forOrderDraftStorage({ ...record, revision: randomUUID(), updatedAt: new Date().toISOString() });
     const raw = JSON.stringify(next);
     this.storage().setItem(draftStorageKey(this.accountId), raw);
     this.expected = raw;
@@ -166,7 +197,9 @@ export class OrderDraftSlot {
 
 type PendingDraft = { record: OrderDraftRecord; legacyRaw?: string };
 const pendingKey = (accountId: string) => `order-pending:${accountId}`;
-const isPending = (record: OrderDraftRecord | null) => Boolean(record?.pending || record?.createdOrderId || record?.duplicateReview);
+export const hasSubmissionReview = (record: OrderDraftRecord | null | undefined) =>
+  Boolean(record?.duplicateReview || record?.packageImageReview);
+const isPending = (record: OrderDraftRecord | null) => Boolean(record?.pending || record?.createdOrderId || hasSubmissionReview(record));
 const decodeSnapshot = (raw: string | null, accountId: string) => {
   const record = raw === null ? null : decodeOrderDraft(raw, accountId);
   return { record, invalid: raw !== null && !record };
@@ -205,6 +238,8 @@ export class OrderSubmissionSlot {
   private async recovered(stored: SavedCreationDraft<PendingDraft>, protectedRequestId?: string) {
     const candidate = decodeSnapshot(JSON.stringify(stored.value.record), this.accountId);
     if (candidate.invalid) return candidate;
+    if (candidate.record && forOrderDraftStorage(candidate.record).version > 2 && await protectPendingOrderStorage())
+      return this.read();
     try { await this.finishMigration(stored, protectedRequestId); }
     catch { return { ...candidate, migrationDeferred: true }; }
     return candidate;
@@ -224,16 +259,18 @@ export class OrderSubmissionSlot {
     const legacy = this.legacy.read();
     if (!legacy.record || !isPending(legacy.record)) return legacy;
     try {
+      if (forOrderDraftStorage(legacy.record).version > 2) await protectPendingOrderStorage();
       await protectMigratedDraftImages(legacy.record);
       const migrated = await updateCreationDraft<PendingDraft>(key, current => {
         if (current) return current;
         const raw = this.legacyRaw();
         const { record } = decodeSnapshot(raw, this.accountId);
         return raw !== null && record && isPending(record)
-          ? { revision: record.revision, value: { record, legacyRaw: raw } } : null;
+          ? { revision: record.revision, value: { record: forOrderDraftStorage(record), legacyRaw: raw } } : null;
       });
       return migrated ? this.recovered(migrated, legacy.record.requestId) : this.legacy.read();
-    } catch {
+    } catch (failure) {
+      if (failure instanceof DraftUpgradeBlocked) throw failure;
       const committed = await readCreationDraft<PendingDraft>(key).catch(() => null);
       if (committed) return this.recovered(committed);
       const latest = this.legacy.read();
@@ -243,17 +280,18 @@ export class OrderSubmissionSlot {
 
   async write(record: OrderDraftRecord, expectedRevision?: string) {
     if (record.accountId !== this.accountId) throw new DraftConflict();
+    if (forOrderDraftStorage(record).version > 2) await protectPendingOrderStorage();
     const saved = await updateCreationDraft<PendingDraft>(pendingKey(this.accountId), current => {
       const legacyRaw = current ? current.value.legacyRaw : this.legacyRaw() ?? undefined;
       const previous = decodeSnapshot(current ? JSON.stringify(current.value.record) : legacyRaw ?? null, this.accountId);
       if (previous.invalid || isPending(previous.record) && previous.record?.requestId !== record.requestId) throw new DraftConflict();
       const matching = previous.record?.requestId === record.requestId ? previous.record : null;
-      if (expectedRevision !== undefined ? matching?.revision !== expectedRevision : Boolean(matching?.duplicateReview))
+      if (expectedRevision !== undefined ? matching?.revision !== expectedRevision : hasSubmissionReview(matching))
         throw new DraftConflict();
       const pending = expectedRevision === undefined ? matching?.pending : undefined;
-      const next = { ...record, pending: pending ?? record.pending,
+      const next = forOrderDraftStorage({ ...record, pending: pending ?? record.pending,
         pendingDuplicateCheck: pending ? matching?.pendingDuplicateCheck : record.pendingDuplicateCheck, createdOrderId: matching?.createdOrderId ?? record.createdOrderId,
-        revision: randomUUID(), updatedAt: new Date().toISOString() };
+        revision: randomUUID(), updatedAt: new Date().toISOString() });
       return { revision: next.revision, value: { record: next, legacyRaw } };
     });
     await this.finishMigration(saved!);

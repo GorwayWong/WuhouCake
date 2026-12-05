@@ -65,7 +65,7 @@ public class OrderManagementService {
             List<OrderManagementQueries.ProductRow> products) { }
 
     static Filter filter(OrderManagementQuery q) { return new Filter(q.from(), q.to(), q.status(), q.paymentStatus(), q.fulfillmentType(),
-            q.sizeInches(), q.creditedEmployeeId(), q.unassigned(), q.includeCancelled(), q.keyword(), q.dateBasis(), q.allUnpaid(), q.deleted(), q.productName(), q.orderingMethod(), q.paymentMethod()); }
+            q.sizeInches(), q.creditedEmployeeId(), q.unassigned(), q.includeCancelled(), q.keyword(), q.dateBasis(), q.allUnpaid(), q.deleted(), q.productName(), q.orderingMethod(), q.paymentMethod(), q.hasWorkNotes()); }
     private static Totals totals(OrderManagementQueries.Totals t) { return new Totals(t.orderCount(), t.matchingQuantity(), t.cakeQuantity(), t.unclassifiedCakeQuantity(), t.totalAmountCents(), t.paidAmountCents(), t.unpaidAmountCents(), t.missingAmountOrders()); }
     private List<Row> rows(List<OrderManagementQueries.Row> rows) {
         return rows(rows, false);

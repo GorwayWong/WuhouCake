@@ -111,8 +111,9 @@ public final class Order {
         if (activeItems().isEmpty()) throw invalid();
         this.orderNo = requiredText(orderNumber.get(), 32);
     }
+    private static final int MAX_ITEMS = 100;
     public static void requireItemCapacity(int size) {
-        if (size > 100) throw new OrderFailure("ORDER_ITEM_LIMIT_EXCEEDED");
+        if (size > MAX_ITEMS) throw new OrderFailure("ORDER_ITEM_LIMIT_EXCEEDED");
     }
     public static Order create(UUID id, String orderNo, CustomerContact customer, FulfillmentPlan fulfillment, Long total,
             List<OrderItem> items, UUID actorId, Instant now) {
@@ -238,6 +239,10 @@ public final class Order {
         if (item == null) throw new OrderFailure("ORDER_NOT_FOUND");
         return item;
     }
+    public boolean canAddItem() {
+        return deletion == null && items.size() < MAX_ITEMS && (PRODUCTION_STATUSES.contains(status) || "WAITING_DELIVERY".equals(status));
+    }
+
     private void requireEditableItems() {
         if (!PRODUCTION_STATUSES.contains(status) && !"WAITING_DELIVERY".equals(status))
             throw new OrderFailure("ORDER_NOT_EDITABLE");

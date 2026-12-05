@@ -15,8 +15,24 @@ public final class PostgresOrderPackages implements OrderPackages {
     private final OrderPackageMapper mapper;
     private final JsonCodec json;
     public PostgresOrderPackages(OrderPackageMapper mapper, JsonCodec json) { this.mapper = mapper; this.json = json; }
-    @Override public Optional<Image> image(UUID packageId, UUID itemId, UUID imageId) {
-        return Optional.ofNullable(mapper.image(packageId.toString(), itemId.toString(), imageId.toString()));
+    @Override public Optional<Image> image(UUID packageId, UUID itemId, UUID imageId, Long selectedVersion) {
+        return Optional.ofNullable(mapper.image(packageId.toString(), itemId.toString(), imageId.toString(), selectedVersion));
+    }
+    @Override public void saveImport(UUID actor, UUID draft, UUID key, UUID id, long version) {
+        mapper.saveImport(actor.toString(), draft.toString(), key.toString(), id.toString(), version);
+    }
+    @Override public int countImports(UUID actor, List<UUID> keys) {
+        return mapper.countImports(actor.toString(), keys.stream().map(UUID::toString).toList());
+    }
+    @Override public Optional<Package> imported(UUID actor, UUID draft, UUID key) {
+        return Optional.ofNullable(mapper.imported(actor.toString(), draft.toString(), key.toString())).map(this::value);
+    }
+    @Override public Optional<Image> importedImage(UUID actor, UUID key, UUID id, UUID item, UUID image) {
+        return Optional.ofNullable(mapper.importedImage(actor.toString(), key.toString(), id.toString(), item.toString(), image.toString()));
+    }
+    @Override public List<Change> importChanges(UUID actor, UUID draft) {
+        return mapper.importChanges(actor.toString(), draft.toString()).stream()
+                .map(row -> new Change(UUID.fromString(row.packageId()), row.version(), row.updatedAt(), row.actorName(), row.deleted())).toList();
     }
     @Override public Optional<ImageMetadata> imageMetadata(UUID packageId, UUID itemId, UUID imageId) {
         return Optional.ofNullable(mapper.imageMetadata(packageId.toString(), itemId.toString(), imageId.toString()));
@@ -38,11 +54,11 @@ public final class PostgresOrderPackages implements OrderPackages {
         try { return mapper.create(value.id().toString(), value.name(), json.write(value.items()), value.originalAmountCents(), value.memberAmountCents(), key.toString(), value.updatedAt()) == 1; }
         catch (DuplicateKeyException failure) { throw nameConflict(failure); }
     }
-    @Override public boolean update(Package value, long expectedVersion) {
-        try { return mapper.update(value.id().toString(), value.name(), json.write(value.items()), value.originalAmountCents(), value.memberAmountCents(), expectedVersion, value.updatedAt()) == 1; }
+    @Override public boolean update(Package value, long expectedVersion, String actorName) {
+        try { return mapper.update(value.id().toString(), value.name(), json.write(value.items()), value.originalAmountCents(), value.memberAmountCents(), expectedVersion, value.updatedAt(), actorName) == 1; }
         catch (DuplicateKeyException failure) { throw nameConflict(failure); }
     }
-    @Override public boolean delete(UUID id, long expectedVersion, Instant now) { return mapper.delete(id.toString(), expectedVersion, now) == 1; }
+    @Override public boolean delete(UUID id, long expectedVersion, Instant now, String actorName) { return mapper.delete(id.toString(), expectedVersion, now, actorName) == 1; }
     @Override public void recordChange(UUID changeId, UUID actorId, Package before, Package after) {
         mapper.recordChange(changeId.toString(), after.id().toString(), actorId.toString(), after.updatedAt(), before == null ? null : json.write(before), json.write(after));
     }

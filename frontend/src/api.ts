@@ -16,7 +16,7 @@ export class ApiError extends Error {
   }
 }
 export function rejectedBeforeWrite(error: unknown): boolean {
-  return error instanceof ApiError && ['IMAGE_PROCESSING_BUSY', 'IMAGE_PROCESSING_TIMEOUT', 'IMAGE_PROCESSING_UNAVAILABLE', 'TEMP_STORAGE_UNAVAILABLE'].includes(error.code);
+  return error instanceof ApiError && ['IMAGE_PROCESSING_BUSY', 'IMAGE_PROCESSING_TIMEOUT', 'IMAGE_PROCESSING_UNAVAILABLE', 'TEMP_STORAGE_UNAVAILABLE', 'PACKAGE_MAINTENANCE'].includes(error.code);
 }
 export function creationResultUnknown(error: unknown): boolean {
   if (rejectedBeforeWrite(error)) return false;
@@ -51,7 +51,9 @@ export function errorText(error: unknown): string {
     ORDER_DELETED: '订单已删除，输入已保留。保留期内只可查询，不可修改或恢复。',
     ORDER_DELETED_FORBIDDEN: '当前岗位不能查看已删除订单。',
     DELETED_REPORT_UNAVAILABLE: '已删除订单不参与经营统计，请导出逐单 Excel ZIP。',
+    PACKAGE_IMAGE_CHANGED: '套餐图已更换或删除，请核对商品参考图后再创建订单。',
     PACKAGE_NOT_FOUND: '套餐已删除或不存在，请重新选择。当前填写内容已保留。',
+    PACKAGE_MAINTENANCE: '套餐正在维护，请稍后重试。',
     PACKAGE_FORBIDDEN: '仅店长可以管理套餐。',
     PACKAGE_NAME_CONFLICT: '套餐名称已存在，请使用可区分的名称。',
     PACKAGE_CREATION_CONFLICT: '原创建请求已保存且内容发生变化，请在套餐列表核对，勿重复创建。',
@@ -119,7 +121,7 @@ async function decode<T>(response: Response, started?: number, retryAfter?: stri
   const body = await response.json().catch(() => null);
   if (started !== undefined && started !== generation) throw new ApiError(401, 'AUTHENTICATION_FAILED');
   if (!response.ok || !body?.success) throw new ApiError(response.status, body?.code || `HTTP_${response.status}`, retryAfter,
-    response.status === 409 && body?.code === 'DUPLICATE_REVIEW_REQUIRED' ? body.data : undefined);
+    response.status === 409 && ['DUPLICATE_REVIEW_REQUIRED', 'PACKAGE_IMAGE_CHANGED'].includes(body?.code) ? body.data : undefined);
   if (hasUnsafeMoneyNumber(body.data)) throw new ApiError(502, 'UNSAFE_MONEY_AMOUNT');
   return body.data;
 }

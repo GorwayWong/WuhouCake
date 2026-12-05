@@ -77,6 +77,25 @@ test('草稿保存商品图片引用和已创建订单，不序列化文件，�
   tooMany.value.items[0].images = Array.from({ length: 6 }, () => ({ id: crypto.randomUUID(), name: 'x.png', type: 'image/png', size: 1 }));
   assert.equal(decodeOrderDraft(JSON.stringify(tooMany), 'alice'), null);
 });
+test('待确认和已采用的无图套餐使用新版草稿，放弃唯一一次导入后仍可保存普通草稿', () => {
+  const db = storage(), slot = new OrderDraftSlot('alice', () => db);
+  const record = freshOrderDraft('alice', '2026-12-05');
+  const pending = { key: crypto.randomUUID(), packageId: crypto.randomUUID(), version: 1, name: '茶歇', suggested: false };
+  const source = { importId: pending.key, packageId: pending.packageId, version: pending.version, name: pending.name };
+  for (const selection of [{ pendingPackageImport: pending }, { packageImports: [source] }]) {
+    const value = { ...record.value, packageImportDraftId: record.requestId, ...selection };
+    slot.write({ ...record, value });
+    const raw = db.getItem(draftStorageKey('alice'))!;
+    assert.equal(JSON.parse(raw).version, 5);
+    assert.deepEqual(slot.read().record!.value, value);
+    const previous = decodeOrderDraft(JSON.stringify({ ...JSON.parse(raw), version: 2 }), 'alice')!;
+    assert.deepEqual(previous.value, value);
+    assert.equal(slot.write(previous).version, 5);
+  }
+  const pendingRecord = slot.write({ ...record, value: { ...record.value, packageImportDraftId: record.requestId, pendingPackageImport: pending } });
+  assert.equal(slot.write({ ...pendingRecord, value: record.value }).version, 2);
+});
+
 test('空白默认表单不算草稿，原文或部分输入即算有效内容', () => {
   const record = freshOrderDraft('alice', '2026-11-04');
   assert.equal(hasDraftContent(record), false);
@@ -107,7 +126,7 @@ test('账号各自存储，清除草稿不会移除其他员工或其他应用�
 test('损坏、未知版本及无效嵌套结构只报告不可恢复，不自动删除', () => {
   const db = storage(), slot = new OrderDraftSlot('alice', () => db);
   const saved = slot.write(freshOrderDraft('alice', '2026-11-04'));
-  for (const raw of ['{', JSON.stringify({ ...saved, version: 3 }), JSON.stringify({ ...saved, value: { ...saved.value, items: [{}] } }),
+  for (const raw of ['{', JSON.stringify({ ...saved, version: 99 }), JSON.stringify({ ...saved, value: { ...saved.value, items: [{}] } }),
     JSON.stringify({ ...saved, editor: { ...saved.editor, feedback: { phone: {} } } }), JSON.stringify({ ...saved, pending: {} })]) {
     db.setItem(draftStorageKey('alice'), raw);
     assert.deepEqual(slot.read(), { record: null, invalid: true });

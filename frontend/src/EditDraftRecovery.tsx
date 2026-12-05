@@ -11,11 +11,12 @@ export interface EditDraftWriter<T> {
   reload(): Promise<void>;
 }
 
-export function EditDraftRecovery<T>({ scope, children, onClose, openStored = false }: {
+export function EditDraftRecovery<T>({ scope, children, onClose, hideCandidate, openStored = false }: {
   scope: string;
   children: (restored: T | undefined, writer: EditDraftWriter<T>) => ReactNode;
   onClose: () => void;
   openStored?: boolean;
+  hideCandidate?: (draft: T) => boolean;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [candidate, setCandidate] = useState<T>();
@@ -36,6 +37,14 @@ export function EditDraftRecovery<T>({ scope, children, onClose, openStored = fa
     return () => { active = false; };
   }, [restoreOnOpen, slot]);
 
+  useEffect(() => {
+    const cleared = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === scope && candidate && hideCandidate?.(candidate)) onClose();
+    };
+    window.addEventListener('wuhou:edit-draft-cleared', cleared);
+    return () => window.removeEventListener('wuhou:edit-draft-cleared', cleared);
+  }, [candidate, hideCandidate, onClose, scope]);
+
   async function write(value?: T): Promise<DraftWriteResult> {
     const writeId = ++latestWrite.current;
     setStatus('saving');
@@ -53,6 +62,7 @@ export function EditDraftRecovery<T>({ scope, children, onClose, openStored = fa
     } catch { setStatus('error'); }
   }
 
+  if (candidate && hideCandidate?.(candidate)) return <div><p role="status">正在核对上次追加的结果…</p><button type="button" className="text-button" onClick={onClose}>关闭</button></div>;
   if (!loaded) return <p role="status">正在读取本机草稿…</p>;
   const notice = status === 'conflict' ? '另一个标签页已更新草稿。当前输入仍在本页，本页无法覆盖其草稿。'
     : status === 'error' ? '无法读写本机草稿，请保留当前页面。'

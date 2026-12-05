@@ -10,6 +10,7 @@ export function orderAccess(account: Pick<Account, 'access'> | undefined) {
   const exportOrders = customer && amounts && business && hasPermissions(account, 'ORDER_EXPORT');
   return {
     customer, amounts, business,
+    buyer: customer || hasPermissions(account, 'ORDER_ORDERING_DETAILS_READ'),
     ordering: business || hasPermissions(account, 'ORDER_ORDERING_DETAILS_READ'),
     phone: customer || hasPermissions(account, 'ORDER_PHONE_READ'),
     delete: hasPermissions(account, 'ORDER_DELETE'),

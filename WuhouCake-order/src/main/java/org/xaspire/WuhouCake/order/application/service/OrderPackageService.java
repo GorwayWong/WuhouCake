@@ -59,9 +59,31 @@ public class OrderPackageService {
         return new Page<>(packages.list(search, limit, (long) (number - 1) * limit).stream().map(value -> view(value, amounts)).toList(), packages.count(search), number, limit);
     }
     public OrderPackageViews.Package detail(UUID id) { boolean amounts = readAccess(); return view(active(id), amounts); }
-    public OrderPackageViews.Image image(UUID id, UUID itemId, UUID imageId) {
-        readAccess();
-        var image = packages.image(id, itemId, imageId).orElseThrow(() -> new OrderFailure("IMAGE_NOT_FOUND"));
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public OrderPackageViews.Package importPackage(UUID id, UUID key, OrderPackageViews.Import command) {
+        if (command.draftId() == null || command.version() == null || command.version() < 0) throw invalid();
+        var me = identity.me();
+        if (!me.access().allows(Permission.ORDER_CREATE)) throw new OrderFailure("PACKAGE_FORBIDDEN");
+        packages.saveImport(me.accountId(), command.draftId(), key, id, command.version());
+        var snapshot = packages.imported(me.accountId(), command.draftId(), key).orElseThrow(() -> {
+            active(id);
+            return new OrderFailure("CONCURRENT_MODIFICATION");
+        });
+        if (!snapshot.id().equals(id) || snapshot.version() != command.version()) throw new OrderFailure("IDEMPOTENCY_KEY_CONFLICT");
+        return view(snapshot, readAccess(me));
+    }
+    public List<OrderPackageViews.Change> importChanges(UUID draft) {
+        var me = identity.me();
+        if (!me.access().allows(Permission.ORDER_CREATE)) throw new OrderFailure("PACKAGE_FORBIDDEN");
+        return packages.importChanges(me.accountId(), draft).stream().map(change -> new OrderPackageViews.Change(
+                change.packageId(), change.version(), change.updatedAt(), change.actorName(), change.deleted())).toList();
+    }
+    public OrderPackageViews.Image image(UUID id, UUID itemId, UUID imageId, Long selectedVersion, UUID importId) {
+        var me = identity.me();
+        readAccess(me);
+        var source = importId == null ? packages.image(id, itemId, imageId, selectedVersion)
+                : packages.importedImage(me.accountId(), importId, id, itemId, imageId);
+        var image = source.orElseThrow(() -> new OrderFailure("IMAGE_NOT_FOUND"));
         return new OrderPackageViews.Image(image.filename(), image.contentType(), image.content());
     }
     public OrderPackageViews.Package create(OrderPackageViews.Save command, Map<UUID, Upload> uploads, UUID key, String requestId) {
@@ -100,8 +122,13 @@ public class OrderPackageService {
         return writes.execute(transaction -> {
             var me = manager(); var before = active(id);
             if (before.version() != command.expectedVersion()) throw new OrderFailure("CONCURRENT_MODIFICATION");
+            if (name.equals(before.name()) && items.equals(before.items()) && Objects.equals(original, before.originalAmountCents())
+                    && Objects.equals(member, before.memberAmountCents())) {
+                if (!prepared.isEmpty()) writeImages(before, prepared, true);
+                return view(before, true);
+            }
             var after = new OrderPackages.Package(id, name, items, original, member, before.version() + 1, clock.instant().truncatedTo(ChronoUnit.MICROS), null);
-            if (!packages.update(after, command.expectedVersion())) throw new OrderFailure("CONCURRENT_MODIFICATION");
+            if (!packages.update(after, command.expectedVersion(), me.nickname())) throw new OrderFailure("CONCURRENT_MODIFICATION");
             writeImages(after, prepared, false);
             packages.cleanImages(id);
             record("updated", me, before, after, requestId);
@@ -175,7 +202,7 @@ public class OrderPackageService {
                 if (replay || upload.checked() == null) throw new OrderFailure("PACKAGE_CREATION_CONFLICT");
                 var checked = upload.checked();
                 packages.insertImage(value.id(), item.itemId(), item.imageId(), new OrderPackages.Image(
-                        checked.filename(), checked.contentType(), checked.content(), upload.fingerprint()));
+                        checked.filename(), checked.contentType(), checked.content(), upload.fingerprint(), checked.width(), checked.height()));
             }
         }
         if (!remaining.isEmpty()) throw invalid();
@@ -194,15 +221,15 @@ public class OrderPackageService {
         var before = packages.find(id).orElseThrow(() -> new OrderFailure("PACKAGE_NOT_FOUND"));
         if (before.deletedAt() != null) return;
         var now = clock.instant();
-        if (!packages.delete(id, expectedVersion, now)) throw new OrderFailure("CONCURRENT_MODIFICATION");
+        if (!packages.delete(id, expectedVersion, now, me.nickname())) throw new OrderFailure("CONCURRENT_MODIFICATION");
         packages.cleanImages(id);
         record("deleted", me, before, new OrderPackages.Package(id, before.name(), before.items(), before.originalAmountCents(), before.memberAmountCents(), before.version() + 1, now, now), requestId);
     }
     private OrderPackages.Package active(UUID id) {
         return packages.find(id).filter(value -> value.deletedAt() == null).orElseThrow(() -> new OrderFailure("PACKAGE_NOT_FOUND"));
     }
-    private boolean readAccess() {
-        var me = identity.me();
+    private boolean readAccess() { return readAccess(identity.me()); }
+    private boolean readAccess(IdentityFacade.AccountView me) {
         boolean manager = me.jobRoles().contains("MANAGER") || me.jobRoles().contains("STORE_MANAGER");
         if (!manager && !me.access().allows(Permission.ORDER_CREATE)) throw new OrderFailure("PACKAGE_FORBIDDEN");
         return manager || me.access().allows(Permission.ORDER_AMOUNT_READ);

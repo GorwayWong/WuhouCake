@@ -42,6 +42,19 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
     Object.assign(model.order.fulfillment, { type: 'DELIVERY', address: longAddress });
     model.order.createdAt = '2024-11-24T10:25:00Z';
     model.images = model.order.items.map((item, i) => ({ imageId: `image-${i}`, orderId, itemId: item.itemId, filename: `${i}.png`, uploadedAt: model.order.createdAt, uploaderNameSnapshot: '测试员工' }));
+    const slowPhoto = Promise.withResolvers();
+    for (const [index, [width, height]] of [[180, 480], [480, 180]].entries()) {
+      const png = await page.evaluate(([w, h]) => {
+        const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+        return canvas.toDataURL('image/png').split(',')[1];
+      }, [width, height]);
+      if (index === 0) Object.assign(model.images[index], { width, height });
+      await context.route(`**/images/image-${index}`, async route => {
+        if (index === 0) await slowPhoto.promise;
+        await route.fulfill({ contentType: 'image/png', body: Buffer.from(png, 'base64') });
+      });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.reload(); await page.locator('.front-order-grid').waitFor();
     const title = page.getByRole('heading', { level: 1 });
     const firstName = model.order.items[0].name;
@@ -53,9 +66,29 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
     assert.equal(await panel.locator('a[href="tel:13800000000"]').count(), 1);
     await page.locator('.front-order-requirements').getByText('需要10份叉碟', { exact: false }).waitFor();
     await productPanel.locator('.reference-image').scrollIntoViewIfNeeded();
-    await productPanel.getByRole('button', { name: '查看大图：0.png', exact: true }).waitFor();
-    await productPanel.getByRole('button', { name: '查看大图：0.png', exact: true }).click(); await page.getByRole('dialog').waitFor();
-    await page.getByRole('button', { name: '关闭大图' }).click();
+    const checkPhoto = async (filename, ratio) => {
+      await productPanel.locator('.reference-image').scrollIntoViewIfNeeded();
+      const thumbnail = productPanel.getByRole('button', { name: `查看大图：${filename}`, exact: true });
+      await thumbnail.scrollIntoViewIfNeeded();
+      const dimensions = await thumbnail.locator('img').evaluate(async img => {
+        await img.decode();
+        return [img.clientWidth, img.clientHeight, img.closest('.reference-images').clientWidth];
+      });
+      assert.ok(Math.abs(dimensions[0] - dimensions[2]) <= 3);
+      assert.ok(Math.abs(dimensions[0] / dimensions[1] - ratio) < 0.02);
+      const scroll = await page.evaluate(() => scrollY);
+      await thumbnail.click();
+      const preview = page.getByRole('dialog', { name: `参考图片：${filename}` });
+      assert.deepEqual(await preview.boundingBox(), { x: 0, y: 0, width: 390, height: 844 });
+      assert.equal(await preview.locator('img').evaluate(el => getComputedStyle(el).objectFit), 'contain');
+      await preview.getByRole('button', { name: '关闭大图' }).click();
+      assert.ok(Math.abs(await page.evaluate(() => scrollY) - scroll) <= 1);
+    };
+    const paymentTop = () => page.locator('.payment-panel').evaluate(el => el.getBoundingClientRect().top + scrollY);
+    const beforePhoto = await paymentTop();
+    slowPhoto.resolve();
+    await checkPhoto('0.png', 180 / 480);
+    assert.ok(Math.abs(await paymentTop() - beforePhoto) <= 1, '长图读取后付款区位置应保持稳定');
     const overview = panel.locator('.front-order-grid');
     assert.deepEqual(await overview.locator('dt').allTextContents(),
       ['配送员取货时间', '出品时间', '客户', '电话', '地址', '下单方式', '下单时间', '交接方式']);
@@ -80,7 +113,9 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
     }
     await page.getByRole('button', { name: '下一个商品', exact: true }).click();
     assert.equal(await title.innerText(), `${firstName} · 另有 1 项`);
-    assert.equal(await productPanel.locator('.front-product-heading strong').innerText(), '蛋糕B');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkPhoto('1.png', 480 / 180);
+    assert.equal(await page.locator('.detail-product-selector strong').innerText(), '蛋糕B');
     assert.equal(await productPanel.locator('.front-order-requirements p').innerText(), '无');
     assert.doesNotMatch(await panel.innerText(), /蛋糕B|特殊要求/);
     await productPanel.locator('.reference-image').scrollIntoViewIfNeeded();
@@ -179,7 +214,7 @@ test('商品资料直接展开，其他商品统一展示规格，历史价格�
     const product = page.locator('.front-product-details'); await product.waitFor();
     assert.equal(await page.locator('.order-supplement').evaluate(el => el.open), false);
     assert.equal(await page.locator('.note-panel').evaluate(el => el.open), false);
-    assert.equal(await product.locator('.front-product-triple dd').nth(0).innerText(), cake.attributes.cakeBase);
+    assert.equal(await product.locator('.front-product-triple dd').nth(2).innerText(), cake.attributes.cakeBase);
     assert.equal(await page.evaluate(() => {
       const selectors = ['.front-order-information', '.order-products', '.payment-panel', '.note-panel', '.order-supplement'];
       return selectors.every((selector, i) => !i || Boolean(document.querySelector(selectors[i - 1]).compareDocumentPosition(document.querySelector(selector)) & Node.DOCUMENT_POSITION_FOLLOWING));
@@ -213,7 +248,7 @@ test('商品资料直接展开，其他商品统一展示规格，历史价格�
     assert.equal(patch.ok(), true);
     assert.deepEqual(patch.request().postDataJSON().changes, { quantity: 2 });
     assert.match(reread.request().headers().authorization ?? '', /^Bearer \S+$/);
-    await product.locator('.front-product-pair dd').first().getByText('2', { exact: true }).waitFor();
+    await product.locator('.front-product-triple dd').first().getByText('2', { exact: true }).waitFor();
     const { data: savedOrder } = await reread.json();
     const savedCake = savedOrder.items.find(item => item.itemId === cake.itemId);
     assert.equal(savedCake.quantity, 2);
@@ -246,16 +281,16 @@ test('商品资料直接展开，其他商品统一展示规格，历史价格�
     await product.getByRole('button', { name: '编辑', exact: true }).click();
     assert.equal(await page.getByRole('button', { name: '上一个商品', exact: true }).isDisabled(), true);
     await page.locator('#item-name').fill('改名果茶'); await page.getByRole('button', { name: '保存', exact: true }).click();
-    await product.getByText('改名果茶', { exact: true }).waitFor();
+    await page.locator('.detail-product-selector').getByText('改名果茶', { exact: true }).waitFor();
     await page.getByRole('button', { name: '添加商品', exact: true }).click();
     await page.locator('#item-name').fill('新增蛋糕'); await page.getByRole('button', { name: '保存', exact: true }).click();
-    await product.getByText('新增蛋糕', { exact: true }).waitFor();
-    assert.equal(await product.locator('.front-product-pair dd').nth(1).innerText(), '未填写');
+    await page.locator('.detail-product-selector').getByText('新增蛋糕', { exact: true }).waitFor();
+    assert.equal(await product.locator('.front-product-triple dd').nth(1).innerText(), '未填写');
     page.on('dialog', dialog => dialog.accept());
     await product.getByRole('button', { name: '移除', exact: true }).click();
-    await product.getByText('改名果茶', { exact: true }).waitFor();
+    await page.locator('.detail-product-selector').getByText('改名果茶', { exact: true }).waitFor();
     await product.getByRole('button', { name: '移除', exact: true }).click();
-    await product.getByText('蛋糕A', { exact: true }).waitFor();
+    await page.locator('.detail-product-selector').getByText('蛋糕A', { exact: true }).waitFor();
     assert.equal(await product.getByRole('button', { name: '移除', exact: true }).isDisabled(), true);
     await page.locator('.note-panel > summary').click();
     await page.getByRole('textbox', { name: '备注内容' }).fill('整单交接备注');
@@ -266,6 +301,7 @@ test('商品资料直接展开，其他商品统一展示规格，历史价格�
     await page.getByRole('button', { name: '发布备注', exact: true }).click();
     await page.locator('.note-panel .activity-feed').getByText('当前商品备注', { exact: true }).waitFor(); assert.equal(notes[0].itemId, cake.itemId);
     assert.equal(model.order.totalAmountCents, 16800); assert.equal(model.order.paymentStatus, 'PAID');
+    await page.getByRole('button', { name: '修改付款登记', exact: true }).click();
     await page.getByRole('button', { name: '撤销付款登记', exact: true }).click();
     await page.getByText('支付方式：未付', { exact: true }).waitFor();
     assert.equal(await page.locator('.order-amount').innerText(), '¥168.00');
@@ -508,7 +544,7 @@ test('完成装饰列出同名缺项、定位高亮、保留失败状态并重�
       assert.equal(await jump.count(), 0);
       await pageNumber.fill('3');
       await jump.click();
-      await product.getByText('饮品', { exact: true }).waitFor();
+      await selector.getByText('饮品', { exact: true }).waitFor();
       assert.notEqual(await product.evaluate(element => getComputedStyle(element).backgroundColor), initialColor);
       assert.equal(await jump.count(), 0);
       await pageNumber.fill('1');

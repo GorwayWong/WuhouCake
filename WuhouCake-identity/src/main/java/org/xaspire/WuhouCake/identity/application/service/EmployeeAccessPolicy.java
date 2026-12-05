@@ -16,7 +16,7 @@ public final class EmployeeAccessPolicy {
 
     public EmployeeAccessPolicy(Map<JobRole, Set<Permission>> overrides) {
         var configured = new EnumMap<JobRole, Set<Permission>>(JobRole.class);
-        var shared = Set.of(ORDER_READ, ORDER_CREATE, ORDER_EDIT, ORDER_CANCEL, ORDER_PAYMENT_UPDATE,
+        var shared = Set.of(ORDER_READ, ORDER_CREATE, ORDER_OTHER_ONLY_MANAGE, ORDER_EDIT, ORDER_CANCEL, ORDER_PAYMENT_UPDATE,
                 ORDER_PRODUCTION_UPDATE, ORDER_FULFILLMENT_UPDATE, ORDER_NOTE_CREATE, ORDER_IMAGE_UPLOAD,
                 ORDER_IMAGE_DELETE, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_BUSINESS_DETAILS_READ, ORDER_ACTIVITY_READ,
                 ORDER_MANAGEMENT_READ, ORDER_EXPORT, EMPLOYEE_DIRECTORY_READ);

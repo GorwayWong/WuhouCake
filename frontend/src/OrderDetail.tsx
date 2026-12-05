@@ -26,6 +26,7 @@ import type { InformationEditDraft } from './InformationEdit';
 import { EditDraftRecovery, editDraftKey } from './EditDraftRecovery';
 import { LockedOrderDrafts } from './LockedOrderDrafts';
 import { FrontProductDetails, ProductAdditionalFields } from './FrontProductDetails';
+import { checkAddition } from './AdditionChecks';
 import { ItemEdit } from './ItemEdit';
 import type { ItemEditDraft } from './ItemEdit';
 import { canEditItems, canRemoveItem } from './orderForm';
@@ -41,9 +42,16 @@ import { nextProductionAction, previousOrderStep } from './orderTransitions';
 import { fulfillmentStatusName, historicalStatusNames, orderStatusTone, productionStatuses } from './orderStates';
 import { ItemPageNumber } from './ItemPageNumber';
 import { selectItemAfterChange } from './orderItemView';
-import { productTypeLabel } from './productTypes';
+import { normalizeProductType, productTypeLabel } from './productTypes';
 
 const productionJobRoles = new Set(['PASTRY_SUPERVISOR', 'DECORATOR', 'BAKER', 'PASTRY_CHEF']);
+function hasOnlyOtherItems(order: Detail) {
+  return order.items.length > 0
+    && order.items.every(item => normalizeProductType(item.productType || '') === 'OTHER');
+}
+function managesOtherOnly(account: Account | undefined | null, order: Detail) {
+  return hasPermissions(account ?? undefined, 'ORDER_READ', 'ORDER_OTHER_ONLY_MANAGE') && hasOnlyOtherItems(order);
+}
 const actionNames: Record<string, string> = {
   COMPLETE_BASE: '完成出胚', COMPLETE_LAYER: '完成夹层', COMPLETE_FROSTING: '完成抹面', COMPLETE_DECORATION: '完成装饰',
   REOPEN_PRODUCTION: '退回装饰', ROLLBACK_PRODUCTION: '退回上一制作节点', ROLLBACK_FULFILLMENT: '退回上一交付节点',
@@ -195,6 +203,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const isSingleJobDecorator = isDecorator && account?.jobRoles.length === 1;
   const [returnAfterDecoration, setReturnAfterDecoration] = useState(false);
   const [note, setNote] = useState('');
+  const [paymentEditorSession, setPaymentEditorSession] = useState(0);
   const [selectedProductId, setSelectedProductId] = useState('');
   const previousProducts = useRef<{ orderId: string; items: { key: string }[] }>({ orderId: id, items: [] });
   const [incompleteDialogOpen, setIncompleteDialogOpen] = useState(false);
@@ -301,7 +310,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   };
   const mutation = useMutation({
     retry: false,
-    mutationFn: async ({ path, body, method = 'POST', noteRequest, addition }: { path: string; body: unknown; method?: string; noteRequest?: PendingNote; keepEditing?: boolean; addition?: { key: string; itemId: string } }) => {
+    mutationFn: async ({ path, body, method = 'POST', noteRequest, addition }: { path: string; body: unknown; method?: string; noteRequest?: PendingNote; keepEditing?: boolean; addition?: { key: string; itemId?: string } }) => {
       if (['information', '', 'items', 'images-only'].includes(path)) await imageActions.current?.validate();
       const signal = new AbortController().signal;
       if (path === 'images-only') return readQuery<Detail>(`/orders/${id}`, signal);
@@ -352,7 +361,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
         setEditing(current => current?.kind === 'item' ? { ...current, reopened: updated } : current);
       }
       if (['information', '', 'items', 'images-only'].includes(variables.path)) {
-        if (variables.addition && !updated?.items.some(item => item.itemId === variables.addition?.itemId)) {
+        if (variables.addition?.itemId && !updated?.items.some(item => item.itemId === variables.addition?.itemId)) {
           setMessage('原追加已保存，商品后来已移除，请核对订单记录。');
           setEditing(null);
           await synchronize(client, id);
@@ -374,7 +383,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       if (variables.path === 'restore') setMessage('订单已恢复。');
       await synchronize(client, id);
       if (context.page === page.current && isSingleJobDecorator && variables.path === 'production-actions'
-        && action === 'COMPLETE_DECORATION' && updated?.status === 'WAITING_DELIVERY') setReturnAfterDecoration(true);
+        && action === 'COMPLETE_DECORATION' && updated?.status === 'WAITING_DELIVERY' && !managesOtherOnly(account, updated)) setReturnAfterDecoration(true);
     },
     onError: async (error, variables, context) => {
       const sessionError = error instanceof ApiError && (error.status === 401 || error.status === 403);
@@ -388,6 +397,11 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
         if (failedNote && variables.noteRequest) {
           setNote(variables.noteRequest.content); setItemId(variables.noteRequest.itemId || '');
           removeNoteFromView(variables.noteRequest.requestId);
+        }
+        if (variables.addition && creationResultUnknown(error)) {
+          setEditing(null);
+          void synchronize(client, id);
+          return;
         }
         if (variables.path !== 'images-only' && creationResultUnknown(error)) {
           discardUnverifiedDetailOnLeave.current = true;
@@ -446,10 +460,15 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const order = detail.data;
   const compactProduction = account.jobRoles.some(role => productionJobRoles.has(role));
   const titleProductName = order.items[0]?.name.trim();
-  const canEditInformation = hasPermissions(account, 'ORDER_EDIT');
-  const canEditProducts = canEditInformation || hasPermissions(account, 'ORDER_ITEM_EDIT');
+  const otherOnly = managesOtherOnly(account, order);
+  const ordinaryItemEdit = hasPermissions(account, 'ORDER_EDIT') || hasPermissions(account, 'ORDER_ITEM_EDIT');
+  const canEditAmount = access.amounts && hasPermissions(account, 'ORDER_EDIT');
+  const canEditInformation = (hasPermissions(account, 'ORDER_EDIT') && access.business) || otherOnly;
+  const canEditProducts = (ordinaryItemEdit && access.business) || otherOnly;
   const informationEditing = editing?.kind === 'information' || editing?.kind === 'amount';
-  const informationEditRevoked = informationEditing && !canEditInformation;
+  const informationEditRevoked = (editing?.kind === 'amount' && !canEditAmount)
+    || (editing?.kind === 'information' && !canEditInformation)
+    || (editing?.kind === 'item' && !canEditProducts);
   const unknownStatus = !Object.hasOwn(statusNames, order.status);
   const readOnly = unknownStatus || Boolean(order.deletion || order.deleted);
   const removedDraft = editing?.kind === 'item' && editing.itemId && !order.items.some(item => item.itemId === editing.itemId) ? editing.order.items.find(item => item.itemId === editing.itemId) : undefined;
@@ -457,6 +476,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const displayedProductId = editing?.kind === 'item' && editing.itemId ? editing.itemId : selectedProductId;
   const productIndex = Math.max(0, visibleItems.findIndex(item => item.itemId === displayedProductId));
   const currentProduct = visibleItems[productIndex];
+  const requirement = currentProduct && itemRequirement(currentProduct.attributes);
   const switchingProductsBlocked = mutation.isPending || Boolean(editing) || imageDraft || imageWriting || exportWriting;
   const selectProduct = (index: number) => {
     const product = visibleItems[index];
@@ -497,13 +517,14 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     else if (!keepEditing && !await cancelEdit()) throw new Error('Could not close order editor');
   };
   const editorBusy = needsFreshDetail || mutation.isPending || imageWriting || discardingImages || readOnly;
-  const draftAccess = [access.customer, access.amounts, access.phone, access.ordering] as const;
+  const draftAccess = [access.customer, access.amounts, access.phone, access.ordering, access.business] as const;
   const draftScope = editing ? editDraftKey(account.accountId, id, editing.kind, editing.itemId, draftAccess) : '';
-  const canViewLockedDrafts = !editing && (order.deletion ? access.deleted : !readOnly && canEditProducts)
-    && (access.business || access.amounts) && hasPermissions(account, 'ORDER_READ');
-  const itemEditor = editing?.kind === 'item' && canEditProducts && access.business ? (
-    <EditDraftRecovery<ItemEditDraft> key={draftScope} scope={draftScope} onClose={() => setEditing(null)}>
-      {(recovered, writer) => <ItemEdit prices={access.amounts} initial={editing.order} itemId={editing.itemId}
+  const canViewLockedDrafts = !editing && (order.deletion ? access.deleted : !readOnly && (ordinaryItemEdit || otherOnly))
+    && (access.business || access.amounts || otherOnly) && hasPermissions(account, 'ORDER_READ');
+  const itemEditor = editing?.kind === 'item' && canEditProducts ? (
+    <EditDraftRecovery<ItemEditDraft> key={draftScope} scope={draftScope} hideCandidate={draft => Boolean(draft.pending)} onClose={() => setEditing(null)}>
+      {(recovered, writer) => <ItemEdit onUncertainAddition={(pending, stored) => checkAddition({ accountId: account.accountId, orderId: id, scope: stored ? draftScope : undefined, pending })}
+        otherItemsOnly={!ordinaryItemEdit} defaultOther={!ordinaryItemEdit || (otherOnly && !access.business)} prices={access.amounts && ordinaryItemEdit} initial={editing.order} itemId={editing.itemId}
         latest={order} reopened={editing.reopened} busy={editorBusy} error={mutation.error} onDirtyChange={editorDirtyChange}
         onSave={(request, additionKey) => mutation.mutateAsync({
           path: 'item' in request ? 'items' : '', method: 'item' in request ? 'POST' : 'PATCH', body: request,
@@ -511,9 +532,9 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
         })} onSaveUnchanged={saveUnchanged} onCancel={cancelEdit} recovered={recovered} writer={writer} />}
     </EditDraftRecovery>
   ) : null;
-  const informationEditor = informationEditing && canEditInformation ? (
+  const informationEditor = informationEditing && !informationEditRevoked ? (
     <EditDraftRecovery<InformationEditDraft> key={draftScope} scope={draftScope} onClose={() => setEditing(null)}>
-      {(recovered, writer) => <InformationEdit amountOnly={editing.kind === 'amount'} canEditAmount={access.amounts}
+      {(recovered, writer) => <InformationEdit access={access} amountOnly={editing.kind === 'amount'} canEditAmount={canEditAmount}
         hasStagedImages={imageDraft} initial={editing.order} latest={order} busy={editorBusy}
         error={mutation.variables?.path === 'information' ? mutation.error : null} onDirtyChange={editorDirtyChange}
         onSave={(request, keepEditing) => mutation.mutateAsync({ path: 'information', method: 'PATCH', body: request, keepEditing })}
@@ -558,7 +579,8 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   </>;
   const orderCreatedTime = frontDeskView && <dl className="front-order-created">{orderCreatedField}</dl>;
   const structuredProduct = frontDeskView || compactProduction;
-  const canUpdateProduction = hasPermissions(account, 'ORDER_PRODUCTION_UPDATE');
+  const productionPermission = hasPermissions(account, 'ORDER_PRODUCTION_UPDATE');
+  const canUpdateProduction = productionPermission || (hasPermissions(account, 'ORDER_READ') && hasOnlyOtherItems(order));
   const currentComplete = currentProduct?.productionStatus === 'COMPLETED';
   const currentRemoved = Boolean(removedDraft && currentProduct?.itemId === removedDraft.itemId);
   const currentHighlighted = currentProduct && !currentRemoved && !currentComplete && highlightedItems.includes(currentProduct.itemId);
@@ -605,7 +627,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const images = <OrderImages key={id} order={order} itemId={currentProduct?.itemId} accountId={account?.accountId || ''} canUpload={hasPermissions(account, 'ORDER_IMAGE_UPLOAD')} canDelete={hasPermissions(account, 'ORDER_IMAGE_DELETE')} productionView={access.productionView} hideImageManagement={isSingleJobDecorator} compact ownerSession={imageSessionReady ? imageSession.current : undefined} editSession={editing ? imageSession.current : undefined} editActions={imageActions} recover={!readOnly && canEditInformation ? session => { imageSession.current = session; setEditing({ kind: 'information', order }); mutation.reset(); } : undefined} blocked={needsFreshDetail || mutation.isPending || discardingImages || Boolean(editing?.kind === 'item' && !editing.itemId) || exportWriting || readOnly || informationEditRevoked} onDraftChange={imageDraftChange} onWritingChange={imageWritingChange} />;
   const paid = order.paymentStatus === 'PAID';
   const canRecordPayment = hasPermissions(account, 'ORDER_AMOUNT_READ', 'ORDER_PAYMENT_UPDATE');
-  const editingManualAmount = order.pricingMode !== 'ITEM_SUM' && canEditInformation && informationEditing;
+  const editingManualAmount = order.pricingMode !== 'ITEM_SUM' && canEditAmount && informationEditing;
   const reversalBlocked = editingManualAmount
     ? needsFreshDetail || readOnly || discardingImages || mutation.isPending || imageWriting || exportWriting
     : blocked;
@@ -613,7 +635,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     path: 'payment-status', method: 'PATCH',
     body: { expectedVersion: order.version, paymentStatus: paymentMethods.length ? 'PAID' : 'UNPAID', paymentMethods },
   });
-  const editAmountButton = canEditInformation && order.pricingMode !== 'ITEM_SUM' && !paid && !editing && (
+  const editAmountButton = canEditAmount && order.pricingMode !== 'ITEM_SUM' && !paid && !editing && (
     <button className="secondary compact" disabled={blocked} onClick={() => { mutation.reset(); setMessage(''); setEditing({ kind: 'amount', order, compactPayment: compactProduction }); }}><NotePencil />修改金额</button>
   );
   const amountEditing = editing?.kind === 'amount' && Boolean(informationEditor);
@@ -636,31 +658,32 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       </>}
       {paid && <p className="form-help">付款时间：{order.paidAt ? businessTime(order.paidAt) : '历史付款时间未记录'}</p>}
     </div>
-    {access.amounts && <Payment status={order.paymentStatus} />}<p>支付方式：{channelLabels(selectedMethods(order)) || paymentMethodLabel(order.paymentMethod, order.paymentStatus)}</p>{paid && <div className="notice payment-lock">
-      <p>{order.status === 'CANCELLED' ? '此订单取消前已登记付款，请在线下核对款项。' : '已登记付款，请先撤销付款登记再改价。'}</p>
-      {canRecordPayment && <button type="button" className="secondary" disabled={reversalBlocked} onClick={() => {
-        if (window.confirm('撤销后订单将改为未付款，当前付款时间会清除。确定撤销付款登记？')) updatePayment([]);
-      }}>撤销付款登记</button>}
-    </div>}
+    {access.amounts && <Payment status={order.paymentStatus} />}<p>支付方式：{channelLabels(selectedMethods(order)) || paymentMethodLabel(order.paymentMethod, order.paymentStatus)}</p>
+    {paid && order.status === 'CANCELLED' && <p className="notice payment-lock">此订单取消前已登记付款，请在线下核对款项。</p>}
+    {canRecordPayment && <OrderPaymentEditor key={`${order.version}:${paymentEditorSession}`} order={order} disabled={blocked} save={updatePayment}
+      editingAmount={editingManualAmount} reversalBlocked={reversalBlocked} />}
     {editingManualAmount && mutation.variables?.path === 'payment-status' && <ErrorNotice error={mutation.error} />}
-    {canRecordPayment && <OrderPaymentEditor key={order.version} order={order} disabled={blocked} save={updatePayment} />}
   </section>;
   const paymentView = access.amounts && (compactPayment ? (
     <details className="panel payment-disclosure" key={`${account.accountId}:${id}`}>
-      <summary aria-disabled={amountEditing || undefined} onClick={event => { if (amountEditing) event.preventDefault(); }}>
+      <summary aria-disabled={amountEditing || undefined} onClick={event => {
+        if (amountEditing) event.preventDefault();
+        else if (paid && event.currentTarget.closest('details')?.open) setPaymentEditorSession(session => session + 1);
+      }}>
         金额与付款<CaretDown aria-hidden="true" />
       </summary>
       {paymentPanel}
     </details>
   ) : paymentPanel);
-  const addProduct = canEditProducts && access.business && canEditItems(order) && (
+  const editInfoButton = !editing && canEditInformation && <button className="secondary compact" disabled={blocked} onClick={() => { mutation.reset(); setMessage(''); setEditing({ kind: 'information', order }); }}><NotePencil />编辑资料</button>;
+  const addProduct = canEditProducts && canEditItems(order) && (
     <button type="button" className="secondary compact" disabled={blocked} onClick={() => {
       mutation.reset();
       setMessage('');
       setEditing({ kind: 'item', order });
     }}><Plus />添加商品</button>
   );
-  const productActions = currentProduct && canEditProducts && access.business && canEditItems(order) && editing?.itemId !== currentProduct.itemId && (
+  const productActions = currentProduct && canEditProducts && canEditItems(order) && editing?.itemId !== currentProduct.itemId && (
     <div className="product-actions">
       <button type="button" className="text-button" disabled={blocked} onClick={() => {
         mutation.reset();
@@ -695,7 +718,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     }}>恢复订单</button>}{editing && <button type="button" className="secondary" disabled={mutation.isPending || imageWriting || discardingImages} onClick={closeLockedEditor}>关闭编辑草稿</button>}</div>}
     {readOnly && !order.deletion && <div className="notice" role="status">订单已删除，当前页面只保留原有资料和未保存输入，不可继续操作。{editing && <button type="button" className="secondary" disabled={mutation.isPending || imageWriting || discardingImages} onClick={closeLockedEditor}>关闭编辑草稿</button>}</div>}
     {!readOnly && informationEditRevoked && <div className="notice" role="status">
-      <p>当前岗位无法修改订单资料。已暂存的草稿会保留。</p>
+      <p>{editing?.kind === 'amount' ? '当前岗位无法修改订单金额。' : editing?.kind === 'item' ? '当前岗位无法修改商品资料。' : '当前岗位无法修改订单资料。'}已暂存的草稿会保留。</p>
       <button type="button" className="secondary" disabled={mutation.isPending || imageWriting || discardingImages} onClick={closeLockedEditor}>关闭编辑草稿</button>
     </div>}
     <ErrorNotice error={detail.error} retry={() => void detail.refetch()} />
@@ -704,20 +727,21 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
         <button type="button" className="text-button" disabled={detail.isFetching} onClick={() => void synchronize(client, id)}>重新读取订单</button>
       </> : <>已重新读取订单，请核对当前资料和操作记录后再操作。</>}
     </div>}
-    {canViewLockedDrafts && <LockedOrderDrafts accountId={account.accountId} order={order} access={draftAccess} canViewItems={access.business} />}
-    <div className="feedback" aria-live="polite">{message && (!itemMutation || canEditItems(order)) && <div className="notice success"><CheckCircle />{message}<button type="button" className="text-button" aria-label="关闭操作提示" onClick={() => setMessage('')}>关闭</button></div>}<ErrorNotice error={mutation.error === handledGateError || editing || (mutation.variables?.noteRequest && pendingNotes.some(record => record.requestId === mutation.variables?.noteRequest?.requestId)) ? null : mutation.error} /></div>
+    {canViewLockedDrafts && <LockedOrderDrafts accountId={account.accountId} order={order}
+      access={draftAccess} canViewItems={access.business || otherOnly} />}
+    <div className="feedback" aria-live="polite">{message && (!itemMutation || canEditItems(order)) && <div className="notice success"><CheckCircle />{message}<button type="button" className="text-button" aria-label="关闭操作提示" onClick={() => setMessage('')}>关闭</button></div>}<ErrorNotice error={mutation.error === handledGateError || editing || (mutation.variables?.addition && creationResultUnknown(mutation.error)) || (mutation.variables?.noteRequest && pendingNotes.some(record => record.requestId === mutation.variables?.noteRequest?.requestId)) ? null : mutation.error} /></div>
     <div className="detail-summary">{unknownStatus && <p className="notice" role="alert">页面暂不识别此订单状态，订单仍可查看。请保存当前内容后刷新页面，更新前暂停业务操作。</p>}
     <section className="panel detail-status production-summary"><div className="section-heading"><h2><Clock />制作摘要</h2><span className="muted">{order.items.length} 项 · {order.items.reduce((sum, item) => sum + item.quantity, 0)} 件</span></div>
       <OrderProgress order={order} />
       <div className="actions">
-        {previous && hasPermissions(account, ...previous.permissions) && <button className="secondary" disabled={needsFreshDetail || mutation.isPending || imageDraft || imageWriting || exportWriting || Boolean(editing && !(previous.action === 'REOPEN_PRODUCTION' && editing.kind === 'item'))} onClick={moveBack}><ArrowLeft />{previous.label}</button>}
+        {previous && (previous.path === 'production-actions' ? canUpdateProduction : hasPermissions(account, ...previous.permissions)) && <button className="secondary" disabled={needsFreshDetail || mutation.isPending || imageDraft || imageWriting || exportWriting || Boolean(editing && !(previous.action === 'REOPEN_PRODUCTION' && editing.kind === 'item'))} onClick={moveBack}><ArrowLeft />{previous.label}</button>}
         {production && canUpdateProduction && (
           <button ref={productionButton} className="primary" disabled={blocked} onClick={() => {
             if (production === 'COMPLETE_DECORATION' && showIncompleteItems(order)) return;
             mutateAction(production, 'production-actions');
           }}>{actionNames[production]}<ArrowRight /></button>
         )}
-        {fulfillment && !isSingleJobDecorator && hasPermissions(account, 'ORDER_FULFILLMENT_UPDATE') && <button className="primary" disabled={blocked} onClick={() => mutateAction(fulfillment, 'fulfillment-actions')}>{actionNames[fulfillment]}<ArrowRight /></button>}
+        {fulfillment && (otherOnly || (!isSingleJobDecorator && hasPermissions(account, 'ORDER_FULFILLMENT_UPDATE'))) && <button className="primary" disabled={blocked} onClick={() => mutateAction(fulfillment, 'fulfillment-actions')}>{actionNames[fulfillment]}<ArrowRight /></button>}
       </div>
       {production === 'COMPLETE_DECORATION' && canUpdateProduction && incompleteItems.length > 0 && (
         <p className="form-help" role="status">还有 {incompleteItems.length} 项商品未完成</p>
@@ -749,7 +773,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       </dialog>
     )}
     {frontDeskView && <section className="panel front-order-information" aria-labelledby="front-order-information-title">
-      <div className="section-heading"><h2 id="front-order-information-title">订单信息</h2>{!editing && canEditInformation && <button className="secondary compact" disabled={blocked} onClick={() => { mutation.reset(); setMessage(''); setEditing({ kind: 'information', order }); }}><NotePencil />编辑资料</button>}</div>
+      <div className="section-heading"><h2 id="front-order-information-title">订单信息</h2>{editInfoButton}</div>
       {editing?.kind === 'information' && informationEditor ? <>
         {informationEditor}
         {!isDecorator && orderCreatedTime}
@@ -760,24 +784,24 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
         </dl>
       )}
     </section>}
-    {access.productionView && <section className="panel production-order-information" aria-labelledby="production-order-information-title">
-      <div className="section-heading"><h2 id="production-order-information-title">订单信息</h2></div>
-      <dl className="production-order-fields production-order-contact">
+    {(access.productionView || (otherOnly && !frontDeskView)) && <section className="panel production-order-information" aria-labelledby="production-order-information-title">
+      <div className="section-heading"><h2 id="production-order-information-title">订单信息</h2>{otherOnly && editInfoButton}</div>
+      {otherOnly && editing?.kind === 'information' && informationEditor ? informationEditor : <dl className="production-order-fields production-order-contact">
         {orderTimeFields}
         {!isDecorator && orderContactFields}
-      </dl>
+      </dl>}
     </section>}
     {productNavigationView}
     <section className="panel order-products" data-item-tone={currentProduct ? productIndex % 10 : undefined} aria-labelledby="order-products-title">
       <div className="section-heading">
         <h2 id="order-products-title">商品资料</h2>
-        {compactProduction ? completion : addProduct}
+        {(compactProduction || frontDeskView) && completion}{!compactProduction && addProduct}
       </div>
       {currentProduct && (
         <div className="products detail-products detail-product-card">
           {compactProduction && (addProduct || productActions) && <div className="detail-product-management">{productActions}{addProduct}</div>}
           {access.productionView ? <ProductionProductFields item={currentProduct} completion={completion} compact={compactProduction} /> : structuredProduct ? (
-            <FrontProductDetails compact={compactProduction} completion={completion} itemSum={order.pricingMode === 'ITEM_SUM'}
+            <FrontProductDetails itemSum={order.pricingMode === 'ITEM_SUM'}
               item={currentProduct} prices={access.amounts} actions={compactProduction ? undefined : productActions}>
               {editing?.kind === 'item' && editing.itemId === currentProduct.itemId ? itemEditor : null}
             </FrontProductDetails>
@@ -786,11 +810,13 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
               {editing?.kind === 'item' && editing.itemId === currentProduct.itemId ? itemEditor : null}
             </Product>
           )}
+          {access.productionView && editing?.kind === 'item' && editing.itemId === currentProduct.itemId && itemEditor}
+          {access.productionView && !compactProduction && productActions}
           {(structuredProduct || access.productionView) && <ProductAdditionalFields item={currentProduct} />}
           {(structuredProduct || access.productionView) && (
             <section className="front-order-requirements" aria-labelledby="front-requirements-title">
               <h3 id="front-requirements-title">特殊要求</h3>
-              <p>{itemRequirement(currentProduct.attributes) || '无'}</p>
+              <p className={requirement ? 'has-requirement' : undefined}>{requirement || '无'}</p>
             </section>
           )}
         </div>

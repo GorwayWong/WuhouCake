@@ -19,7 +19,7 @@ test('空单带入模板金额、其他商品和图片来源，原草稿不变',
   assert.equal(plan.next.items[0].productType, 'OTHER');
   assert.deepEqual(itemInput(plan.next.items[0]).item?.attributes, { requirements: '香草\n六只装' });
   assert.equal(plan.next.items[0].attributes.base, '');
-  assert.equal(plan.imageSources.get(plan.next.items[0].key)?.imageId, value.items[0].imageId);
+  assert.equal(plan.next.items[0].packageImage?.imageId, value.items[0].imageId);
   assert.equal(plan.next.totalAmount, '200.00');
   assert.equal(plan.next.memberAmount, '180.00');
   assert.deepEqual(draft, before);
@@ -27,6 +27,7 @@ test('空单带入模板金额、其他商品和图片来源，原草稿不变',
 test('同款只合并首个其他商品，保留已有图，套餐原价及会员价按份累计', () => {
   const draft = newDraft('2026-11-11'), value = template();
   const first = previewPackage(draft, value).next.items[0];
+  delete first.packageImage;
   first.images = [{ id: 'customer', name: '客户参考图.png', type: 'image/png', size: 100 }];
   const cake = newItem();
   cake.name = first.name;
@@ -38,7 +39,7 @@ test('同款只合并首个其他商品，保留已有图，套餐原价及会�
   assert.deepEqual(plan.next.items.map(item => item.quantity), ['12', '2', '1', '6']);
   assert.equal(plan.next.items[2].attributes.size, '6+8寸双层');
   assert.equal(plan.next.items[0].images?.[0].id, 'customer');
-  assert.equal(plan.imageSources.has(first.key), false);
+  assert.equal(plan.next.items[0].packageImage, undefined);
   assert.equal(plan.changes[0].index, 0);
   assert.equal(plan.changes[0].previousQuantity, 6);
   assert.equal(plan.next.totalAmount, '300.00');

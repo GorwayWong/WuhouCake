@@ -8,10 +8,12 @@ export class DraftUpgradeBlocked extends Error {
 }
 
 let database: Promise<IDBDatabase> | undefined;
+let databaseVersion = 2;
 function open() {
   if (database) return database;
+  const version = databaseVersion;
   const opening = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('wuhou-create-drafts', 2);
+    const request = indexedDB.open('wuhou-create-drafts', version);
     request.onupgradeneeded = event => { if (event.oldVersion === 0) request.result.createObjectStore('drafts'); };
     request.onsuccess = () => {
       const db = request.result;
@@ -19,13 +21,32 @@ function open() {
       db.onversionchange = () => { db.close(); database = undefined; };
       resolve(db);
     };
-    request.onerror = () => { database = undefined; reject(request.error); };
+    request.onerror = () => {
+      database = undefined;
+      if (version === 2 && request.error?.name === 'VersionError') {
+        databaseVersion = 3;
+        resolve(open());
+      } else reject(request.error);
+    };
     request.onblocked = () => reject(new DraftUpgradeBlocked());
   });
   database = opening;
   // A blocked request stays queued in IndexedDB. Reuse its rejection until onsuccess.
   void opening.catch(error => { if (!(error instanceof DraftUpgradeBlocked) && database === opening) database = undefined; });
   return opening;
+}
+
+/** 升级待提交记录所在的草稿库；经过升级时返回 true，读取方需重新核对记录。 */
+export async function protectPendingOrderStorage(): Promise<boolean> {
+  const db = await open();
+  if (db.version >= 3) return false;
+  if (databaseVersion === 2) {
+    databaseVersion = 3;
+    db.close();
+    database = undefined;
+  }
+  await open();
+  return true;
 }
 
 export async function readCreationDraft<T>(key: string): Promise<SavedCreationDraft<T> | null> {

@@ -87,7 +87,17 @@ test('详情先撤销付款才能改价，重新登记使用新金额和时间',
     });
     await page.goto(base + '/#/orders/' + orderId); await page.reload();
     assert.equal(await page.getByRole('button', { name: '修改金额', exact: true }).count(), 0);
-    await page.getByRole('checkbox', { name: '对公转账', exact: true }).click();
+    const editRegistration = page.getByRole('button', { name: '修改付款登记', exact: true });
+    const transfer = page.getByRole('checkbox', { name: '对公转账', exact: true });
+    await editRegistration.waitFor();
+    assert.equal(await transfer.count(), 0);
+    await editRegistration.click();
+    await transfer.click();
+    await page.getByRole('button', { name: '收起付款编辑' }).click();
+    assert.equal(patches.length, 0);
+    await editRegistration.click();
+    assert.equal(await transfer.isChecked(), false);
+    await transfer.click();
     await page.getByRole('button', { name: '保存支付方式', exact: true }).click();
     await until(() => model.order.version === 1);
     assert.deepEqual(patches[0].paymentMethods, ['CASH', 'BANK_TRANSFER']);
@@ -96,6 +106,7 @@ test('详情先撤销付款才能改价，重新登记使用新金额和时间',
       assert.match(dialog.message(), /改为未付款.*付款时间会清除/);
       await dialog.accept();
     });
+    await editRegistration.click();
     await page.getByRole('button', { name: '撤销付款登记', exact: true }).click();
     await until(() => model.order.version === 2);
     assert.equal(model.order.paidAt, null);
@@ -147,6 +158,7 @@ test('同一张混合付款单从建单、更正到经营查询只展示一个�
     await page.goto(base + '/#/orders/' + orderId);
     await page.reload();
     await page.getByText('支付方式：扣卡、现金', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '修改付款登记', exact: true }).click();
     await page.getByRole('checkbox', { name: '现金', exact: true }).uncheck();
     await page.getByRole('checkbox', { name: '微信小程序', exact: true }).check();
     await page.getByRole('button', { name: '保存支付方式' }).click();

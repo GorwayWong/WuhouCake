@@ -41,10 +41,10 @@ function Field({ label, name, error, children, wide = false, className = '' }: {
     {mark?.hint && <span className="form-help" id={`${name}-recognition-hint`}>{mark.hint}</span>}
   </label>;
 }
-export function OrderCreate({ draft, initialDraft, onChange, onSubmit, busy, error, submitted, duplicateReview, editor, onEditorChange, blocked, imageScope, canUploadImages = false, canRecordPayment = false, onImageWritingChange, createdOrderId }: {
+export function OrderCreate({ packageUpdatesLive, draft, initialDraft, onChange, onSubmit, busy, error, submitted, duplicateReview, changedPackageItemId, editor, onEditorChange, blocked, imageScope, canUploadImages = false, canRecordPayment = false, onImageWritingChange, createdOrderId }: {
   draft: OrderDraft; onChange: (draft: OrderDraft, editor?: Partial<DraftEditor>, retainRemovedImages?: boolean, requireSaved?: boolean) => boolean; onSubmit: (request: CreateOrderRequest) => void; busy: boolean; error: unknown; submitted?: CreateOrderRequest;
-  duplicateReview?: DuplicateOrderMatch;
-  imageScope: ImageScope; canUploadImages?: boolean; canRecordPayment?: boolean; onImageWritingChange: (busy: boolean) => void; createdOrderId?: string;
+  duplicateReview?: DuplicateOrderMatch; changedPackageItemId?: string;
+  packageUpdatesLive: boolean; imageScope: ImageScope; canUploadImages?: boolean; canRecordPayment?: boolean; onImageWritingChange: (busy: boolean) => void; createdOrderId?: string;
   blocked: boolean; editor: DraftEditor; onEditorChange: (editor: Partial<DraftEditor>) => void;
   initialDraft: OrderDraft;
 }) {
@@ -93,7 +93,11 @@ export function OrderCreate({ draft, initialDraft, onChange, onSubmit, busy, err
   const change = (next: OrderDraft, requireSaved = false) => {
     const previousFields = requireSaved ? new Set(manualFields.current) : null;
     const selection = selectItemAfterChange(latest.current.items, next.items, activeItem?.key || '');
-    for (const field of Object.keys(next) as (keyof OrderDraft)[]) if (field !== 'items' && field !== 'finishTimeMode' && (field !== 'plannedFinishAt' || next.finishTimeMode === 'MANUAL') && next[field] !== latest.current[field]) manualFields.current.add(field === 'totalAmount' ? 'totalAmountCents' : field);
+    for (const field of Object.keys(next) as (keyof OrderDraft)[]) {
+      if (['items', 'finishTimeMode', 'pendingPackageImport', 'packageImportDraftId', 'packageImports'].includes(field)) continue;
+      if (field === 'plannedFinishAt' && next.finishTimeMode !== 'MANUAL') continue;
+      if (next[field] !== latest.current[field]) manualFields.current.add(field === 'totalAmount' ? 'totalAmountCents' : field);
+    }
     for (const item of next.items) {
       const previous = latest.current.items.find(x => x.key === item.key);
       if (!previous) manualFields.current.add(item.key + '.new');
@@ -137,14 +141,17 @@ export function OrderCreate({ draft, initialDraft, onChange, onSubmit, busy, err
   const customerFields = [['customerName', '客户姓名', 80], ['phone', '联系电话 *', 32], ['memberPhone', '会员手机', 32]] as const;
   const unknownResult = creationResultUnknown(error);
   const updateRequired = error instanceof ApiError && error.code === 'ORDER_CREATE_CLIENT_UPDATE_REQUIRED';
+  const creationErrorText = error instanceof ApiError && error.code === 'ORDER_IMAGE_STORAGE_EXCEEDED'
+    ? '订单尚未创建，套餐参考图合计超过 32 MiB。请从草稿移除部分参考图后重试。' : errorText(error);
+  const changedItem = draft.items.find(item => changedPackageItemId && item.key === changedPackageItemId && item.packageImage);
   const editBlocked = busy || imageBusy || unknownResult || blocked || Boolean(createdOrderId);
   return <div className="create-page">
     <OrderRecognition initialDraft={initialDraft} getDraft={getDraft} getFeedback={getFeedback} manualFields={manualFields.current} onChange={recognitionChange} busy={editBlocked} text={editor.text} open={editor.open} onEditorChange={onEditorChange} />
     <RecognitionFields.Provider value={feedbackByName}><form ref={form} noValidate onSubmit={async event => {
       event.preventDefault();
-      if (busy || imageBusy || blocked) return;
+      if (busy || imageBusy || blocked || draft.pendingPackageImport) return;
       if (unknownResult && submitted) { onSubmit(submitted); return; }
-      if (!canUploadImages && draft.items.some(item => item.images?.length)) { setErrors({ images: '当前账号没有图片上传或订单查看权限，请移除已选图片后提交，或联系店长调整权限。' }); return; }
+      if (!canUploadImages && draft.items.some(item => item.images?.length || item.packageImage)) { setErrors({ images: '当前账号没有图片上传或订单查看权限，请移除已选图片后提交，或联系店长调整权限。' }); return; }
       const result = createOrderRequest(draft);
       if (result.request && selectedMethods(result.request).length && !canRecordPayment) result.errors.paymentMethod = '当前账号不能登记已付款，请选择未付或联系店长。';
       setErrors(result.errors);
@@ -177,8 +184,8 @@ export function OrderCreate({ draft, initialDraft, onChange, onSubmit, busy, err
             </Field>}
         </div></section>
         <section className="panel create-group">
-          <OrderPackagePicker draft={draft} getDraft={getDraft} onChange={next => change(next, true)}
-            imageScope={imageScope} canUploadImages={canUploadImages} onImageWritingChange={imageWriting} disabled={editBlocked}
+          <OrderPackagePicker updatesLive={packageUpdatesLive} draftId={draft.packageImportDraftId || imageScope.requestId} draft={draft} getDraft={getDraft} onChange={next => change(next, true)}
+            canUploadImages={canUploadImages} onImageWritingChange={imageWriting} disabled={editBlocked}
             heading={<h2><Cake />商品信息</h2>}
             actions={<div className="actions"><span className="muted">{draft.items.length} 项</span>
               <button type="button" className="secondary" onClick={() => change({ ...draft, items: [...draft.items, newItem()] })}>
@@ -214,7 +221,8 @@ export function OrderCreate({ draft, initialDraft, onChange, onSubmit, busy, err
             <span>{activeIndex + 1} / {draft.items.length}</span>
             <button type="button" className="secondary" disabled={activeIndex >= draft.items.length - 1} onClick={() => selectProduct(activeIndex + 1)}>下一项<ArrowRight /></button>
           </div>}
-          <DraftItemImages before={null} key={`images:${activeItem.key}`} scope={imageScope} itemId={activeItem.key} images={activeItem.images || []} disabled={editBlocked} allowed={canUploadImages} onBusyChange={imageWriting} onChange={images => change({ ...latest.current, items: latest.current.items.map(item => item.key === activeItem.key ? { ...item, images } : item) })} />
+          <DraftItemImages before={null} key={`images:${activeItem.key}`} scope={imageScope} itemId={activeItem.key} packageImage={activeItem.packageImage}
+            removePackageImage={() => updateItem(activeItem.key, { packageImage: undefined })} images={activeItem.images || []} disabled={editBlocked} allowed={canUploadImages} onBusyChange={imageWriting} onChange={images => change({ ...latest.current, items: latest.current.items.map(item => item.key === activeItem.key ? { ...item, images } : item) })} />
           </div>
         </section>
         <section className="panel create-group">
@@ -238,8 +246,10 @@ export function OrderCreate({ draft, initialDraft, onChange, onSubmit, busy, err
         : duplicateReview ? <div className="notice" role="status">
           同一联系电话、同一取货日已有 {duplicateReview.count} 笔订单
           {duplicateReview.orderNos.length > 0 ? `（${duplicateReview.orderNos.map(no => `#${no}`).join('、')}）` : ''}。请核对是否为另一笔订单。
-        </div> : error ? <div className="notice error" role="alert">{errorText(error)}</div> : null}
-      <div className="create-submit"><button className="primary" disabled={busy || imageBusy || blocked}>{busy ? '正在创建订单…' : createdOrderId ? '重试上传图片' : unknownResult ? '重试提交' : duplicateReview ? '按独立订单保存' : '创建订单'}<ArrowRight /></button></div>
+        </div> : changedItem || error ? <div className="notice error" role="alert">{changedItem ? <>{`「${changedItem.name}」的套餐图已更换或删除。请移除这张图，核对款式后再创建订单。`}
+          <button type="button" className="text-button" onClick={() => selectProduct(draft.items.indexOf(changedItem))}>查看该商品</button></> : creationErrorText}</div> : null}
+      {draft.pendingPackageImport && !imageBusy && <p className="form-help">请在导入套餐处确认或放弃上次导入，再创建订单。</p>}
+      <div className="create-submit"><button className="primary" disabled={busy || imageBusy || blocked || Boolean(draft.pendingPackageImport)}>{busy ? '正在创建订单…' : createdOrderId ? '重试上传图片' : unknownResult ? '重试提交' : duplicateReview ? '按独立订单保存' : '创建订单'}<ArrowRight /></button></div>
     </form></RecognitionFields.Provider>
   </div>;
 }

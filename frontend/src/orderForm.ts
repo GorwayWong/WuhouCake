@@ -4,7 +4,7 @@ import { selectedMethods, validChannels, effectiveOrderAmount } from './orderPay
 import { productionStatuses } from './orderStates.ts';
 import { pickupInstant, pickupDate, defaultFinishTime, finishTooLate, finishLeadTimeMessage } from './orderTimes.ts';
 import type { FinishTimeMode } from './orderTimes.ts';
-import type { CreateOrderRequest, Detail, InformationChanges, InformationRequest, Item, ItemChangeRequest, ItemInput } from './types';
+import type { PackageImageSource, CreateOrderRequest, Detail, InformationChanges, InformationRequest, Item, ItemChangeRequest, ItemInput } from './types';
 import { cakeDefaults } from './productRules.ts';
 import type { CakeDefaultField } from './productRules.ts';
 import { orderingMethodError } from './orderingMethod.ts';
@@ -27,8 +27,12 @@ export interface ItemDraft {
   requiresTypeConfirmation?: boolean;
   preservedAttributes?: Record<string, unknown>;
   images?: DraftImage[];
+  packageImage?: PackageImageSource;
 }
 export interface OrderDraft {
+  packageImportDraftId?: string;
+  pendingPackageImport?: { key: string; packageId: string; version: number; name: string; suggested: boolean };
+  packageImports?: { importId: string; packageId: string; version: number; name: string }[];
   pricingMode?: 'MANUAL' | 'ITEM_SUM';
   orderingMethod?: string;
   orderingMethodCustom?: boolean;
@@ -262,7 +266,18 @@ export function createOrderRequest(draft: OrderDraft): { request: CreateOrderReq
   const methods = selectedMethods(draft);
   if (!validChannels(methods)) errors.paymentMethod = '请选择有效的支付方式。';
   if (methods.length && effectiveOrderAmount(original, member) === null) errors.paymentMethod = '请填写订单金额后再登记付款。';
+  const packageImages: Record<string, PackageImageSource> = {};
+  let imageCount = 0;
+  for (const item of draft.items) {
+    if (item.packageImage) packageImages[item.key] = item.packageImage;
+    const count = (item.images?.length ?? 0) + Number(Boolean(item.packageImage));
+    if (count > 5) errors.images = `「${item.name}」最多可选 5 张图片。`;
+    imageCount += count;
+  }
+  if (imageCount > 40) errors.images = '每个订单最多可选 40 张图片，请移除多余图片。';
   const request: CreateOrderRequest = {
+    ...(draft.packageImports?.length ? { packageImportIds: draft.packageImports.map(source => source.importId) } : {}),
+    ...(Object.keys(packageImages).length ? { packageImages } : {}),
     pricingMode: 'MANUAL',
     orderingMethod: text((draft.orderingMethod || '').trim(), 'orderingMethod', '下单方式', 80),
     customer: {
@@ -309,7 +324,7 @@ export function informationDraft(order: Detail): InformationDraft {
     totalAmount: cents == null ? '' : `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`, creditedEmployeeId: order.creditedEmployee?.accountId || '' };
 }
 export function informationRequest(original: Detail, draft: InformationDraft, baseline = original,
-    initialFinishMode?: FinishTimeMode): { request: InformationRequest | null; errors: Record<string, string> } {
+    initialFinishMode?: FinishTimeMode, access = { phone: true, customer: true }): { request: InformationRequest | null; errors: Record<string, string> } {
   const initial = informationDraft(original), current = informationDraft(baseline);
   const changes: InformationChanges = {}, errors: Record<string, string> = {};
   const methodError = orderingMethodError(draft);
@@ -323,7 +338,7 @@ export function informationRequest(original: Detail, draft: InformationDraft, ba
     if ((field === 'orderingMethod' ? (draft[field] || '').trim() : draft[field] || '').length > maximum) errors[field] = `${label}最多填写 ${maximum} 个字符。`;
     if (field === 'address' && value && value.length > 2000 && value !== initial.address
         && value !== current.address && value.length >= (current.address || '').length) errors.address = '地址最多填写 2000 个字符。';
-    if (field === 'phone' && !value) errors.phone = '请填写联系电话。';
+    if (field === 'phone' && access.phone && !value) errors.phone = '请填写联系电话。';
     if (value !== (initial[field] || null) && value !== (current[field] || null)) {
       if (field === 'phone') changes.phone = value || '';
       else changes[field] = value;
@@ -370,7 +385,7 @@ export function informationRequest(original: Detail, draft: InformationDraft, ba
   }
   const type = changes.fulfillmentType ?? baseline.fulfillment.type;
   const address = 'address' in changes ? changes.address : baseline.fulfillment.address;
-  if (type === 'DELIVERY' && !address) errors.address = '请填写配送地址。';
+  if (access.customer && type === 'DELIVERY' && !address) errors.address = '请填写配送地址。';
   return { request: !Object.keys(errors).length && Object.keys(changes).length ? { expectedVersion: baseline.version, changes } : null, errors };
 }
 

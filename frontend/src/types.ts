@@ -49,7 +49,12 @@ export interface Detail extends OrderStatus {
   originalAmountCents?: number | null; memberAmountCents?: number | null; paymentMethods?: string[]; paymentMethod?: string | null;
   totalAmountCents: number | null; paidAt?: string | null; createdAt: string | null; updatedAt: string; items: Item[];
 }
+export interface PackageImageSource {
+  packageId: string; itemId: string; imageId: string; packageVersion: number; importId?: string;
+}
 export interface CreateOrderRequest {
+  packageImportIds?: string[];
+  packageImages?: Record<string, PackageImageSource>;
   pricingMode?: 'MANUAL' | 'ITEM_SUM';
   originalAmountCents?: number | null; memberAmountCents?: number | null; paymentMethods?: string[]; paymentMethod?: string;
   orderingMethod?: string | null;

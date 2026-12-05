@@ -163,15 +163,15 @@ test('回到工作台补读一次，健康推送仍收到备注并保留正在�
     await context.route('**/api/order-updates?*', route => {
       const created = new URL(route.request().url()).searchParams.get('category') === 'CREATED';
       return route.fulfill({ json: { success: true, data: { created: 1, status: 1, snapshot: '2:2:', entries: [
-        { orderId, orderNo: '1002', changeType: created ? 'CREATED' : 'ORDER_PRODUCTION_CHANGED',
+        { orderId, orderNo: '1002', orderName: '草莓蛋糕', size: '6寸', changeType: created ? 'CREATED' : 'ORDER_PRODUCTION_CHANGED',
           version: created ? 0 : 1, receivedAt: new Date().toISOString(), deleted: false },
       ] } } });
     });
     await page.evaluate(orderId => window.testStream.publish('order.changed', { orderId, changeType: 'ORDER_PRODUCTION_CHANGED', version: 1 }), orderId);
     await page.getByLabel('订单更新，2 条未读').waitFor();
-    await page.getByText('#1002 · 新订单').waitFor();
+    await page.getByText('草莓蛋糕 · 6寸').waitFor();
     await page.getByRole('button', { name: '状态修改 1' }).click();
-    await page.getByText('#1002 · 制作进度已更新').waitFor();
+    await page.getByText('草莓蛋糕 · 6寸 · 制作进度已更新').waitFor();
     assert.equal(await page.locator('#edit-phone').inputValue(), '13700002222');
   } finally { await context.close(); }
 });

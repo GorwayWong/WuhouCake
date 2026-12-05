@@ -1,5 +1,9 @@
 package org.xaspire.WuhouCake.order.application.service;
 
+import org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess;
+import org.xaspire.WuhouCake.order.domain.model.valobj.ProductCategories;
+import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.*;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -97,6 +101,10 @@ public class OrderService {
         order.initializeChannels(channels);
         orders.create(order);
         var creation = new LinkedHashMap<String, Object>();
+        if (command.packageImages() != null && !command.packageImages().isEmpty())
+            creation.put("packageImageCount", command.packageImages().size());
+        if (command.packageImportIds() != null && !command.packageImportIds().isEmpty())
+            creation.put("packageImportIds", command.packageImportIds().stream().map(UUID::toString).toList());
         creation.put("paymentMethods", channels);
         creation.put("pricingMode", order.pricingMode());
         creation.put("status", order.status()); creation.put("paymentStatus", order.paymentStatus());
@@ -124,6 +132,7 @@ public class OrderService {
     public OrderViews.Detail revise(UUID id, OrderCommands.Revise command, Operator operator) {
         var actor = actor(operator); long expected = nonNegativeInteger(command.expectedVersion());
         var order = requireOrder(id);
+        requireItemEdit(order, command.changes().getOrDefault("productType", "OTHER"));
         if (order.version() != expected) throw new OrderFailure("CONCURRENT_MODIFICATION");
         var now = now();
         var previous = order.requireActiveItem(command.itemId()).attributes();
@@ -150,6 +159,7 @@ public class OrderService {
     public OrderViews.Detail removeItem(UUID id, UUID itemId, OrderCommands.RemoveItem command, Operator operator) {
         var actor = actor(operator); long expected = nonNegativeInteger(command.expectedVersion());
         var order = requireOrder(id);
+        requireItemEdit(order, "OTHER");
         if (order.version() != expected) throw new OrderFailure("CONCURRENT_MODIFICATION");
         var now = now(); var changed = order.removeItem(itemId, now);
         if (changed.isEmpty()) orders.verifyVersion(id, expected);
@@ -165,6 +175,17 @@ public class OrderService {
     @Transactional
     public OrderViews.Detail addItem(UUID id, OrderCommands.AddItem command, Operator operator) {
         return addItem(id, command, operator, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public OrderViews.AdditionReceipt additionReceipt(UUID id, UUID requestId, String productType, boolean priced, Operator operator) {
+        var order = orders.lock(id).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND"));
+        OrderReadAccess.requireReadable(order, identity);
+        boolean added = activities.itemAdditionFingerprint(id, actor(operator).accountId(), requestId) != null;
+        var access = identity.me().access();
+        boolean canRetry = !added && order.canAddItem() && canEditItem(order, productType, access)
+                && (!priced || (access.allows(ORDER_AMOUNT_READ) && (access.allows(ORDER_EDIT) || access.allows(ORDER_ITEM_EDIT))));
+        return new OrderViews.AdditionReceipt(added, canRetry, order.version(), order.orderNo());
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -186,9 +207,14 @@ public class OrderService {
             }
             order.requireWritable();
         }
+        requireItemEdit(order, input.productType());
         if (order.version() != expected) throw new OrderFailure("CONCURRENT_MODIFICATION");
         var now = now();
         var item = createItem(input, input.itemId() == null ? ids.nextId() : input.itemId(), now, false, "ITEM_SUM".equals(order.pricingMode()));
+        if (item.unitPriceCents() != null || item.memberPriceCents() != null) {
+            var access = identity.me().access();
+            if (!access.allows(ORDER_EDIT) && !access.allows(ORDER_ITEM_EDIT)) throw new OrderFailure("FORBIDDEN");
+        }
         var previousItems = order.activeItems();
         var changed = order.addItem(item, now);
         checkOrderSpecSize(order.activeItems());
@@ -224,6 +250,7 @@ public class OrderService {
     public OrderViews.Detail reviseInformation(UUID id, OrderCommands.Information command, Operator operator) {
         var actor = actor(operator); long expected = nonNegativeInteger(command.expectedVersion());
         var order = requireOrder(id);
+        requireInformationEdit(order, command.changes().keySet());
         if (order.version() != expected) throw new OrderFailure("CONCURRENT_MODIFICATION");
         var employee = order.creditedEmployee();
         if (command.changes().containsKey("creditedEmployeeId")) {
@@ -292,6 +319,8 @@ public class OrderService {
     public OrderViews.Detail productionAction(UUID id, OrderCommands.ProductionAction command, Operator operator) {
         var actor = actor(operator); long expected = nonNegativeInteger(command.expectedVersion());
         var order = requireOrder(id);
+        var access = identity.me().access();
+        requireProductionAccess(order, access);
         if (order.version() != expected) throw new OrderFailure("CONCURRENT_MODIFICATION");
         var previousItems = order.activeItems(); var now = now();
         var changed = order.applyProductionAction(command.action(), now);
@@ -324,6 +353,10 @@ public class OrderService {
     public OrderViews.Detail fulfillmentAction(UUID id, OrderCommands.FulfillmentAction command, Operator operator) {
         var actor = actor(operator); long expected = nonNegativeInteger(command.expectedVersion());
         var order = requireOrder(id);
+        var account = identity.me();
+        boolean forward = "COMPLETE_DELIVERY".equals(command.action()) || "CONFIRM_PICKUP".equals(command.action());
+        if (!account.access().allows(ORDER_FULFILLMENT_UPDATE) || (forward && account.jobRoles().equals(Set.of("DECORATOR"))))
+            requireOtherOnly(order, account.access(), forward);
         if (order.version() != expected) throw new OrderFailure("CONCURRENT_MODIFICATION");
         var now = now(); var changed = order.applyFulfillmentAction(command.action(), now);
         orders.changeStatus(order, expected);
@@ -336,6 +369,8 @@ public class OrderService {
     public OrderViews.Detail completeSimpleItem(UUID id, UUID itemId, OrderCommands.SimpleItemCompletion command, Operator operator) {
         var actor = actor(operator); long expected = nonNegativeInteger(command.expectedVersion());
         var order = requireOrder(id);
+        var access = identity.me().access();
+        requireProductionAccess(order, access);
         if (order.version() != expected) throw new OrderFailure("CONCURRENT_MODIFICATION");
         if (command.completed() == null) throw invalid();
         var now = now(); var details = order.completeSimpleItem(itemId, command.completed(), now);
@@ -435,6 +470,53 @@ public class OrderService {
         return new Page<>(activities.search(id, itemId, type, size, (long) (page - 1) * size).stream().map(OrderService::activity).toList(),
                 activities.count(id, itemId, type), page, size);
     }
+    private static void requireOtherOnly(Order order, EmployeeAccess access, boolean allowedAction) {
+        if (!allowedAction || !canManageOtherOnly(order, access))
+            throw new OrderFailure("FORBIDDEN");
+    }
+
+    private static void requireProductionAccess(Order order, EmployeeAccess access) {
+        if (!access.allows(ORDER_PRODUCTION_UPDATE) && !(access.allows(ORDER_READ) && hasOnlyOtherItems(order)))
+            throw new OrderFailure("FORBIDDEN");
+    }
+
+    private static boolean hasOnlyOtherItems(Order order) {
+        var items = order.activeItems();
+        return !items.isEmpty() && items.stream().allMatch(item -> "OTHER".equals(item.productType()));
+    }
+
+    private static boolean canManageOtherOnly(Order order, EmployeeAccess access) {
+        return access.allows(ORDER_OTHER_ONLY_MANAGE) && access.allows(ORDER_READ)
+                && hasOnlyOtherItems(order);
+    }
+
+    private static boolean canEditItem(Order order, Object targetType, EmployeeAccess access) {
+        return access.allows(ORDER_EDIT) || access.allows(ORDER_ITEM_EDIT)
+                || targetType instanceof String type && "OTHER".equals(ProductCategories.normalize(type)) && canManageOtherOnly(order, access);
+    }
+
+    private void requireItemEdit(Order order, Object targetType) {
+        if (!canEditItem(order, targetType, identity.me().access())) throw new OrderFailure("FORBIDDEN");
+    }
+
+    private void requireInformationEdit(Order order, Set<String> fields) {
+        var access = identity.me().access();
+        if (access.allows(ORDER_EDIT)) return;
+        requireOtherOnly(order, access, true);
+        for (var field : fields) {
+            boolean allowed = switch (field) {
+                case "customerName", "memberPhone", "address", "fulfillmentType" -> access.allows(ORDER_CUSTOMER_READ);
+                case "phone" -> access.allows(ORDER_PHONE_READ) || access.allows(ORDER_CUSTOMER_READ);
+                case "buyerName" -> access.allows(ORDER_ORDERING_DETAILS_READ) || access.allows(ORDER_CUSTOMER_READ);
+                case "orderingMethod" -> access.allows(ORDER_ORDERING_DETAILS_READ) || access.allows(ORDER_BUSINESS_DETAILS_READ);
+                case "creditedEmployeeId" -> access.allows(ORDER_BUSINESS_DETAILS_READ);
+                case "requestedReceiveDate", "requestedReceiveAt", "plannedHandoffAt", "plannedFinishAt" -> true;
+                default -> false;
+            };
+            if (!allowed) throw new OrderFailure("FORBIDDEN");
+        }
+    }
+
     private Order requireOrder(UUID id) {
         var order = orders.find(id).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND"));
         order.requireWritable();

@@ -329,7 +329,7 @@ test('历史超额及未关联图片保留，商品切换隔离展示，上传�
   const f = await fixture(), { context, page, model, complete } = f;
   try {
     await complete(); await page.getByRole('button', { name: '添加商品', exact: true }).click(); await page.locator('[id="items.1.name"]').fill('蛋糕B');
-    await page.getByRole('button', { name: '创建订单', exact: true }).click(); await until(() => Boolean(model.order));
+    await page.getByRole('button', { name: '创建订单', exact: true }).click(); await page.waitForURL(url => url.hash.startsWith('#/?date='));
     const first = model.order.items[0].itemId;
     const image = (itemId, name) => ({ imageId: crypto.randomUUID(), orderId, itemId, filename: name, contentType: 'image/png', size: 100, width: 10, height: 10, uploadedBy: 'alice', uploaderNameSnapshot: 'alice', uploadedAt: '2026-11-04T08:00:00Z' });
     model.images = [...Array.from({ length: 6 }, (_, i) => image(first, `legacy-${i}.png`)), image(null, 'unassigned.png'), image(crypto.randomUUID(), 'removed-item.png')];
@@ -348,7 +348,7 @@ test('历史超额及未关联图片保留，商品切换隔离展示，上传�
     model.permissions = model.permissions.filter(permission => !['ORDER_IMAGE_UPLOAD', 'ORDER_IMAGE_DELETE'].includes(permission));
     await page.reload(); await page.locator('#order-reference-images').waitFor();
     assert.equal(await page.locator('#order-reference-images').getByRole('button', { name: '添加图片', exact: true }).count(), 0);
-    assert.equal(await page.locator('#order-reference-images').getByRole('button', { name: '移除图片：legacy-0.png', exact: true }).isDisabled(), true);
+    assert.equal(await page.locator('#order-reference-images').getByRole('button', { name: '移除图片：legacy-0.png', exact: true }).count(), 0);
   } finally { await context.close(); }
 });
 

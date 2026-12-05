@@ -99,12 +99,17 @@ export async function createOrderFixture(browser, base) {
     if (path === '/api/order-updates') return ok({ created: 0, status: 0, entries: [], snapshot: '1:1:' });
     if (path === '/api/orders/stream') return route.fulfill({ status: 503 });
     if (path === '/api/customer-submissions/pending-count') return ok({ count: 0 });
+    if (path.startsWith('/api/order-packages/imports/') && path.endsWith('/changes')) return ok([]);
     if (path === '/api/order-packages') return ok({ items: [], total: 0, page: 1, size: 20 });
     if (path === '/api/employees/options') return ok([]);
     if (path === '/api/orders/recognition/parse') return ok(model.recognitionDraft);
     if (path === '/api/orders' && request.method() === 'POST') {
-      assert.equal(request.headers()['x-wuhou-order-submission'], '3');
       const input = request.postDataJSON(), key = request.headers()['idempotency-key']; model.createCalls.push({ key, input });
+      assert.equal(request.headers()['x-wuhou-order-submission'], input.packageImportIds?.length ? '3+package-imports' : input.packageImages ? '3+package-images' : '3');
+      if (!model.orders.has(key)) for (const [itemId, source] of Object.entries(input.packageImages || {})) {
+        model.images.push({ imageId: crypto.randomUUID(), orderId, itemId, filename: source.imageId + '.png', contentType: 'image/png',
+          size: png.length, width: 10, height: 10, uploadedBy: model.account, uploaderNameSnapshot: model.account, uploadedAt: '2026-11-04T08:00:00Z' });
+      }
       if (!model.orders.has(key)) model.orders.set(key, { ...input, orderId, orderNo: 'TEST-IMAGE', status: 'CAKE_BASE', currentStageCode: null, paymentStatus: 'UNPAID', version: 0,
         createdAt: '2026-11-04T08:00:00Z', updatedAt: '2026-11-04T08:00:00Z', createdBy: 'alice', items: input.items.map(({ referenceUnitPriceCents, referenceMemberPriceCents, ...item }) => ({ ...item, unitPriceCents: referenceUnitPriceCents ?? item.unitPriceCents, memberPriceCents: referenceMemberPriceCents ?? item.memberPriceCents, recentNotes: [], productionStatus: 'NOT_STARTED' })) });
       model.order = model.orders.get(key);

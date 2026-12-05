@@ -16,10 +16,12 @@ const fileKey = (key: IDBValidKey, id: string) => `draft-attachment:${key}:${id}
 type DraftFile = { blob: Blob; name: string; lastModified: number };
 
 type EditKind = 'item' | 'amount' | 'information';
-export type DraftAccess = readonly [customer: boolean, amounts: boolean, phone: boolean, ordering: boolean];
+export type DraftAccess = readonly [customer: boolean, amounts: boolean, phone: boolean, ordering: boolean, business?: boolean];
 
 export function editDraftKey(accountId: string, orderId: string, kind: EditKind, itemId: string | undefined, access: DraftAccess) {
-  return JSON.stringify([accountId, orderId, kind, itemId, ...access]);
+  const fields = access.slice(0, 4);
+  if (kind === 'information' && access[4] === false) fields.push(false);
+  return JSON.stringify([accountId, orderId, kind, itemId, ...fields]);
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -33,28 +35,44 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-export async function listLockedDraftKeys(accountId: string, orderId: string, access: DraftAccess) {
-  const prefix = JSON.stringify([accountId, orderId]).slice(0, -1) + ',';
+async function draftKeys(prefix: string) {
   const db = await openDatabase();
   try {
-    const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+    return await new Promise<IDBValidKey[]>((resolve, reject) => {
       const tx = db.transaction('drafts', 'readonly');
       const request = tx.objectStore('drafts').getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff'));
       tx.oncomplete = () => resolve(request.result);
       tx.onabort = () => reject(tx.error);
     });
-    return keys.flatMap(key => {
-      if (typeof key !== 'string') return [];
-      try {
-        const [, , kind, itemId] = JSON.parse(key);
-        if ((kind !== 'amount' && kind !== 'item' && kind !== 'information') || (itemId !== null && typeof itemId !== 'string')) return [];
-        if (key !== editDraftKey(accountId, orderId, kind, itemId ?? undefined, access)) return [];
-        return [{ key, kind: kind as EditKind, itemId: itemId as string | null }];
-      } catch { return []; }
-    });
   } finally {
     db.close();
   }
+}
+
+export async function additionCheckKeys(accountId: string) {
+  const keys = await draftKeys(JSON.stringify([accountId]).slice(0, -1) + ',');
+  return keys.flatMap(scope => {
+    if (typeof scope !== 'string') return [];
+    try {
+      const [owner, orderId, kind, itemId] = JSON.parse(scope);
+      if (owner === accountId && (kind === 'addition-receipt' || kind === 'item' && itemId === null))
+        return [{ scope, orderId: String(orderId) }];
+    } catch { /* Skip unrelated draft formats. */ }
+    return [];
+  });
+}
+
+export async function listLockedDraftKeys(accountId: string, orderId: string, access: DraftAccess) {
+  const keys = await draftKeys(JSON.stringify([accountId, orderId]).slice(0, -1) + ',');
+  return keys.flatMap(key => {
+    if (typeof key !== 'string') return [];
+    try {
+      const [, , kind, itemId] = JSON.parse(key);
+      if ((kind !== 'amount' && kind !== 'item' && kind !== 'information') || (itemId !== null && typeof itemId !== 'string')) return [];
+      if (key !== editDraftKey(accountId, orderId, kind, itemId ?? undefined, access)) return [];
+      return [{ key, kind: kind as EditKind, itemId: itemId as string | null }];
+    } catch { return []; }
+  });
 }
 
 function checkRecord<T>(value: unknown, key: string): Record<T> | undefined {

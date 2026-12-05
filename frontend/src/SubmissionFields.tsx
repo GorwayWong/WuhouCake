@@ -9,7 +9,7 @@ import { EmployeeSelect } from './EmployeeSelect';
 import { changeItemDraft, newItem } from './orderForm';
 import { productTypeLabel } from './productTypes';
 import type { SubmissionDraft } from './customerSubmission';
-import type { ProductFormField } from './productFormLayout';
+import { productFormLabels, type ProductFormField } from './productFormLayout';
 import { useRef } from 'react';
 import { SubmissionItemImages } from './SubmissionItemImages';
 import type { SubmissionImageScope } from './SubmissionItemImages';
@@ -24,9 +24,9 @@ export function SubmissionFields({ draft, onChange, errors, busy, staff = false,
   const latest = useRef({ draft, onChange });
   latest.current = { draft, onChange };
   const customerRows: ProductFormField[][] = [['size', 'quantity'], ['base', 'flavor'], ['filling'], ['message'], ['requirements']];
-  const customerLabels: Partial<Record<ProductFormField, string>> = { base: '内胚', flavor: '奶油', filling: '夹心馅料', requirements: '其他要求' };
+  const customerLabels: Partial<Record<ProductFormField, string>> = { size: '尺寸（寸）', base: '内胚', flavor: '奶油', filling: '夹心馅料', requirements: '其他要求' };
   const hints: Partial<Record<ProductFormField, string>> = { base: '（不填默认原味）', flavor: '（不填默认原味动物奶油）', filling: '（不填默认芒果）' };
-  const label = (field: ProductFormField, required: boolean) => staff ? <ProductFieldLabel field={field} required={required} /> : <>{customerLabels[field] || (field === 'quantity' ? '数量' : field === 'name' ? '商品名称' : field === 'specification' ? '商品说明' : '祝福语')}{required && ' *'}{hints[field] && <small className="specification-default-hint">{hints[field]}</small>}</>;
+  const label = (field: ProductFormField, required: boolean) => staff ? <ProductFieldLabel field={field} required={required} /> : <>{customerLabels[field] ?? productFormLabels[field]}{required && ' *'}{hints[field] && <small className="specification-default-hint">{hints[field]}</small>}</>;
   const props = (name: string) => ({ id: name, name, 'aria-invalid': Boolean(errors[name]), 'aria-describedby': errors[name] ? name + '-error' : undefined });
   const issue = (name: string) => errors[name] && <span className="field-error" id={name + '-error'}>{errors[name]}</span>;
   const updateItem = (index: number, patch: Partial<SubmissionItemDraft>, specification?: string) => onChange({ ...draft,

@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { DraftConflict, OrderSubmissionSlot, decodeOrderDraft, freshOrderDraft, hasDraftContent } from './orderDraftStorage';
+import { DraftConflict, OrderSubmissionSlot, decodeOrderDraft, forOrderDraftStorage, freshOrderDraft, hasDraftContent, hasSubmissionReview } from './orderDraftStorage';
 import type { DraftCandidate, DraftEditor, DuplicateOrderMatch, OrderDraftRecord } from './orderDraftStorage';
 import type { OrderDraft } from './orderForm';
 import type { CreateOrderRequest } from './types';
@@ -22,7 +22,7 @@ function decodeSavedBody(record: unknown, accountId: string) {
 function hasDamagedBody(saved: SavedOrder, owner: string) {
   const record = saved.value?.record;
   return typeof saved.revision === 'string' && Boolean(saved.revision) && record?.accountId === owner
-    && [1, 2].includes(record.version) && !decodeSavedBody(record, owner);
+    && [1, 2, 3, 4, 5].includes(record.version) && !decodeSavedBody(record, owner);
 }
 function readableRecord(value: SavedOrder['value'] | undefined, accountId: string, allowImageRepair = false) {
   const record = decodeSavedBody(value?.record, accountId);
@@ -49,7 +49,7 @@ async function saveOrderSnapshot(accountId: string, revision: string | null, val
   await updateCreationDraft<SavedOrder['value']>(key(accountId), current => {
     if (current && !readableRecord(current.value, accountId, current.revision === restoredRevision)) throw new UnreadableSavedOrder();
     if ((current?.revision ?? null) !== revision) throw new CreationDraftConflict();
-    return { revision: randomUUID(), value };
+    return { revision: randomUUID(), value: { ...value, record: forOrderDraftStorage(value.record) } };
   });
 }
 const key = (accountId: string) => `order:${accountId}`;
@@ -93,7 +93,7 @@ export function useOrderDraft() {
     setDamagedDraft(null); setSaved(null); setCandidate(null); setRestored(false);
     const current = draftRef.current;
     setLocal(null);
-    if (current?.duplicateReview) {
+    if (current && hasSubmissionReview(current)) {
       for (const [id, itemId] of imageRefs(current.value)) {
         if (!savedReviewImages.current.has(id)) void removeDraftImage(current, itemId, id).catch(() => {});
       }
@@ -131,8 +131,8 @@ export function useOrderDraft() {
         }
         if (generation.current !== run) return;
         if (legacy?.invalid) { setCandidate(legacy); return; }
-        if (legacy?.record?.pending || legacy?.record?.createdOrderId || legacy?.record?.duplicateReview) {
-          if (legacy.record.duplicateReview) {
+        if (legacy?.record && (legacy.record.pending || legacy.record.createdOrderId || hasSubmissionReview(legacy.record))) {
+          if (hasSubmissionReview(legacy.record)) {
             baseline.current = content(legacy.record);
             savedReviewImages.current = imageRefs(legacy.record.value);
           }
@@ -251,7 +251,7 @@ export function useOrderDraft() {
     const run = generation.current, revision = keyRevision.current;
     active.current = true; setBusy(true); setError('');
     try {
-      if (current.duplicateReview) {
+      if (hasSubmissionReview(current)) {
         await persistDraftImages(current);
         if (run !== generation.current) return false;
         return await persist({ ...current, editor: { ...current.editor, scrollY: window.scrollY } }, current.revision, true);
@@ -288,7 +288,10 @@ export function useOrderDraft() {
     if (!before || active.current || before.pending || before.createdOrderId) return false;
     const duplicateReview = before.duplicateReview?.state === 'REQUIRED' && value !== before.value
       ? { state: 'EDITING' } as const : before.duplicateReview;
-    setLocal({ ...before, value, duplicateReview, imageStorageUsed: before.imageStorageUsed || value.items.some(item => item.images?.length), editor: { ...before.editor, ...editor } });
+    let packageImageReview = before.packageImageReview;
+    if (packageImageReview?.itemId && !value.items.some(item => item.key === packageImageReview?.itemId && item.packageImage))
+      packageImageReview = {};
+    setLocal({ ...before, value, duplicateReview, packageImageReview, imageStorageUsed: before.imageStorageUsed || value.items.some(item => item.images?.length), editor: { ...before.editor, ...editor } });
     if (!retainRemovedImages) for (const item of before.value.items) for (const image of item.images ?? []) {
       if (!savedReviewImages.current.has(image.id)
         && !value.items.some(next => next.key === item.key && next.images?.some(nextImage => nextImage.id === image.id))) {
@@ -310,15 +313,22 @@ export function useOrderDraft() {
       if (draftRef.current !== current) return false;
     }
     const review = current.duplicateReview?.state === 'REQUIRED' ? current.duplicateReview : undefined;
-    return persist({ ...current, duplicateReview: undefined, pending: current.pending ?? review?.request ?? request,
+    return persist({ ...current, duplicateReview: undefined, packageImageReview: undefined, pending: current.pending ?? review?.request ?? request,
       pendingDuplicateCheck: current.pending ? current.pendingDuplicateCheck : review?.match.token },
-    current.duplicateReview ? current.revision : undefined);
+    hasSubmissionReview(current) ? current.revision : undefined);
   }, [persist]);
   const requireDuplicateReview = useCallback(async (attempt: OrderDraftRecord, match: DuplicateOrderMatch | undefined) => {
     if (draftRef.current !== attempt || !attempt.pending || attempt.createdOrderId) return false;
     return persist({ ...attempt, pending: undefined, pendingDuplicateCheck: undefined,
       duplicateReview: match ? { state: 'REQUIRED', request: attempt.pending, match } : { state: 'EDITING' } },
     attempt.revision, true);
+  }, [persist]);
+  const requirePackageImageReview = useCallback(async (attempt: OrderDraftRecord, data: unknown) => {
+    if (draftRef.current !== attempt || !attempt.pending || attempt.createdOrderId) return false;
+    const itemId = data && typeof data === 'object' && 'itemId' in data ? data.itemId : undefined;
+    const review = typeof itemId === 'string' && Object.hasOwn(attempt.pending.packageImages ?? {}, itemId) ? { itemId } : {};
+    return persist({ ...attempt, pending: undefined, pendingDuplicateCheck: undefined, packageImageReview: review },
+      attempt.revision, true);
   }, [persist]);
   const created = useCallback(async (attempt: OrderDraftRecord, orderId: string) => {
     return draftRef.current === attempt ? persist({ ...attempt, createdOrderId: orderId }) : false;
@@ -360,5 +370,5 @@ export function useOrderDraft() {
 
   const retryRead = () => { entered.current = false; open(accountId.current, true, date.current); };
   return { discardDamaged: saved && saved === damagedDraft ? discardDamaged : undefined, readBlocked, retryRead, restored, draft, draftRef, candidate, saved, error, cleanupFailed, busy, open, leave, suspend, start, accept, acceptLegacy,
-    save, needsSave, change, changeEditor, prepare, requireDuplicateReview, created, clear, rejected, discard, hasSaved: keyRevision.current !== null };
+    save, needsSave, change, changeEditor, prepare, requireDuplicateReview, requirePackageImageReview, created, clear, rejected, discard, hasSaved: keyRevision.current !== null };
 }

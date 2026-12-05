@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { EditDraftRecovery, editDraftKey, listLockedDraftKeys } from './EditDraftRecovery';
+import { EditDraftSlot } from './editDraftStorage';
 import type { DraftAccess, EditDraftWriter } from './EditDraftRecovery';
 import type { InformationEditDraft } from './InformationEdit';
 import type { ItemEditDraft } from './ItemEdit';
@@ -20,27 +21,27 @@ function informationText(value: InformationEditDraft['value'], access: DraftAcce
 }
 
 function DraftContent({ text, status, writer, onDiscard }: {
-  text: string; status?: string; writer: EditDraftWriter<unknown>; onDiscard: () => void;
+  text: string; status?: string; writer: EditDraftWriter<unknown>; onDiscard?: () => void;
 }) {
   const [discarding, setDiscarding] = useState(false);
   return <>
     {status && <p role="status">{status}</p>}
     <textarea aria-label="草稿内容" readOnly rows={5} value={text} />
-    <div className="actions">
+    {onDiscard && <div className="actions">
       <button type="button" className="text-button" disabled={discarding} onClick={async () => {
         if (!window.confirm('放弃这份本机草稿？')) return;
         setDiscarding(true);
         if (await writer.clear()) onDiscard();
         else setDiscarding(false);
       }}>放弃草稿</button>
-    </div>
+    </div>}
   </>;
 }
 
 export function LockedOrderDrafts({ accountId, order, access, canViewItems }: {
   accountId: string; order: Detail; access: DraftAccess; canViewItems: boolean;
 }) {
-  const [customer, amounts, phone, ordering] = access;
+  const [customer, amounts, phone, ordering, business] = access;
   const [keys, setKeys] = useState<Awaited<ReturnType<typeof listLockedDraftKeys>>>([]);
   const [openKey, setOpenKey] = useState('');
   const orderId = order.orderId;
@@ -48,11 +49,16 @@ export function LockedOrderDrafts({ accountId, order, access, canViewItems }: {
   useEffect(() => {
     let active = true;
     setOpenKey('');
-    void listLockedDraftKeys(accountId, orderId, [customer, amounts, phone, ordering])
-      .then(found => { if (active) setKeys(found); })
+    void listLockedDraftKeys(accountId, orderId, [customer, amounts, phone, ordering, business])
+      .then(async found => {
+        const addition = found.find(row => row.kind === 'item' && row.itemId === null);
+        if (addition && (await new EditDraftSlot<ItemEditDraft>(addition.key).read())?.pending)
+          found = found.filter(row => row !== addition);
+        if (active) setKeys(found);
+      })
       .catch(() => { if (active) setKeys([]); });
     return () => { active = false; };
-  }, [accountId, orderId, customer, amounts, phone, ordering]);
+  }, [accountId, orderId, customer, amounts, phone, ordering, business]);
 
   const deleted = Boolean(order.deletion);
   const editableItems = canEditItems(order);
@@ -88,16 +94,14 @@ export function LockedOrderDrafts({ accountId, order, access, canViewItems }: {
             {(draft, writer) => {
               if (!draft) return missing;
               const { value, pending } = draft;
+              if (pending) return missing;
               const fields = [`商品名称：${value.name}`, `商品类型：${productTypeLabel(value.productType)}`, `数量：${value.quantity}`];
               if (amounts) fields.push(`原价：${value.unitPrice}`, `会员价：${value.memberPrice}`);
               for (const [field, label] of specificationFields) {
                 if (value.attributes[field]) fields.push(`${label}：${value.attributes[field]}`);
               }
               if (draft.previousSpecification) fields.push('分类核对前的规格', draft.previousSpecification);
-              const status = pending && (order.items.some(item => item.itemId === pending.request.item.itemId)
-                ? '原商品已保存在当前订单。'
-                : '追加结果待确认。订单重新可编辑后可使用原请求确认。');
-              return <DraftContent text={fields.join('\n')} status={status} writer={writer} onDiscard={remove} />;
+              return <DraftContent text={fields.join('\n')} writer={writer} onDiscard={remove} />;
             }}
           </EditDraftRecovery>}
         <button type="button" className="text-button" onClick={close}>收起草稿</button>

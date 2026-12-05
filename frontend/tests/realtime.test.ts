@@ -139,13 +139,16 @@ test('多个组件共用一次订单补读，禁用查询不发请求', async ()
 });
 test('套餐通知刷新所有搜索分页，不触碰订单数据或产生订单通知', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
-  const reads = [0, 0, 0, 0];
-  const keys = [['order-packages', 'keyword=蛋糕&page=1'], ['order-packages', 'page=2'], ['order', 'saved-order', 'detail'], ['order-inbox', 'employee']];
+  const target = '00000000-0000-4000-8000-000000000001';
+  const keys = [['order-packages', 'keyword=蛋糕&page=1'], ['order-packages', 'page=2'], ['order', 'saved-order', 'detail'], ['order-inbox', 'employee'],
+    ['order-package-import-changes', 'draft-a', [target]], ['order-package-import-changes', 'draft-b', ['another']]];
+  const reads = keys.map(() => 0);
   const stops = keys.map((queryKey, index) => new QueryObserver(client, { queryKey, queryFn: async () => ++reads[index] }).subscribe(() => {}));
   try {
     await waitFor(() => reads.every(value => value === 1) && client.isFetching() === 0);
-    receiveEvent(client, { event: 'package.changed', data: JSON.stringify({ packageId: '00000000-0000-4000-8000-000000000001', version: 2, deleted: true }) });
+    receiveEvent(client, { event: 'package.changed', data: JSON.stringify({ packageId: target, version: 2, deleted: true }) });
     await waitFor(() => reads[0] === 2 && reads[1] === 2 && client.isFetching() === 0);
+    assert.equal(reads[4], 2); assert.equal(reads[5], 1);
     assert.equal(reads[2], 1); assert.equal(reads[3], 1);
     receiveEvent(client, { event: 'order.changed', data: JSON.stringify({ orderId: 'saved-order', changeType: 'NOTE', version: 1 }) });
     await waitFor(() => reads[2] === 2 && client.isFetching() === 0);

@@ -48,8 +48,8 @@ export function PaymentOrders({ route }: { route: PaymentListRoute }) {
               <td>{businessDate(o.calendarDate)}</td>
               <td>{o.paidAt ? businessTime(o.paidAt) : '未记录'}</td>
               <td>{o.amountCents === null ? '未填写金额' : `¥${exactYuan(o.amountCents)}`}</td>
-              <td>{kind === 'SHIPPING_UNPAID' && o.paymentStatus === 'UNPAID'
-                ? <a className="payment-detail-link" href={detailHref} aria-label={`未付款，查看订单 ${o.orderNo}`}>{payment}</a>
+              <td>{o.paymentStatus === 'PAID' || (kind === 'SHIPPING_UNPAID' && o.paymentStatus === 'UNPAID')
+                ? <a className="payment-detail-link" href={detailHref} aria-label={`${o.paymentStatus === 'PAID' ? '已付款' : '未付款'}，查看订单 ${o.orderNo}`}>{payment}</a>
                 : payment}</td>
               <td><Status order={o} /></td>
             </tr>;

@@ -10,6 +10,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -52,6 +55,7 @@ class OrderIT {
     @Autowired JdbcTemplate jdbc;
     @Autowired StringRedisTemplate redis;
     @Autowired IdentityService identity;
+    @Autowired JwtDecoder tokenDecoder;
     @Autowired OrderService orderService;
     @Autowired PlatformTransactionManager transactions;
     @Autowired org.xaspire.WuhouCake.order.infrastructure.persistence.mapper.OrderManagementMapper managementMapper;
@@ -794,11 +798,10 @@ class OrderIT {
                 assertEquals(503, failed.status); reset(activities); stream.noChange();
                 assertEquals(ready, staff.request("GET", "/api/orders/" + id, null).body.path("data"));
                 assertEquals(count, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE order_id=?::uuid", Long.class, id));
-                new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                rollbackAs(staff, () -> {
                     var actor = new OrderCommands.Operator(UUID.fromString(staff.accountId), "前台员工");
                     if (fulfillment) orderService.fulfillmentAction(UUID.fromString(id), new OrderCommands.FulfillmentAction(6, "CONFIRM_PICKUP"), actor);
                     else orderService.cancel(UUID.fromString(id), new OrderCommands.Cancel(6, "取消"), actor);
-                    status.setRollbackOnly();
                 });
                 stream.noChange(); assertEquals(ready, staff.request("GET", "/api/orders/" + id, null).body.path("data"));
                 assertEquals(count, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE order_id=?::uuid", Long.class, id));
@@ -867,9 +870,9 @@ class OrderIT {
             doThrow(new DataAccessResourceFailureException("activity unavailable")).when(activities).append(argThat(activity -> activity.type().equals("ITEM_REMOVED")));
             assertEquals(503, staff.request("POST", "/api/orders/" + id + "/items/" + second + "/remove", Map.of("expectedVersion", 0)).status);
             reset(activities); stream.noChange(); assertEquals(original, staff.request("GET", "/api/orders/" + id, null).body.path("data"));
-            new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            rollbackAs(staff, () -> {
                 orderService.removeItem(UUID.fromString(id), UUID.fromString(second), new OrderCommands.RemoveItem(0),
-                        new OrderCommands.Operator(UUID.fromString(staff.accountId), "前台员工")); status.setRollbackOnly();
+                        new OrderCommands.Operator(UUID.fromString(staff.accountId), "前台员工"));
             });
             stream.noChange(); assertEquals(original, staff.request("GET", "/api/orders/" + id, null).body.path("data"));
             assertFalse(jdbc.queryForObject("SELECT is_removed FROM cake_order_item WHERE id=?::uuid", Boolean.class, second));
@@ -950,11 +953,10 @@ class OrderIT {
                                 ? Map.of("phone", "13900000000", "totalAmountCents", 28000) : Map.of("name", "C", "quantity", 1)));
                 assertEquals(503, failed.status); reset(activities); stream.noChange();
                 assertEquals(before, staff.request("GET", "/api/orders/" + id, null).body.path("data"));
-                new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                rollbackAs(staff, () -> {
                     var actor = new OrderCommands.Operator(UUID.fromString(staff.accountId), "前台员工");
                     if (information) orderService.reviseInformation(UUID.fromString(id), new OrderCommands.Information(2, Map.of("phone", "13900000000", "totalAmountCents", 28000)), actor);
                     else orderService.addItem(UUID.fromString(id), new OrderCommands.AddItem(2, new OrderCommands.Item("C", null, 1, null, null, Map.of())), actor);
-                    status.setRollbackOnly();
                 });
                 stream.noChange(); assertEquals(before, staff.request("GET", "/api/orders/" + id, null).body.path("data"));
                 assertEquals(2L, jdbc.queryForObject("SELECT version FROM cake_order WHERE id=?::uuid", Long.class, id));
@@ -2313,6 +2315,26 @@ class OrderIT {
         void noChange() throws Exception { assertNull(messages.poll(250, TimeUnit.MILLISECONDS)); assertFalse(reading.isDone(), "stream unexpectedly ended"); }
         @Override public void close() throws IOException { body.close(); reading.cancel(true); reader.shutdownNow(); }
     }
+    private void rollbackAs(Client client, Runnable work) {
+        var jwt = tokenDecoder.decode(client.token);
+        var account = identity.authenticate(UUID.fromString(jwt.getSubject()), UUID.fromString(jwt.getClaimAsString("sid")),
+                ((Number) jwt.getClaim("ver")).longValue());
+        var authentication = new TestingAuthenticationToken(account.accountId(), null, "STAFF");
+        authentication.setDetails(account);
+        var previous = SecurityContextHolder.getContext();
+        var context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(authentication);
+        SecurityContextHolder.setContext(context);
+        try {
+            new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                work.run();
+                status.setRollbackOnly();
+            });
+        } finally {
+            SecurityContextHolder.setContext(previous);
+        }
+    }
+
     final class Client {
         private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
         private final HttpClient client = HttpClient.newBuilder().cookieHandler(cookies).build();

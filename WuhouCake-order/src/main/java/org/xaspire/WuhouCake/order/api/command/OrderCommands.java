@@ -28,6 +28,9 @@ public final class OrderCommands {
             this(name, productType, quantity, unitPriceCents, memberPriceCents, attributes, null);
         }
     }
+    public record PackageImage(@NotNull UUID packageId, @NotNull UUID itemId, @NotNull UUID imageId,
+            @NotNull @PositiveOrZero Long packageVersion,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) UUID importId) { }
     public record Create(@NotNull @Valid Customer customer, @NotNull @Valid Fulfillment fulfillment,
             @NotEmpty List<@NotNull @Valid Item> items, Number totalAmountCents, UUID creditedEmployeeId,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String orderingMethod,
@@ -35,7 +38,14 @@ public final class OrderCommands {
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Number memberAmountCents,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String paymentMethod,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String pricingMode,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) List<String> paymentMethods) {
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) List<String> paymentMethods,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+            Map<UUID, @NotNull @Valid PackageImage> packageImages,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+            List<@NotNull UUID> packageImportIds) {
+        public Create(Customer customer, Fulfillment fulfillment, List<Item> items, Number totalAmountCents, UUID creditedEmployeeId, String orderingMethod, Number originalAmountCents, Number memberAmountCents, String paymentMethod, String pricingMode, List<String> paymentMethods) {
+            this(customer, fulfillment, items, totalAmountCents, creditedEmployeeId, orderingMethod, originalAmountCents, memberAmountCents, paymentMethod, pricingMode, paymentMethods, null, null);
+        }
         public Create {
             if (paymentMethods != null && paymentMethods.stream().noneMatch(Objects::isNull)) paymentMethods = paymentMethods.stream().distinct().sorted().toList();
         }

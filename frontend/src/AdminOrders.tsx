@@ -126,9 +126,12 @@ export function AdminOrders({ canExport, canReadDeleted, profileUpdatedAt, initi
       pendingDrill.current = false; orderResults.current?.scrollIntoView({ block: 'start' });
     }
   }, [query.isFetching, report, outsidePage, applied, page]);
-  const preset = () => {
+  const preset = (kind: 'todayCreated' | 'monthWithNotes') => {
     const date = today(), next = defaultManagementDraft(date);
-    next.from = date;
+    if (kind === 'monthWithNotes') {
+      next.dateBasis = 'RECEIVE';
+      next.hasWorkNotes = true;
+    } else next.from = date;
     setDraft(next); setApplied(next); setPage(1); setValidation(''); setNotice('');
     if (managementQuery(next) === params && page === 1) void query.refetch();
   };
@@ -144,7 +147,7 @@ export function AdminOrders({ canExport, canReadDeleted, profileUpdatedAt, initi
     setBusy(true); onWritingChange(true); setDownloadError(null); setNotice('');
     try {
       const zip = kind === 'zip';
-      const filters = Object.fromEntries([...new URLSearchParams(params)].map(([key, value]) => [key, ['unassigned', 'includeCancelled', 'allUnpaid', 'deleted'].includes(key) ? value === 'true' : value]));
+      const filters = Object.fromEntries([...new URLSearchParams(params)].map(([key, value]) => [key, ['unassigned', 'includeCancelled', 'allUnpaid', 'deleted', 'hasWorkNotes'].includes(key) ? value === 'true' : value]));
       const response = await authenticatedFetch(zip ? '/admin/orders/exports/zip' : `/admin/orders/export?${params}`, {
         signal: controller.signal, ...(zip ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(filters) } : {}),
       });
@@ -160,7 +163,8 @@ export function AdminOrders({ canExport, canReadDeleted, profileUpdatedAt, initi
     finally { if (active.current?.controller === controller) { active.current = null; setBusy(false); onWritingChange(false); } }
   }
   return <div className="management-page"><div className="page-heading"><div><h1>订单查询与统计</h1></div></div>
-    <div className="actions" aria-label="快捷查询"><button type="button" className="secondary" disabled={busy} onClick={preset}>今天录入</button>{deletedAvailable && <button type="button" className="secondary" disabled={busy} aria-pressed={Boolean(applied.deleted)} onClick={() => { const date = today(), next = { ...defaultManagementDraft(date), from: shiftDate(date, -29), deleted: true, includeCancelled: true }; setDraft(next); setApplied(next); setPage(1); setValidation(''); setNotice(''); }}>已删除订单</button>}{applied.deleted && <button type="button" className="secondary" disabled={busy} onClick={resetDeletedView}>返回正常订单</button>}</div>
+    <div className="actions" aria-label="快捷查询"><button type="button" className="secondary" disabled={busy} onClick={() => preset('todayCreated')}>今天录入</button>
+      <button type="button" className="secondary" disabled={busy} onClick={() => preset('monthWithNotes')}>本月出货有备注</button>{deletedAvailable && <button type="button" className="secondary" disabled={busy} aria-pressed={Boolean(applied.deleted)} onClick={() => { const date = today(), next = { ...defaultManagementDraft(date), from: shiftDate(date, -29), deleted: true, includeCancelled: true }; setDraft(next); setApplied(next); setPage(1); setValidation(''); setNotice(''); }}>已删除订单</button>}{applied.deleted && <button type="button" className="secondary" disabled={busy} onClick={resetDeletedView}>返回正常订单</button>}</div>
     {applied.deleted && <p className="notice" role="status">按删除日期查询已删除订单。恢复前仅可查看，不参与经营统计。</p>}
     <div className="actions history-unpaid-action"><button type="button" className="secondary" aria-pressed={Boolean(applied.allUnpaid)} disabled={busy} onClick={() => { const next = { ...defaultManagementDraft(today()), allUnpaid: true }; setDraft(next); setApplied(next); setPage(1); setValidation(''); setFiltersOpen(false); }}>所有历史未付款</button><button type="button" className="secondary" disabled={busy} onClick={clearFilters}>清除筛选</button><button type="button" className="text-button" aria-expanded={filtersOpen} aria-controls="management-advanced-filters" onClick={() => setFiltersOpen(value => !value)}>{filtersOpen ? '收起筛选' : '展开筛选条件'}</button></div>
     <section className="panel" id="management-advanced-filters" hidden={!filtersOpen}><form onSubmit={event => { event.preventDefault(); try { managementQuery(draft); setApplied({ ...draft }); setPage(1); setValidation(''); setNotice(''); if (!modified) void query.refetch(); } catch (error) { setValidation((error as Error).message); } }}>
@@ -186,6 +190,7 @@ export function AdminOrders({ canExport, canReadDeleted, profileUpdatedAt, initi
         </Select></label>
         <label>客户／电话<input value={draft.keyword} placeholder="客户姓名、电话或订单号" maxLength={100} onChange={e => change('keyword', e.target.value)} /></label>
         <label>商品名称<input value={draft.productName ?? ''} maxLength={100} onChange={e => change('productName', e.target.value)} /></label>
+        <label className="check-label"><input type="checkbox" checked={Boolean(draft.hasWorkNotes)} onChange={e => change('hasWorkNotes', e.target.checked)} />仅有工作备注</label>
         <label className="check-label"><input type="checkbox" checked={draft.unassigned} onChange={e => change('unassigned', e.target.checked)} />仅未归属订单</label>
         <label className="check-label"><input type="checkbox" checked={draft.includeCancelled} onChange={e => change('includeCancelled', e.target.checked)} />包含已取消订单</label>
       </fieldset>
@@ -197,7 +202,7 @@ export function AdminOrders({ canExport, canReadDeleted, profileUpdatedAt, initi
     <ErrorNotice error={queryError} retry={() => void query.refetch()} /><ErrorNotice error={canReadDeleted ? deletedError : undefined} retry={() => void client.invalidateQueries({ queryKey: ['me'], exact: true })} /><ErrorNotice error={downloadError} />{notice && <p className="notice success" role="status">{notice}</p>}
     {query.isPending || outsidePage ? <Loading /> : report && <>{!applied.deleted && <><dl className="report-totals"><div><dt>匹配订单</dt><dd>{report.totals.orderCount} 单</dd></div><div><dt>订单总额</dt><dd>¥{exactYuan(report.totals.totalAmountCents)}</dd></div></dl>
       {applied.paymentMethod && <p className="form-help">金额为匹配订单的整单成交额，各付款方式的查询结果不可相加。</p>}
-      <p className="report-range">{applied.allUnpaid ? '所有历史未付款 · 不限日期 · 按下单时间从早到晚（含已取消订单）' : `${businessDate(applied.from)} 至 ${businessDate(applied.through)} · ${applied.dateBasis === 'CREATED' ? '录单日期' : '取货日期'}`}</p>
+      <p className="report-range">{applied.allUnpaid ? '所有历史未付款 · 不限日期 · 按下单时间从早到晚（含已取消订单）' : `${businessDate(applied.from)} 至 ${businessDate(applied.through)} · ${applied.dateBasis === 'CREATED' ? '录单日期' : '取货日期'}`}{applied.hasWorkNotes && ' · 仅有工作备注'}</p>
       <div className="report-payment-summary"><span>已付款订单总额 <strong>¥{exactYuan(report.totals.paidAmountCents)}</strong></span><span>未付款订单总额 <strong>¥{exactYuan(report.totals.unpaidAmountCents)}</strong></span>{report.totals.missingAmountOrders > 0 && <span>未报价 {report.totals.missingAmountOrders} 单</span>}</div>
       <details className="help-details"><summary>统计口径</summary><p>尺寸按填写文本精确匹配，商品数量仅统计匹配尺寸、商品名称的商品；金额按整单约定金额统计，不代表实收，不随商品筛选拆分。同一订单可计入多个尺寸组。{applied.allUnpaid ? '分组筛选需先选择日期范围。' : ''}</p></details>
       <section className="panel report-group"><h2>蛋糕尺寸统计</h2><p className="table-scroll-hint">左右滑动查看完整表格</p>{report.totals.unclassifiedCakeQuantity > 0 && <p className="form-help">尺寸未填写 {report.totals.unclassifiedCakeQuantity} 个</p>}

@@ -1,6 +1,8 @@
 package org.xaspire.WuhouCake.order.infrastructure.persistence.repository;
 
 import java.util.*;
+import java.time.Instant;
+import org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.Actor;
 import org.xaspire.WuhouCake.order.domain.model.valobj.OrderImage;
 import org.xaspire.WuhouCake.order.domain.port.OrderImages;
 import org.xaspire.WuhouCake.order.infrastructure.persistence.mapper.OrderImageMapper;
@@ -26,6 +28,17 @@ public final class PostgresOrderImages implements OrderImages {
         mapper.insert(new OrderImageMapper.Row(image.imageId().toString(), image.orderId().toString(), string(image.itemId()),
                 image.contentType(), image.filename(), image.size(), image.width(), image.height(), image.uploadedBy().toString(),
                 image.uploaderNameSnapshot(), image.uploadedAt(), image.processingVersion()), content);
+    }
+    @Override public void lockPackagesForCopy(List<UUID> packageIds) {
+        mapper.lockPackagesForCopy(packageIds.stream().map(UUID::toString).toList());
+    }
+    @Override public Optional<OrderImage> copyPackageImage(UUID orderId, UUID targetItemId, UUID newImageId,
+            UUID packageId, UUID sourceItemId, UUID sourceImageId, long selectedVersion, UUID importId,
+            Actor actor, Instant now) {
+        var row = mapper.copyPackageImage(orderId.toString(), targetItemId.toString(), newImageId.toString(),
+                packageId.toString(), sourceItemId.toString(), sourceImageId.toString(), selectedVersion, string(importId),
+                actor.accountId().toString(), actor.nickname(), now);
+        return Optional.ofNullable(row).map(PostgresOrderImages::image);
     }
     @Override public List<OrderImage> list(UUID orderId) { return mapper.list(orderId.toString()).stream().map(PostgresOrderImages::image).toList(); }
     @Override public List<OrderImage> listForOrders(List<UUID> ids) {

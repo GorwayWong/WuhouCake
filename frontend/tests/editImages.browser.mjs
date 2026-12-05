@@ -35,7 +35,7 @@ test('选图暂存，取消不上传；资料失败保留，成功后部分图�
   assert.equal(model.uploads.length,0);assert.equal(await page.locator('#edit-customerName').inputValue(),'更正客户');
   fail=false;model.failNames.add('retry.png');
   await page.locator('.information-form').getByRole('button',{name:'保存修改',exact:true}).click();
-  await page.getByText('资料已保存，仍有图片上传未完成，请重试失败图片。',{exact:true}).waitFor();assert.equal(model.images.length,1);
+  await page.getByText('资料已保存，仍有图片上传未完成。请点击图片下方的“重试上传”。',{exact:true}).waitFor();assert.equal(model.images.length,1);
   model.failNames.clear();await page.getByRole('button',{name:'重试上传',exact:true}).click();await until(()=>model.images.length===2);
   assert.equal(calls,2);assert.equal(model.uploads.filter(r=>r.name==='good.png').length,1);assert.equal(model.order.customer.customerName,'更正客户');
   assert.deepEqual(errors,[]);
@@ -366,4 +366,44 @@ test('退出成功但图片清理失败，登录页提示且文件仍保留', as
   });
   assert.ok(sizes.some(size => size > 0));
  } finally { await context.close(); }
+});
+
+test('重试立即反馈，暂存文件短读时保留失败项，重新选择后上传', async () => {
+  const { context, page, model, select, queue, png } = await fixture();
+  const images = page.locator('#order-reference-images');
+  try {
+    model.failNames.add('saved.png');
+    await select(['saved.png']);
+    await until(async () => (await queue()).some(row => row.error));
+    const original = (await queue())[0];
+    await page.evaluate(() => {
+      const read = Blob.prototype.arrayBuffer;
+      Blob.prototype.arrayBuffer = function () {
+        Blob.prototype.arrayBuffer = read;
+        return new Promise(resolve => { window.finishShortRead = () => resolve(new ArrayBuffer(0)); });
+      };
+    });
+    await images.getByRole('button', { name: '重试上传', exact: true }).click();
+    await images.getByRole('status').filter({ hasText: '正在重试' }).waitFor();
+    await page.waitForFunction(() => typeof window.finishShortRead === 'function');
+    await page.evaluate(() => window.finishShortRead());
+    await images.getByText('本机暂存图片无法读取，请重新选择。', { exact: true }).waitFor();
+    assert.equal(model.uploads.length, 1);
+    assert.equal(await images.getByRole('button', { name: '重试上传' }).count(), 0);
+    await page.reload();
+    const replace = images.getByRole('button', { name: '重新选择图片' });
+    const choose = async (name, buffer) => {
+      const chooser = page.waitForEvent('filechooser');
+      await replace.click();
+      await (await chooser).setFiles({ name, mimeType: 'image/png', buffer });
+    };
+    await choose('empty.png', Buffer.alloc(0));
+    await images.getByText(/empty.png：图片为空/).waitFor();
+    assert.equal((await queue())[0].id, original.id);
+    await choose('replacement.png', png);
+    await images.getByText('1 / 5 张', { exact: true }).waitFor();
+    assert.deepEqual(model.uploads.map(row => row.name), ['saved.png', 'replacement.png']);
+    assert.equal(model.uploads[1].itemId, original.itemId);
+    assert.deepEqual(await queue(), []);
+  } finally { await context.close(); }
 });

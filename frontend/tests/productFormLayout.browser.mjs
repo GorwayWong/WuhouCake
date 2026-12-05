@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { before, after, test } from 'node:test';
 import { createRequire } from 'node:module';
-import { createOrderFixture, orderId, cycleOrderDraft, seedLegacyOrderDraft, openOrderDraft, visibleOrderFields } from './orderBrowserFixture.mjs';
+import { createOrderFixture, orderId, cycleOrderDraft, seedLegacyOrderDraft, openOrderDraft } from './orderBrowserFixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.DRAFT_TEST_URL || 'http://127.0.0.1:5197';
@@ -39,7 +39,7 @@ async function screenshot(page, name) {
   }
 }
 
-test('录单排布覆盖四种宽度，识别标记保留，多商品错误按规格优先定位', async () => {
+test('录单排布覆盖四种宽度，识别标记保留，多商品错误定位到对应商品的无效数量', async () => {
   const { context, page, model, complete, saved, errors } = await createOrderFixture(browser, base);
   try {
     const duplicateKeys = []; page.on('console', message => { if (message.text().includes('same key')) duplicateKeys.push(message.text()); });
@@ -68,7 +68,7 @@ test('录单排布覆盖四种宽度，识别标记保留，多商品错误按�
     await page.locator('[id="items.0.name"]').waitFor();
     assert.notEqual(await page.locator('.create-product-page').evaluate(element => getComputedStyle(element).backgroundColor), secondColor);
     await page.getByRole('button', { name: '创建订单', exact: true }).click();
-    await until(async () => await page.evaluate(() => document.activeElement.id) === 'items.1.size');
+    await until(async () => await page.evaluate(() => document.activeElement.id) === 'items.1.quantity');
     await checkLayout(page, 390, undefined, rows.filter(row => row !== 'specification')); assert.equal(model.createCalls.length, 0); assert.equal(await page.locator('.create-item').count(), 1); assert.deepEqual(duplicateKeys, []); assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -94,7 +94,7 @@ test('商品编辑保留结构化规格和未改动的异常旧尺寸，追加�
   } finally { await context.close(); }
 });
 
-test('客户扫码填单的尺寸仍必填，手机两列不影响收货表单且不增加图片或价格', async () => {
+test('客户按标签填写必填尺寸与选填祝福语，手机排布与提交字段对应', async () => {
   const { context, page, errors } = await createOrderFixture(browser, base);
   try {
     let posted;
@@ -105,8 +105,8 @@ test('客户扫码填单的尺寸仍必填，手机两列不影响收货表单�
       await checkLayout(page, width, undefined, ['size,quantity', 'base,flavor', 'filling', 'message', 'requirements']); if (width === 390) await screenshot(page, 'product-layout-public-390');
     }
     assert.notEqual(await page.locator('[id="items.0.size"]').getAttribute('required'), null);
-    assert.equal(await page.locator('input[type=file], [id="items.0.unitPrice"], [id="items.0.memberPrice"]').count(), 0);
-    assert.equal(await page.locator('.create-item-heading [id="items.0.productType"]').count(), 0);
+    assert.equal(await page.locator('[id="items.0.unitPrice"], [id="items.0.memberPrice"]').count(), 0);
+    assert.equal(await page.locator('.create-item-heading [id="items.0.productType"]').count(), 1);
     assert.equal(await page.locator('[id="items.0.name"]').count(), 0);
     assert.equal(await page.getByRole('heading', { name: '订购需知' }).count(), 1);
     await page.getByRole('button', { name: '提交预订', exact: true }).click();
@@ -122,8 +122,10 @@ test('客户扫码填单的尺寸仍必填，手机两列不影响收货表单�
     await page.setViewportSize({ width: 390, height: 844 });
     const phone = await page.locator('#phone').boundingBox(), member = await page.locator('#memberPhone').boundingBox();
     assert.ok(member.y > phone.y);
-    await page.locator('[id="items.0.size"]').fill('6');
-    await page.locator('[id="items.0.message"]').fill('生日快乐');
+    await page.getByRole('textbox', { name: /^尺寸（寸） \*/ }).fill('6+8寸双层');
+    const greeting = page.getByRole('textbox', { name: '祝福语', exact: true });
+    assert.equal(await greeting.getAttribute('required'), null);
+    await greeting.fill('生日快乐');
     await page.locator('#requestedReceiveAt').click();
     await page.getByRole('button', { name: '今天', exact: true }).click();
     await page.locator('[data-control-label="配送员取货时间小时"] button').click();
@@ -133,6 +135,7 @@ test('客户扫码填单的尺寸仍必填，手机两列不影响收货表单�
     await until(() => Boolean(posted));
     assert.equal(posted.items[0].name, '蛋糕'); assert.equal(posted.items[0].productType, 'CAKE');
     assert.equal(posted.items[0].attributes.flavor, '原味动物奶油');
+    assert.equal(posted.items[0].attributes.size, '6+8寸双层');
     assert.equal(posted.items[0].attributes.message, '生日快乐');
     assert.equal('images' in posted.items[0], false);
     await page.getByRole('heading', { name: '已提交，待客服确认' }).waitFor();
@@ -150,6 +153,8 @@ test('员工核对采用相同排布并保留尺寸必填和原始字段名', as
     await page.goto(`${base}/#/customer-submissions/${id}`); await page.reload(); await page.locator('[id="items.0.size"]').waitFor();
     for (const width of [320, 360, 390, 1440]) await checkLayout(page, width, undefined, rows.filter(row => row !== 'unitPrice,memberPrice'));
     assert.notEqual(await page.locator('[id="items.0.size"]').getAttribute('required'), null);
+    assert.equal(await page.getByRole('textbox', { name: '尺寸 *', exact: true }).inputValue(), '6');
+    assert.equal(await page.getByRole('textbox', { name: '祝福语', exact: true }).inputValue(), '生日快乐');
     assert.equal(await page.locator('[id="items.0.base"]').inputValue(), '原味'); assert.equal(await page.locator('[id="items.0.specification"]').count(), 1);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
@@ -165,6 +170,7 @@ test('套餐表格在手机和桌面保持四列，多行规格可取消、确�
       return route.fulfill({ json: { success: true, data: { items: [], total: 0, page: 1, size: 20 } } });
     });
     await page.goto(`${base}/#/admin/order-packages`); await page.reload(); await page.getByRole('button', { name: '新建套餐', exact: true }).first().click();
+    await page.getByRole('columnheader', { name: '图片', exact: true }).waitFor();
     for (const width of [320, 390, 1440]) {
       await page.setViewportSize({ width, height: 844 });
       assert.deepEqual(await page.locator('th').allTextContents(), ['图片', '名称', '规格', '数量']);
@@ -193,38 +199,43 @@ test('套餐表格在手机和桌面保持四列，多行规格可取消、确�
   } finally { await context.close(); }
 });
 
-test('套餐图读取失败不改变草稿，确认后保存图片快照并在订单详情保留规格和图', async () => {
-  const { context, page, png, saved, errors, model } = await createOrderFixture(browser, base);
+for (const localCount of [0, 4]) test(`六张套餐图与 ${localCount} 张相册图按商品保存，只有相册图走上传队列`, async () => {
+  const { context, page, select, saved, errors, model } = await createOrderFixture(browser, base);
   try {
     const item = { itemId: crypto.randomUUID(), imageId: crypto.randomUUID(), name: '纸杯蛋糕', productType: 'OTHER', quantity: 6, unitPriceCents: 4000, memberPriceCents: 3000, attributes: { specification: '香草\n六只装' } };
-    const value = { id: crypto.randomUUID(), name: '纸杯蛋糕套餐', version: 0, updatedAt: '2026-11-04T08:00:00Z', originalAmountCents: 24000, memberAmountCents: 18000, items: [item] };
-    let imageAvailable = false;
-    await context.route('**/api/order-packages**', route => route.fulfill({ json: { success: true, data: new URL(route.request().url()).pathname === '/api/order-packages' ? { items: [value], total: 1, page: 1, size: 20 } : value } }));
-    await context.route(`**/items/${item.itemId}/images/${item.imageId}`, route => imageAvailable ?
-      route.fulfill({ contentType: 'image/png', body: png }) : route.fulfill({ status: 404, json: { success: false, code: 'IMAGE_NOT_FOUND' } }));
+    const value = { id: crypto.randomUUID(), name: '纸杯蛋糕套餐', version: 0, updatedAt: '2026-11-04T08:00:00Z', originalAmountCents: 24000, memberAmountCents: 18000, items: [item, ...Array.from({ length: 5 }, (_, i) => ({ ...item, name: '点心' + i, itemId: crypto.randomUUID(), imageId: crypto.randomUUID() }))] };
+    await context.route('**/api/order-packages**', route => route.fulfill({ json: { success: true, data: new URL(route.request().url()).pathname.endsWith('/changes') ? [] : new URL(route.request().url()).pathname === '/api/order-packages' ? { items: [value], total: 1, page: 1, size: 20 } : value } }));
+    await context.route('**/api/order-packages/*/items/*/images/*', route => route.fulfill({ status: 503, json: { success: false } }));
     await page.locator('#phone').fill('13800000000');
     await page.getByRole('button', { name: /交接方式/ }).click();
     await page.getByRole('option', { name: '门店自提' }).click();
-    const before = await visibleOrderFields(page);
     await page.getByRole('button', { name: '导入套餐', exact: true }).click();
     await page.getByRole('button', { name: /选择套餐/ }).click(); await page.getByRole('option', { name: /纸杯蛋糕套餐/ }).click();
     await page.getByRole('button', { name: '带入商品', exact: true }).click();
-    await page.locator('.package-picker').getByRole('alert').waitFor();
-    assert.deepEqual(await visibleOrderFields(page), before);
-    imageAvailable = true;
-    await page.getByRole('button', { name: '带入商品', exact: true }).click();
-    await page.getByAltText('纸杯蛋糕.png', { exact: true }).waitFor();
+    await page.getByText('已选 1 / 5 张').waitFor();
     await cycleOrderDraft(page);
     const next = await saved();
     assert.equal(next.value.items[0].productType, 'OTHER');
     assert.equal(next.value.items[0].attributes.requirements, '香草\n六只装');
     assert.equal(await page.locator('[id="items.0.size"]').count(), 0);
     assert.equal(next.value.totalAmount, '240.00'); assert.equal(next.value.memberAmount, '180.00');
-    await page.getByAltText('纸杯蛋糕.png', { exact: true }).waitFor();
-    imageAvailable = false;
+    assert.equal(next.version, 5);
+    assert.deepEqual(next.value.items.map(row => row.packageImage.imageId), value.items.map(row => row.imageId));
+    assert.ok(next.value.items.every(row => !row.images?.length));
+    if (localCount) {
+      await select(Array.from({ length: localCount }, (_, index) => `local-${index}.png`));
+      await page.getByText('已选 5 / 5 张').waitFor();
+      assert.equal(await page.getByRole('button', { name: '添加图片', exact: true }).isDisabled(), true);
+    }
     await page.getByRole('button', { name: '创建订单', exact: true }).click();
     await page.locator('#order-reference-images').waitFor();
-    await until(() => model.images.length === 1);
+    await until(() => model.images.length === 6 + localCount);
+    assert.equal(model.uploads.length, localCount);
+    assert.ok(model.uploads.every(upload => upload.name.startsWith('local-') && upload.itemId === model.order.items[0].itemId));
+    for (const [index, target] of model.order.items.entries()) {
+      assert.deepEqual(model.createCalls[0].input.packageImages[target.itemId], { packageId: value.id, itemId: value.items[index].itemId,
+        imageId: value.items[index].imageId, packageVersion: value.version, importId: next.value.packageImports[0].importId });
+    }
     assert.equal(model.order.items[0].productType, 'OTHER');
     assert.equal(model.order.items[0].attributes.requirements, '香草\n六只装');
     const requirements = page.getByRole('region', { name: '特殊要求', exact: true }).locator('p');
@@ -305,6 +316,8 @@ test('套餐按需加载、收起保留搜索与选择，带入时不能收起�
     let pending;
     await context.route('**/api/order-packages**', async route => {
       const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/changes')) return route.fulfill({ json: { success: true, data: [] } });
+      if (url.pathname.endsWith('/imports')) return route.fulfill({ json: { success: true, data: value } });
       if (url.pathname === '/api/order-packages') { listCalls++; return route.fulfill({ json: { success: true, data: { items: [value], total: 21, page: Number(url.searchParams.get('page') || 1), size: 20 } } }); }
       detailCalls++;
       await new Promise(resolve => { pending = resolve; });
@@ -326,6 +339,8 @@ test('套餐按需加载、收起保留搜索与选择，带入时不能收起�
     await page.getByRole('button', { name: '带入商品', exact: true }).click();
     await until(() => Boolean(pending));
     assert.equal(await page.getByRole('button', { name: '收起套餐', exact: true }).isDisabled(), true);
+    await page.locator('#phone').fill('13800003901');
+    assert.equal(await page.locator('#phone').inputValue(), '13800003901');
     pending(); pending = undefined;
     await page.locator('.package-picker').getByRole('alert').waitFor();
     assert.equal(await page.getByRole('button', { name: '下一个商品', exact: true }).first().isDisabled(), true);

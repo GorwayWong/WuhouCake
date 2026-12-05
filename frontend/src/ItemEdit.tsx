@@ -1,3 +1,4 @@
+import { withAdditionLock } from './AdditionChecks';
 import { PriceReference, draftPriceItems } from './PriceReference';
 import { ProductFieldLabel, ProductFormFields } from './ProductFormFields';
 import { firstItemFormError } from './productFormLayout';
@@ -35,8 +36,9 @@ import { visibleSpecification } from './specificationText';
 function Field({ name, label, error, children, className }: { name: string; label: ReactNode; error?: string; children: ReactNode; className?: string }) {
   return <label htmlFor={`item-${name}`} className={className}><span className="form-field-heading">{label}</span>{children}{error && <span className="field-error" id={`item-${name}-error`}>{error}</span>}</label>;
 }
-export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, error, onSave, onCancel, onDirtyChange, onSaveUnchanged, prices = true, recovered, writer }: {
-  prices?: boolean; initial: Detail; itemId?: string; latest: Detail; reopened?: Detail; busy: boolean; error: unknown;
+export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, error, onSave, onCancel, onDirtyChange, onSaveUnchanged, prices = true, otherItemsOnly = false, defaultOther = otherItemsOnly, onUncertainAddition, recovered, writer }: {
+  onUncertainAddition: (pending: PendingItemAddition, stored: boolean) => void;
+  otherItemsOnly?: boolean; defaultOther?: boolean; prices?: boolean; initial: Detail; itemId?: string; latest: Detail; reopened?: Detail; busy: boolean; error: unknown;
   onSave: (request: ItemChangeRequest | ItemAddRequest, additionKey?: string) => Promise<unknown>;
   onSaveUnchanged?: () => Promise<unknown>; onCancel: () => Promise<boolean>; onDirtyChange: (dirty: boolean) => void;
   recovered?: ItemEditDraft; writer: EditDraftWriter<ItemEditDraft>;
@@ -47,12 +49,11 @@ export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, erro
     items: recovered.original ? [basisItem(recovered.original)] : [],
   } : opened);
   const original = initial.items.find(item => item.itemId === itemId);
-  const [emptyDraft] = useState(newItem);
+  const [emptyDraft] = useState(() => defaultOther ? changeItemDraft(newItem(), { productType: 'OTHER' }) : newItem());
   const initialDraft = useMemo(() => original ? itemDraft(original) : emptyDraft, [original, emptyDraft]);
   const [draft, setDraft] = useState(recovered?.value ?? initialDraft);
   const [baseline, setBaseline] = useState<Detail | null>(initial);
   const [conversionSource, setConversionSource] = useState(recovered?.conversionSource ? basisItem(recovered.conversionSource) : original);
-  const [pending, setPending] = useState(recovered?.pending);
   const [preparing, setPreparing] = useState(false);
   const sending = useRef(false);
   busy = busy || preparing;
@@ -75,8 +76,7 @@ export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, erro
   const needsConversionReview = categoryChanged
     || Boolean(original && current && conversionSource && conversionNeedsReview(conversionSource, current, draft, original.productType));
   const unavailable = !canEditItems(latest) || Boolean(itemId && !current);
-  const unknownAddition = Boolean(pending);
-  const snapshot = (value: ItemDraft, source = conversionSource, addition = pending,
+  const snapshot = (value: ItemDraft, source = conversionSource, addition: PendingItemAddition | undefined = undefined,
       base = initial, priorSpecification = previousSpecification): ItemEditDraft => ({
     version: base.version, original: itemBasis(base.items.find(item => item.itemId === itemId)),
     conversionSource: itemBasis(source), value, pending: addition, previousSpecification: priorSpecification,
@@ -86,27 +86,25 @@ export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, erro
     void writer.save(snapshot(next));
   };
   const props = (name: string) => ({ id: `item-${name}`, name, 'aria-invalid': Boolean(errors[name]), 'aria-describedby': errors[name] ? `item-${name}-error` : undefined });
-  async function sendAddition(addition: PendingItemAddition, retry: boolean) {
+  async function sendAddition(addition: PendingItemAddition) {
     sending.current = true;
     setPreparing(true);
     try {
-      if (!retry) {
+      await withAdditionLock(addition.key, async () => {
         const saved = await writer.save(snapshot(draft, conversionSource, addition));
         if (saved === 'conflict') { setLocalConflict(true); return; }
-        if (saved === 'unavailable' && !window.confirm('无法在本机暂存。可以继续保存，若结果未确认请保留此页面重试。继续保存吗？')) return;
-      }
-      setPending(addition);
-      attemptedVersion.current = addition.request.expectedVersion;
-      await onSave(addition.request, addition.key);
-      await writer.clear();
-    } catch (failure) {
-      const concurrent = failure instanceof ApiError && failure.code === 'CONCURRENT_MODIFICATION';
-      const sessionFailure = failure instanceof ApiError && (failure.status === 401 || failure.status === 403);
-      if (concurrent || (!retry && !sessionFailure && !creationResultUnknown(failure))) {
-        setPending(undefined);
-        await writer.save({ ...snapshot(draft), pending: undefined });
-      }
-      if (concurrent) { setConflict(true); setBaseline(null); }
+        try {
+          await onSave(addition.request, addition.key);
+          await writer.clear();
+        } catch (failure) {
+          if (creationResultUnknown(failure)) { onUncertainAddition(addition, saved === 'saved'); return; }
+          await writer.save(snapshot(draft));
+          if (failure instanceof ApiError && failure.code === 'CONCURRENT_MODIFICATION') {
+            attemptedVersion.current = addition.request.expectedVersion;
+            setConflict(true); setBaseline(null);
+          }
+        }
+      });
     } finally {
       setPreparing(false);
       sending.current = false;
@@ -116,7 +114,7 @@ export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, erro
   return <form className="item-form" ref={form} noValidate onSubmit={async event => {
     event.preventDefault();
     if (busy || sending.current || unavailable) return;
-    if (pending) { await sendAddition(pending, true); return; }
+    if (otherItemsOnly && draft.productType !== 'OTHER') { setErrors({ productType: '请选择其他类型。' }); return; }
     if (!baseline || stale || needsConversionReview) return;
     const input = itemInput(draft);
     const result = itemId ? itemChangeRequest(initial, itemId, draft, baseline, conversionSource)
@@ -132,7 +130,7 @@ export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, erro
       return;
     }
     if ('item' in result.request) {
-      await sendAddition({ key: randomUUID(), request: result.request }, false);
+      await sendAddition({ key: randomUUID(), request: result.request });
       return;
     }
     attemptedVersion.current = result.request.expectedVersion;
@@ -141,8 +139,8 @@ export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, erro
       if (error instanceof ApiError && error.code === 'CONCURRENT_MODIFICATION') { setConflict(true); setBaseline(null); }
     }
   }}>
-    <fieldset className="create-fields" disabled={busy || unknownAddition}>
-      <div className="create-item-heading product-form-heading"><h3>商品信息</h3><Field className="product-type-field" name="productType" label="商品类型" error={errors.productType}><ProductTypeSelect disabled={busy} {...props('productType')} value={draft.productType} onChange={value => change(changeItemDraft(draft, { productType: value }))} /></Field></div>
+    <fieldset className="create-fields" disabled={busy}>
+      <div className="create-item-heading product-form-heading"><h3>商品信息</h3><Field className="product-type-field" name="productType" label="商品类型" error={errors.productType}><ProductTypeSelect disabled={busy || (otherItemsOnly && draft.productType === 'OTHER')} {...props('productType')} value={draft.productType} onChange={value => change(changeItemDraft(draft, { productType: value }))} /></Field></div>
       <ProductFormFields type={draft.productType} prices={prices} renderField={field => {
         const required = field === 'name';
         if (field === 'name' || field === 'quantity' || field === 'unitPrice' || field === 'memberPrice') return <Field name={field} label={<ProductFieldLabel field={field} required={required} />} error={errors[field]}>
@@ -182,7 +180,7 @@ export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, erro
           if (categoryChanged) setInitial(latest);
           setPreviousSpecification(previous);
           setDraft(next);
-          void writer.save(snapshot(next, current, pending, base, previous));
+          void writer.save(snapshot(next, current, undefined, base, previous));
           setConversionSource(current);
           setBaseline(latest);
           setConflict(true);
@@ -201,14 +199,9 @@ export function ItemEdit({ initial: opened, itemId, latest, reopened, busy, erro
       ].join('\n')} /></label>
       <button type="button" className="secondary" onClick={() => void writer.reload()}>重新打开已保存的草稿</button>
     </div>}
-    {unknownAddition && <p className="notice" role="status">{latest.items.some(item => item.itemId === pending?.request.item.itemId)
-      ? '原商品已保存在当前订单。'
-      : unavailable ? '追加结果待确认。订单重新可编辑后可使用原请求确认。'
-      : '追加结果待确认。可使用原请求重试，已保存的商品不会重复追加。'}</p>}
     <div className="actions">
-      <button className="primary" disabled={busy || unavailable || (!pending && (stale || needsConversionReview))}>{busy ? '正在保存…' : pending ? '确认追加结果' : '保存'}</button>
+      <button className="primary" disabled={busy || unavailable || stale || needsConversionReview}>{busy ? '正在保存…' : '保存'}</button>
       <button type="button" className="secondary" disabled={busy} onClick={async () => {
-        if (pending && !window.confirm('放弃待确认的追加草稿？请先核对订单中是否已有该商品。')) return;
         if (await onCancel()) await writer.clear();
       }}>取消</button>
     </div>

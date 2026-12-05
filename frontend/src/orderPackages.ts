@@ -68,7 +68,7 @@ export function isEmptyPackageDraft(draft: OrderDraft): boolean {
 }
 function hasItems(draft: OrderDraft) {
   return !(draft.items.length === 0 || draft.items.length === 1 && draft.items.every(item =>
-    !item.name.trim() && !item.unitPrice && !item.memberPrice && (!item.quantity.trim() || item.quantity === '1') && !item.images?.length && !Object.keys(item.preservedAttributes || {}).length &&
+    !item.name.trim() && !item.unitPrice && !item.memberPrice && (!item.quantity.trim() || item.quantity === '1') && !item.images?.length && !item.packageImage && !Object.keys(item.preservedAttributes || {}).length &&
     Object.entries(item.attributes).every(([key, text]) => !text || item.defaultSpecifications?.includes(key as never))));
 }
 function sumQuotes(first: number | null, second: number | null): number | null {
@@ -77,7 +77,7 @@ function sumQuotes(first: number | null, second: number | null): number | null {
   return Number.isSafeInteger(sum) ? sum : null;
 }
 
-export function previewPackage(draft: OrderDraft, value: OrderPackage, useSuggestedPrice = true) {
+export function previewPackage(draft: OrderDraft, value: OrderPackage, useSuggestedPrice = true, importId?: string, canUploadImages = true) {
   const occupied = !isEmptyPackageDraft(draft);
   const beforeOriginal = draftQuoteCents(draft.totalAmount);
   const beforeMember = draftQuoteCents(draft.memberAmount || '');
@@ -88,7 +88,7 @@ export function previewPackage(draft: OrderDraft, value: OrderPackage, useSugges
   const resetPayment = useSuggestedPrice && Boolean(selectedMethods(draft).length
     && effectiveOrderAmount(beforeOriginal, beforeMember) !== effectiveOrderAmount(original, member));
   const items = hasItems(draft) ? [...draft.items] : [];
-  const imageSources = new Map<string, PackageItem>();
+  let skippedImages = 0;
   const changes = value.items.map(source => {
     const requirements = String(source.attributes.specification ?? '').trim(), name = source.name.trim();
     const index = items.findIndex(item => normalizeProductType(item.productType) === 'OTHER' &&
@@ -106,13 +106,15 @@ export function previewPackage(draft: OrderDraft, value: OrderPackage, useSugges
     if (!existing) Object.assign(item, { name, quantity: String(count), attributes: { ...item.attributes, requirements } });
     item.unitPrice ||= quoteText(source.unitPriceCents);
     item.memberPrice ||= quoteText(source.memberPriceCents);
-    const keepImage = Boolean(item.images?.length || imageSources.has(item.key));
-    if (!keepImage && source.imageId) imageSources.set(item.key, source);
+    const keepImage = Boolean(item.images?.length || item.packageImage);
+    if (!keepImage && source.imageId && canUploadImages) {
+      item.packageImage = { packageId: value.id, itemId: source.itemId, imageId: source.imageId, packageVersion: value.version, ...(importId ? { importId } : {}) };
+    } else if (!keepImage && source.imageId) skippedImages++;
     if (existing) items[index] = item; else items.push(item);
     return { name, requirements, index: existing ? index : items.length - 1, previousQuantity, count,
-      image: keepImage ? '保留已有图片' : source.imageId ? '带入套餐图片' : '无图片' };
+      image: keepImage ? '保留已有图片' : source.imageId ? (canUploadImages ? '带入套餐图片' : '当前岗位不带入参考图') : '无图片' };
   });
-  return { beforeOriginal, beforeMember, original, member, changes, imageSources, resetPayment,
+  return { beforeOriginal, beforeMember, original, member, changes, skippedImages, resetPayment,
     next: { ...draft, ...(resetPayment ? { paymentMethod: 'UNPAID', paymentMethods: undefined } : {}), items,
       ...(useSuggestedPrice ? { totalAmount: quoteText(original), memberAmount: quoteText(member) } : {}) } };
 }

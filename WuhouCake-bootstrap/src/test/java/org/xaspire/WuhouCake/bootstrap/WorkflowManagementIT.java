@@ -55,6 +55,40 @@ class WorkflowManagementIT {
     }
     @AfterAll void cleanup() { reset(operations, orderActivities, management, creations); clearRedis(); jdbc.execute("DROP SCHEMA " + SCHEMA + " CASCADE"); }
     private void clearRedis() { var keys = redis.keys(NAMESPACE + ":*"); if (keys != null && !keys.isEmpty()) redis.delete(keys); }
+    @Test void deletedOrderInboxOnlyShowsProductDetailsToAuthorizedReaders() throws Exception {
+        var profile = b.data("GET", "/api/me", null);
+        admin.data("PATCH", "/api/admin/employees/" + b.id, Map.of("expectedVersion", profile.path("version").asLong(),
+                "nickname", "裱花师", "jobRoles", List.of("DECORATOR")));
+        var order = a.data("POST", "/api/orders", create(a.id));
+        var id = order.path("orderId").asText();
+        var inbox = "/api/order-updates?category=CREATED";
+        for (var reader : List.of(b, admin)) {
+            var entry = reader.data("GET", inbox, null).at("/entries/0");
+            assertEquals(id, entry.path("orderId").asText());
+            assertFalse(entry.get("deleted").asBoolean());
+            assertEquals("八寸蛋糕", entry.get("orderName").asText());
+            assertEquals("8", entry.get("size").asText());
+        }
+        admin.data("POST", "/api/orders/" + id + "/delete", Map.of("expectedVersion", 0, "reason", "误录"));
+        var notifications = b.data("GET", inbox, null);
+        assertEquals(1, notifications.get("created").asInt());
+        var hidden = notifications.at("/entries/0");
+        assertTrue(hidden.get("deleted").asBoolean());
+        assertEquals(id, hidden.get("orderId").asText());
+        assertEquals(order.get("orderNo"), hidden.get("orderNo"));
+        assertTrue(hidden.get("orderName").isNull());
+        assertTrue(hidden.get("size").isNull());
+        b.data("POST", "/api/order-updates/read", Map.of("category", "CREATED", "orderId", id, "version", hidden.get("version").asLong()));
+        assertEquals(0, b.data("GET", inbox, null).get("created").asInt());
+        var managerInbox = admin.data("GET", inbox, null);
+        assertEquals(1, managerInbox.get("created").asInt());
+        var visible = managerInbox.at("/entries/0");
+        assertEquals(id, visible.get("orderId").asText());
+        assertTrue(visible.get("deleted").asBoolean());
+        assertEquals("八寸蛋糕", visible.get("orderName").asText());
+        assertEquals("8", visible.get("size").asText());
+    }
+
     @Test void inboxTracksCategoriesPerReaderAcrossSessionsAndRestore() throws Exception {
         String list = "/api/order-updates?category=";
         var second = new Browser();
@@ -64,6 +98,8 @@ class WorkflowManagementIT {
         assertEquals(0, a.data("GET", list + "CREATED", null).path("created").asInt());
         var first = b.data("GET", list + "CREATED", null);
         assertEquals(id, first.at("/entries/0/orderId").asText());
+        assertEquals("八寸蛋糕", first.at("/entries/0/orderName").asText());
+        assertEquals("8", first.at("/entries/0/size").asText());
         a.data("PATCH", "/api/orders/" + id + "/payment-status", Map.of("expectedVersion", 0, "paymentStatus", "PAID"));
         var status = b.data("GET", list + "STATUS", null);
         assertEquals(1, status.path("created").asInt());
@@ -300,6 +336,59 @@ class WorkflowManagementIT {
         assertEquals(id, admin.data("GET", search("&status=DELIVERY_VIEW&paymentMethod=CASH"), null).at("/items/0/orderId"));
         assertEquals(0, admin.data("GET", search("&status=DELIVERY_VIEW&paymentMethod=UNKNOWN"), null).at("/totals/orderCount").asInt());
         assertEquals(400, admin.raw("GET", search("&paymentMethod=INVALID"), null).statusCode());
+    }
+
+    @Test void shippingOrdersWithWorkNotesShareOneSelectionAcrossReportsAndExports() throws Exception {
+        var expectedNumbers = new ArrayList<String>();
+        var expectedIds = new ArrayList<String>();
+        for (String scenario : List.of("first", "today", "previous", "tomorrow", "noNote", "cancelled", "deleted")) {
+            String day = switch (scenario) {
+                case "first" -> "2026-10-01";
+                case "previous" -> "2026-09-30";
+                case "tomorrow" -> "2026-10-18";
+                default -> "2026-10-17";
+            };
+            var input = new LinkedHashMap<>(create(a.id));
+            input.put("fulfillment", Map.of("type", "PICKUP", "requestedReceiveDate", day, "plannedHandoffAt", day + "T14:00:00+08:00"));
+            var order = a.data("POST", "/api/orders", input);
+            String id = order.path("orderId").asText(), path = "/api/orders/" + id;
+            if (scenario.equals("noNote")) continue;
+            if (scenario.equals("today")) {
+                var item = a.data("GET", path, null).at("/items/0/itemId").asText();
+                a.data("POST", path + "/notes", Map.of("content", "商品交接", "itemId", item));
+            } else a.data("POST", path + "/notes", Map.of("content", "整单交接"));
+            if (scenario.equals("first")) {
+                a.data("POST", path + "/notes", Map.of("content", "第二次交接"));
+                jdbc.update("UPDATE cake_order_activity SET created_at='2026-09-30T12:00:00+08:00' WHERE order_id=?::uuid AND type='NOTE'", id);
+            }
+            if (scenario.equals("cancelled")) jdbc.update("UPDATE cake_order SET status='CANCELLED' WHERE id=?::uuid", id);
+            if (scenario.equals("deleted")) admin.data("POST", path + "/delete", Map.of("expectedVersion", a.data("GET", path, null).path("version").asLong(), "reason", "合成删除"));
+            if (scenario.equals("first") || scenario.equals("today")) {
+                expectedIds.add(id); expectedNumbers.add(order.path("orderNo").asText());
+            }
+        }
+        String filters = "?dateBasis=RECEIVE&from=2026-10-01&to=2026-10-18";
+        var report = admin.data("GET", "/api/admin/orders" + filters + "&hasWorkNotes=true", null);
+        assertEquals(2, report.at("/totals/orderCount").asInt());
+        assertEquals("104000", report.at("/totals/totalAmountCents").asText());
+        assertEquals(expectedIds, report.path("items").findValuesAsText("orderId"));
+        assertEquals(2, report.at("/employees/0/orderCount").asInt());
+        assertEquals(2, report.at("/sizes/0/orderCount").asInt());
+        assertEquals(3, admin.data("GET", "/api/admin/orders" + filters, null).at("/totals/orderCount").asInt());
+        var summary = admin.raw("GET", "/api/admin/orders/export" + filters + "&hasWorkNotes=true", null);
+        assertEquals(200, summary.statusCode());
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(summary.body()))) {
+            var sheet = book.getSheet("订单明细");
+            assertEquals(3, sheet.getPhysicalNumberOfRows());
+            for (int i = 0; i < 2; i++) assertEquals(expectedNumbers.get(i), sheet.getRow(i + 1).getCell(0).toString());
+        }
+        var download = admin.raw("POST", "/api/admin/orders/exports/zip",
+                Map.of("dateBasis", "RECEIVE", "from", "2026-10-01", "to", "2026-10-18", "hasWorkNotes", true));
+        assertEquals(200, download.statusCode());
+        try (var zip = new java.util.zip.ZipInputStream(new ByteArrayInputStream(download.body()))) {
+            for (String number : expectedNumbers) assertTrue(zip.getNextEntry().getName().contains(number));
+            assertNull(zip.getNextEntry());
+        }
     }
 
     @Test void orderingMethodFiltersEveryReportAndExportUsingTheSameExactValue() throws Exception {
@@ -989,6 +1078,117 @@ class WorkflowManagementIT {
         var adminProfile = admin.data("GET", "/api/me", null);
         assertEquals(409, admin.raw("PATCH", "/api/admin/employees/" + admin.id, Map.of("expectedVersion", adminProfile.path("version").asLong(), "nickname", "店主", "jobRoles", List.of("FRONT_DESK_CLERK"))).statusCode());
     }
+    @Test void otherOnlyPermissionFollowsActiveItemsAcrossEdits() throws Exception {
+        var input = new LinkedHashMap<>(create(a.id));
+        input.put("items", List.of(Map.of("name", "饼干", "productType", "OTHER", "quantity", 1)));
+        var order = a.data("POST", "/api/orders", input);
+        var path = "/api/orders/" + order.path("orderId").asText();
+        var biscuit = order.at("/items/0/itemId").asText();
+        var profile = b.data("GET", "/api/me", null);
+        admin.data("PATCH", "/api/admin/employees/" + b.id, Map.of("expectedVersion", profile.path("version").asLong(),
+                "nickname", "裱花师", "jobRoles", List.of("DECORATOR")));
+        var cake = UUID.randomUUID().toString();
+        a.data("POST", path + "/items", Map.of("expectedVersion", 0, "item", Map.of("itemId", cake, "name", "蛋糕", "productType", "CAKE", "quantity", 1)));
+        for (int version : List.of(0, 1))
+            assertEquals(403, b.raw("PATCH", path, Map.of("expectedVersion", version, "itemId", biscuit, "changes", Map.of("quantity", 2))).statusCode());
+        a.data("POST", path + "/items/" + cake + "/remove", Map.of("expectedVersion", 1));
+        var saved = b.data("PATCH", path, Map.of("expectedVersion", 2, "itemId", biscuit, "changes", Map.of("quantity", 2)));
+        assertEquals(2, saved.at("/items/0/quantity").asInt());
+    }
+
+    @Test void unpricedAdditionReceiptMatchesBakerWriteAccessOnCakeOrders() throws Exception {
+        var profile = b.data("GET", "/api/me", null);
+        admin.data("PATCH", "/api/admin/employees/" + b.id, Map.of("expectedVersion", profile.path("version").asLong(),
+                "nickname", "烘焙师", "jobRoles", List.of("BAKER")));
+        var order = a.data("POST", "/api/orders", create(a.id));
+        var path = "/api/orders/" + order.path("orderId").asText();
+        var key = UUID.randomUUID().toString();
+        var receipt = path + "/item-addition-receipts/" + key + "?productType=OTHER";
+        assertTrue(b.data("GET", receipt, null).get("canRetry").asBoolean());
+        assertFalse(b.data("GET", receipt + "&priced=true", null).get("canRetry").asBoolean());
+        var addition = Map.of("expectedVersion", 0, "item", Map.of("name", "饼干", "productType", "OTHER", "quantity", 1));
+        assertEquals(201, b.raw("POST", path + "/items", addition, key).statusCode());
+        assertTrue(b.data("GET", receipt, null).get("added").asBoolean());
+    }
+
+    @Test void decoratorCanConfirmAnEarlierAdditionAfterCakeWasAdded() throws Exception {
+        var profile = b.data("GET", "/api/me", null);
+        admin.data("PATCH", "/api/admin/employees/" + b.id, Map.of("expectedVersion", profile.path("version").asLong(),
+                "nickname", "裱花师", "jobRoles", List.of("DECORATOR")));
+        var input = new LinkedHashMap<>(create(a.id));
+        input.put("items", List.of(Map.of("name", "饼干", "productType", "OTHER", "quantity", 1)));
+        var order = a.data("POST", "/api/orders", input);
+        var path = "/api/orders/" + order.path("orderId").asText();
+        var items = path + "/items";
+        var key = UUID.randomUUID().toString();
+        var addition = Map.of("expectedVersion", 0, "item", Map.of("name", "蛋挞", "productType", "OTHER", "quantity", 1));
+        var receipt = path + "/item-addition-receipts/" + key + "?productType=OTHER";
+        var missing = b.data("GET", receipt, null);
+        assertFalse(missing.path("added").asBoolean());
+        assertTrue(missing.path("canRetry").asBoolean());
+        assertFalse(b.data("GET", receipt.replace("=OTHER", "=CAKE"), null).path("canRetry").asBoolean());
+        assertEquals(201, b.raw("POST", items, addition, key).statusCode());
+        a.data("POST", items, Map.of("expectedVersion", 1, "item", Map.of("name", "蛋糕", "productType", "CAKE", "quantity", 1)));
+
+        var current = b.data("GET", path, null);
+        assertTrue(b.data("GET", receipt, null).path("added").asBoolean());
+        assertFalse(a.data("GET", receipt, null).path("added").asBoolean());
+        var otherRequest = b.data("GET", receipt.replace(key, UUID.randomUUID().toString()), null);
+        assertFalse(otherRequest.path("added").asBoolean());
+        assertFalse(otherRequest.path("canRetry").asBoolean());
+        var replay = b.raw("POST", items, addition, key);
+        assertEquals(201, replay.statusCode());
+        assertEquals(current, json.readTree(replay.body()).path("data"));
+        var different = Map.of("expectedVersion", 2, "item", Map.of("name", "布丁", "productType", "OTHER", "quantity", 1));
+        var conflict = b.raw("POST", items, different, key);
+        assertEquals(409, conflict.statusCode());
+        assertEquals("IDEMPOTENCY_KEY_CONFLICT", json.readTree(conflict.body()).path("code").asText());
+        assertEquals(403, b.raw("POST", items, different, UUID.randomUUID().toString()).statusCode());
+        assertEquals(current, b.data("GET", path, null));
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE order_id=?::uuid AND type='ITEM_ADDED'",
+                Integer.class, order.path("orderId").asText()));
+    }
+
+    @Test void everyJobCanEditAndCompleteAnOtherOnlyOrder() throws Exception {
+        int number = 0;
+        for (var role : List.of("DECORATOR", "FRONT_DESK_CLERK", "FRONT_DESK_SUPERVISOR", "BAKER", "PASTRY_SUPERVISOR", "STORE_MANAGER")) {
+            var profile = b.data("GET", "/api/me", null);
+            admin.data("PATCH", "/api/admin/employees/" + b.id, Map.of("expectedVersion", profile.path("version").asLong(),
+                    "nickname", "岗位测试", "jobRoles", List.of(role)));
+            b.login("B001", PASSWORD);
+            var input = new LinkedHashMap<>(create(a.id, "1390000000" + number));
+            boolean delivery = number++ % 2 == 0;
+            if (delivery) input.put("fulfillment", Map.of("type", "DELIVERY", "address", "测试地址", "requestedReceiveDate", "2026-10-17"));
+            input.put("items", List.of(Map.of("name", "点心", "productType", "OTHER", "quantity", 1)));
+            var order = a.data("POST", "/api/orders", input);
+            var path = "/api/orders/" + order.path("orderId").asText();
+            var item = order.at("/items/0/itemId").asText();
+            if (role.equals("DECORATOR")) {
+                assertEquals(403, b.raw("PATCH", path + "/information", Map.of("expectedVersion", 0, "changes", Map.of("address", "新地址"))).statusCode());
+                assertEquals(403, b.raw("PATCH", path, Map.of("expectedVersion", 0, "itemId", item, "changes", Map.of("productType", "CAKE"))).statusCode());
+                assertEquals(403, b.raw("POST", path + "/items", Map.of("expectedVersion", 0, "item", Map.of("name", "默认蛋糕", "quantity", 1))).statusCode());
+            }
+            b.data("PATCH", path + "/information", Map.of("expectedVersion", 0, "changes", Map.of("orderingMethod", "电话")));
+            b.data("PATCH", path, Map.of("expectedVersion", 1, "itemId", item, "changes", Map.of("quantity", 2)));
+            var added = b.data("POST", path + "/items", Map.of("expectedVersion", 2,
+                    "item", Map.of("name", "小饼干", "productType", "OTHER", "quantity", 1)));
+            var extra = added.path("items").findValues("itemId").stream().map(JsonNode::asText).filter(id -> !id.equals(item)).findFirst().orElseThrow();
+            b.data("POST", path + "/items/" + extra + "/remove", Map.of("expectedVersion", 3));
+            int version = 4;
+            for (var action : List.of("COMPLETE_BASE", "COMPLETE_LAYER", "COMPLETE_FROSTING")) {
+                b.data("POST", path + "/production-actions", Map.of("expectedVersion", version++, "action", action));
+            }
+            b.data("POST", path + "/production-actions", Map.of("expectedVersion", version++, "action", "ROLLBACK_PRODUCTION"));
+            b.data("POST", path + "/production-actions", Map.of("expectedVersion", version++, "action", "COMPLETE_FROSTING"));
+            for (var completed : List.of(true, false, true))
+                b.data("PATCH", path + "/items/" + item + "/production-status", Map.of("expectedVersion", version++, "completed", completed));
+            for (var action : List.of("COMPLETE_DECORATION", "REOPEN_PRODUCTION", "COMPLETE_DECORATION"))
+                b.data("POST", path + "/production-actions", Map.of("expectedVersion", version++, "action", action));
+            var finished = b.data("POST", path + "/fulfillment-actions", Map.of("expectedVersion", version, "action", delivery ? "COMPLETE_DELIVERY" : "CONFIRM_PICKUP"));
+            assertEquals("COMPLETED", finished.path("status").asText(), role);
+        }
+    }
+
     @Test void decoratorCanCompleteProductionAndNeedsAnotherJobToMaintainItems() throws Exception {
         var input = new LinkedHashMap<>(create(a.id));
         input.put("orderingMethod", "到店");

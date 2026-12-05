@@ -1,3 +1,4 @@
+import { AdditionChecks } from './AdditionChecks';
 import { VersionNotice } from './VersionNotice';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -25,7 +26,7 @@ import type { ManagementView } from './management';
 import type { ReactNode } from 'react';
 import { OrderCreate } from './OrderCreate';
 import type { OrderDraft } from './orderForm';
-import { duplicateOrderMatch } from './orderDraftStorage';
+import { duplicateOrderMatch, hasSubmissionReview } from './orderDraftStorage';
 import type { DraftEditor, OrderDraftRecord } from './orderDraftStorage';
 import { useOrderDraft } from './useOrderDraft';
 import { OrderDraftDiscard } from './OrderDraftDiscard';
@@ -42,6 +43,9 @@ import { CustomerSubmissions, CustomerSubmissionDetail, canHandleSubmissions } f
 const pendingCreationError = new Error('创建结果尚未确认');
 const duplicateReviewRequired = (error: unknown): error is ApiError =>
   error instanceof ApiError && error.status === 409 && error.code === 'DUPLICATE_REVIEW_REQUIRED';
+
+const packageImageChanged = (error: unknown): error is ApiError =>
+  error instanceof ApiError && error.status === 409 && error.code === 'PACKAGE_IMAGE_CHANGED';
 
 function Login({ changePassword = false, onAccount, onLogout }: { changePassword?: boolean; onAccount: (accountId: string) => void; onLogout: () => Promise<boolean> }) {
   const [employee, setEmployee] = useState('');
@@ -204,7 +208,7 @@ function Workspace({ refreshBlocked, token, hash, calendarView, onCalendarChange
       : count === undefined ? <span className="pending-count" aria-label="正在读取待处理填单数量">…</span>
       : count > 0 && <span className="pending-count" aria-label={`${count} 份待处理填单`} title="全部待处理填单">{count > 99 ? '99+' : count}</span>}
   </a>;
-  return <><header className="app-header"><div className="header-inner"><Brand /><span className="header-divider" /><span className="header-title">门店工作台</span><div className="header-right">{streamAllowed && me.data && <OrderUpdates key={me.data.accountId} currentOrderId={id} accountId={me.data.accountId} canReadDeleted={access.deleted} live={live} />}<span className="account"><UserCircle size={23} />{me.data?.nickname || '员工'}</span><button className="icon-button" aria-label="退出登录" disabled={loggingOut || creating || writing} onClick={async () => { setLoggingOut(true); try { await onLogout(); } catch (error) { setLogoutError(error); } finally { setLoggingOut(false); } }}><SignOut size={21} /></button></div></div></header><nav className={`app-nav${showDraftControls ? ' order-entry-nav' : ''}`} aria-label="工作区导航"><a href={calendarHref(calendarView)} aria-current={['calendar', 'create', 'order', 'history', 'payment-orders'].includes(route.kind) ? 'page' : undefined}>日历工作台</a>{access.productionView && <a href="#/production-query" aria-current={route.kind === 'production-query' ? 'page' : undefined}>待制作查询</a>}{access.management && <a href="#/admin/orders" aria-current={route.kind === 'orders' ? 'page' : undefined}>订单查询与统计</a>}{canManagePackages && <a href="#/admin/order-packages" aria-current={route.kind === 'packages' ? 'page' : undefined}>套餐管理</a>}{showDraftControls ? <div className="order-entry-nav-actions">{submissionsLink}<a className="secondary exit-order-link" href={calendarHref(calendarView)}>退出下单</a></div> : submissionsLink}{me.data?.systemRole === 'SUPER_ADMIN' && <a href="#/admin/employees" aria-current={route.kind === 'employees' ? 'page' : undefined}>员工管理</a>}{canSeeServerStatus && <a href="#/admin/server-status" aria-current={route.kind === 'server-status' ? 'page' : undefined}>服务器情况{showServerAlert && <span className="pending-count">有提醒</span>}</a>}</nav><main className={`workspace${hash === '#/orders/new' ? ' workspace-create' : ''}`}><VersionNotice connection={connection} blocked={refreshBlocked || creating || writing} refresh={() => { if (!refreshBlocked && !creating && !writing) window.location.reload(); }} /><ErrorNotice error={logoutError} /><ErrorNotice error={me.error} retry={() => void me.refetch()} />{notice && <div className="notice" role="status">{notice}<button className="text-button" onClick={dismissNotice}>关闭</button></div>}{streamAllowed && !live && showConnectionWarning && <div className="notice" role="status">暂时无法接收新订单动态，当前显示的订单可能不是最新的。</div>}{showDraftControls && draftControls}{hash === '#/orders/new' ? !access.entry ? <p className="notice">当前岗位不显示接单信息。</p> : draft && draft.accountId === me.data?.accountId ? <OrderCreate key={draft.requestId} draft={draft.value} initialDraft={draft.initial} onChange={onDraftChange} onSubmit={onSubmit} busy={creating} error={createError} submitted={submitted} duplicateReview={draft.duplicateReview?.state === 'REQUIRED' ? draft.duplicateReview.match : undefined} editor={draft.editor} onEditorChange={onEditorChange} blocked={draftBlocked} imageScope={{ accountId: draft.accountId, requestId: draft.requestId }} canRecordPayment={hasPermissions(me.data, 'ORDER_PAYMENT_UPDATE')} canUploadImages={hasPermissions(me.data, 'ORDER_READ', 'ORDER_IMAGE_UPLOAD')} onImageWritingChange={onWritingChange} createdOrderId={draft.createdOrderId} /> : <Loading /> : route.kind === 'submission' && id ? submissionsAllowed ? <CustomerSubmissionDetail key={id} id={id} account={me.data} onDirtyChange={onEditDirtyChange} onWritingChange={onWritingChange} /> : me.data ? <p className="notice">当前账号不能查看客户填单。</p> : <Loading /> : route.kind === 'submissions' && me.data ? submissionsAllowed ? <CustomerSubmissions key={me.data.accountId} account={me.data} onWritingChange={onWritingChange} onDenied={denySubmissions} /> : <p className="notice">当前账号不能查看客户填单。</p> : !streamAllowed && (id || productionQuery || route.kind === 'payment-orders') ? me.data ? <p className="notice">当前账号不能查看订单。</p> : <Loading /> : route.kind === 'history' && id ? !access.history && route.type !== 'NOTE' ? <p className="notice">当前岗位不显示完整操作记录。</p> : <OrderHistory account={me.data} key={id + (route.type || 'all')} id={id} initialType={route.type} returnToCalendar={route.returnToCalendar} /> : id ? <OrderDetail account={me.data} key={`${me.data?.accountId ?? ''}:${id}`} id={id} returnToCalendar={route.returnToCalendar} returnToOrders={queryOrderId === id} onEditDirtyChange={onEditDirtyChange} onWritingChange={onWritingChange} /> : productionQuery ? access.productionView
+  return <><header className="app-header"><div className="header-inner"><Brand /><span className="header-divider" /><span className="header-title">门店工作台</span><div className="header-right">{streamAllowed && me.data && <OrderUpdates key={me.data.accountId} currentOrderId={id} accountId={me.data.accountId} canReadDeleted={access.deleted} live={live} />}<span className="account"><UserCircle size={23} />{me.data?.nickname || '员工'}</span><button className="icon-button" aria-label="退出登录" disabled={loggingOut || creating || writing} onClick={async () => { setLoggingOut(true); try { await onLogout(); } catch (error) { setLogoutError(error); } finally { setLoggingOut(false); } }}><SignOut size={21} /></button></div></div></header><nav className={`app-nav${showDraftControls ? ' order-entry-nav' : ''}`} aria-label="工作区导航"><a href={calendarHref(calendarView)} aria-current={['calendar', 'create', 'order', 'history', 'payment-orders'].includes(route.kind) ? 'page' : undefined}>日历工作台</a>{access.productionView && <a href="#/production-query" aria-current={route.kind === 'production-query' ? 'page' : undefined}>待制作查询</a>}{access.management && <a href="#/admin/orders" aria-current={route.kind === 'orders' ? 'page' : undefined}>订单查询与统计</a>}{canManagePackages && <a href="#/admin/order-packages" aria-current={route.kind === 'packages' ? 'page' : undefined}>套餐管理</a>}{showDraftControls ? <div className="order-entry-nav-actions">{submissionsLink}<a className="secondary exit-order-link" href={calendarHref(calendarView)}>退出下单</a></div> : submissionsLink}{me.data?.systemRole === 'SUPER_ADMIN' && <a href="#/admin/employees" aria-current={route.kind === 'employees' ? 'page' : undefined}>员工管理</a>}{canSeeServerStatus && <a href="#/admin/server-status" aria-current={route.kind === 'server-status' ? 'page' : undefined}>服务器情况{showServerAlert && <span className="pending-count">有提醒</span>}</a>}</nav><main className={`workspace${hash === '#/orders/new' ? ' workspace-create' : ''}`}>{streamAllowed && me.data && <AdditionChecks key={me.data.accountId} account={me.data} />}<VersionNotice connection={connection} blocked={refreshBlocked || creating || writing} refresh={() => { if (!refreshBlocked && !creating && !writing) window.location.reload(); }} /><ErrorNotice error={logoutError} /><ErrorNotice error={me.error} retry={() => void me.refetch()} />{notice && <div className="notice" role="status">{notice}<button className="text-button" onClick={dismissNotice}>关闭</button></div>}{streamAllowed && !live && showConnectionWarning && <div className="notice" role="status">暂时无法接收新订单动态，当前显示的订单可能不是最新的。</div>}{showDraftControls && draftControls}{hash === '#/orders/new' ? !access.entry ? <p className="notice">当前岗位不显示接单信息。</p> : draft && draft.accountId === me.data?.accountId ? <OrderCreate packageUpdatesLive={streamAllowed && live} key={draft.requestId} draft={draft.value} initialDraft={draft.initial} onChange={onDraftChange} onSubmit={onSubmit} busy={creating} error={createError} submitted={submitted} changedPackageItemId={draft.packageImageReview?.itemId} duplicateReview={draft.duplicateReview?.state === 'REQUIRED' ? draft.duplicateReview.match : undefined} editor={draft.editor} onEditorChange={onEditorChange} blocked={draftBlocked} imageScope={{ accountId: draft.accountId, requestId: draft.requestId }} canRecordPayment={hasPermissions(me.data, 'ORDER_PAYMENT_UPDATE')} canUploadImages={hasPermissions(me.data, 'ORDER_READ', 'ORDER_IMAGE_UPLOAD')} onImageWritingChange={onWritingChange} createdOrderId={draft.createdOrderId} /> : <Loading /> : route.kind === 'submission' && id ? submissionsAllowed ? <CustomerSubmissionDetail key={id} id={id} account={me.data} onDirtyChange={onEditDirtyChange} onWritingChange={onWritingChange} /> : me.data ? <p className="notice">当前账号不能查看客户填单。</p> : <Loading /> : route.kind === 'submissions' && me.data ? submissionsAllowed ? <CustomerSubmissions key={me.data.accountId} account={me.data} onWritingChange={onWritingChange} onDenied={denySubmissions} /> : <p className="notice">当前账号不能查看客户填单。</p> : !streamAllowed && (id || productionQuery || route.kind === 'payment-orders') ? me.data ? <p className="notice">当前账号不能查看订单。</p> : <Loading /> : route.kind === 'history' && id ? !access.history && route.type !== 'NOTE' ? <p className="notice">当前岗位不显示完整操作记录。</p> : <OrderHistory account={me.data} key={id + (route.type || 'all')} id={id} initialType={route.type} returnToCalendar={route.returnToCalendar} /> : id ? <OrderDetail account={me.data} key={`${me.data?.accountId ?? ''}:${id}`} id={id} returnToCalendar={route.returnToCalendar} returnToOrders={queryOrderId === id} onEditDirtyChange={onEditDirtyChange} onWritingChange={onWritingChange} /> : productionQuery ? access.productionView
     ? <ProductionQuery key={JSON.stringify([productionQuery.from, productionQuery.through, productionQuery.stage])} route={productionQuery} />
     : <p className="notice">当前岗位不显示待制作查询。</p> : route.kind === 'payment-orders' ? !access.amounts ? <p className="notice">当前岗位不显示付款明细。</p> : <PaymentOrders route={readPaymentList(hash)!} /> : route.kind === 'orders' ? !access.management ? <p className="notice">当前岗位不显示订单财务查询。</p> : me.data ? <AdminOrders canReadDeleted={access.deleted} profileUpdatedAt={me.dataUpdatedAt} canExport={access.managementExport} initialView={managementView.current} onViewChange={saveManagementView} onOpenOrder={setQueryOrderId} onWritingChange={onWritingChange} /> : <Loading /> : route.kind === 'packages' ? !me.data ? <Loading /> : canManagePackages ? <OrderPackageAdmin key={me.data.accountId} accountId={me.data.accountId} onWritingChange={onWritingChange} onDirtyChange={onEditDirtyChange} onDraftLeaveChange={onDraftLeaveChange} /> : <p className="notice">仅店长可以管理套餐。</p> : route.kind === 'server-status' ? !me.data && me.isPending ? <Loading />
       : canSeeServerStatus ? <ServerStatus query={serverStatus} /> : <p className="notice">仅管理员可以查看服务器情况。</p>
@@ -260,7 +264,9 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
       const transferred = withImages ? await transferredOrder(record) : undefined;
       const existingId = record.createdOrderId || transferred;
       const signal = new AbortController().signal;
-      const protocol = document.querySelector<HTMLMetaElement>('meta[name="wuhou-order-submission-protocol"]')?.content ?? '';
+      const imported = Boolean(request.packageImportIds?.length || Object.values(request.packageImages ?? {}).some(source => source.importId));
+      const protocolName = imported ? 'wuhou-package-import-submission-protocol' : request.packageImages ? 'wuhou-package-image-submission-protocol' : 'wuhou-order-submission-protocol';
+      const protocol = document.querySelector<HTMLMetaElement>(`meta[name="${protocolName}"]`)?.content ?? '';
       const order = existingId ? await readQuery<Detail>(`/orders/${existingId}`, signal)
         : await writeRequest<Detail>('/orders', { method: 'POST', body: request, signal, headers: {
           'Idempotency-Key': record.idempotencyKey || record.requestId, 'X-Wuhou-Order-Submission': protocol,
@@ -295,9 +301,12 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
       leaveDraft();
       if (cleared && withImages) void forgetImageTransfer(record).catch(() => {});
       setSelected(date);
-      setNotice(cleared ? '' : '订单已创建，但本机草稿未能清除。再次恢复时请先核对原订单。');
-      const next = withImages ? `#/orders/${order.orderId}` : calendarHref(defaultCalendarView(date));
-      if (!withImages) setCreatedOrder({ accountId: record.accountId, orderId: order.orderId, orderNo: order.orderNo, date, located: false });
+      const packageCount = Object.keys(attempt.pending?.packageImages ?? {}).length;
+      const localCount = record.value.items.reduce((count, item) => count + (item.images?.length ?? 0), 0);
+      const imageNotice = packageCount ? `订单已创建，${packageCount} 张套餐图片已保存。${localCount ? `${localCount} 张本机图片已加入上传队列。` : ''}` : '';
+      setNotice(cleared ? imageNotice : '订单已创建，但本机草稿未能清除。再次恢复时请先核对原订单。');
+      const next = withImages || packageCount ? `#/orders/${order.orderId}` : calendarHref(defaultCalendarView(date));
+      if (!withImages && !packageCount) setCreatedOrder({ accountId: record.accountId, orderId: order.orderId, orderNo: order.orderNo, date, located: false });
       window.history.replaceState(window.history.state, '', next);
       hashRef.current = next; setHash(next); window.scrollTo(0, 0);
     },
@@ -306,6 +315,8 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
       if (error instanceof ApiError && error.status === 401) return;
       if (duplicateReviewRequired(error)) {
         await drafts.requireDuplicateReview(attempt, duplicateOrderMatch(error.data));
+      } else if (packageImageChanged(error)) {
+        await drafts.requirePackageImageReview(attempt, error.data);
       } else if (!attempt.createdOrderId && !creationResultUnknown(error)) {
         await rejectDraft(attempt);
       }
@@ -404,14 +415,14 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
     {drafts.readBlocked && <button type="button" onClick={drafts.retryRead}>重试读取草稿</button>}
     {draftError && !orderExit && !saved && <p className="notice error" role="alert">{draftError}</p>}
     {drafts.restored && <p className="draft-save-status" role="status">已恢复上次填写</p>}
-    {draft && (draft.pending || draft.createdOrderId || draft.duplicateReview) && <OrderDraftDiscard compact key={draft.requestId}
-      label={draft.duplicateReview ? '放弃草稿' : '放弃待确认记录'} blocked={creating || writing} conflict={false}
-      warning={!draft.duplicateReview} discard={discard} />}
+    {draft && (draft.pending || draft.createdOrderId || hasSubmissionReview(draft)) && <OrderDraftDiscard compact key={draft.requestId}
+      label={hasSubmissionReview(draft) ? '放弃草稿' : '放弃待确认记录'} blocked={creating || writing} conflict={false}
+      warning={!hasSubmissionReview(draft)} discard={discard} />}
     {candidate && <OrderDraftRecovery candidate={candidate} blocked={false} accept={drafts.acceptLegacy} discard={discard}
       dismiss={() => { window.location.hash = calendarHref(calendarView); }} />}
     {saved && <RestoreCreationDraft busy={draftBusy} error={draftError} restore={() => void drafts.accept()} discardDamaged={drafts.discardDamaged} startFresh={drafts.start}
       cancel={() => { window.location.hash = calendarHref(calendarView); }} />}
-    {orderExit && <SaveCreationDraft hasSaved={Boolean(draft?.duplicateReview) || drafts.hasSaved} busy={draftBusy} error={orderExitError && draftError}
+    {orderExit && <SaveCreationDraft hasSaved={hasSubmissionReview(draft) || drafts.hasSaved} busy={draftBusy} error={orderExitError && draftError}
       stay={() => { setOrderExit(null); setOrderExitError(''); orderExit.stay(); }}
       discard={() => { setOrderExit(null); setOrderExitError(''); orderExit.leave(); }}
       save={async () => {
@@ -424,7 +435,7 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
         setOrderExit(null); setNotice('草稿已保存。'); orderExit.leave();
       }} />}
   </>;
-  const createError = duplicateReviewRequired(creation.error) && draft?.pending
+  const createError = (duplicateReviewRequired(creation.error) || packageImageChanged(creation.error)) && draft?.pending
     ? pendingCreationError : creation.error || (!creating && draft?.pending ? pendingCreationError : null);
   if (state.loading) return <Loading />;
   if (!state.token || state.token.passwordChangeRequired) return <>{cleanupNotice}{notice && <p className="notice" role="status">{notice}</p>}{dirty && <div className="draft-session-notice notice" role="status">登录已失效，未提交草稿已保留。请用原账号重新登录。</div>}{state.error && <div className="session-error"><ErrorNotice error={state.error} retry={state.error instanceof ApiError && state.error.code === 'SESSION_CHANGED' ? undefined : () => void refresh().catch(() => {})} /></div>}<Login changePassword={Boolean(state.token?.passwordChangeRequired)} onAccount={onAccount} onLogout={logout} /></>;
@@ -435,8 +446,11 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
   }} onSubmit={async request => {
     if (creatingRef.current || exitSaving.current) return;
     creatingRef.current = true; setCreating(true); setNotice('');
-    if (duplicateReviewRequired(creation.error) && creation.variables === draftRef.current) {
-      try { await drafts.requireDuplicateReview(creation.variables, duplicateOrderMatch(creation.error.data)); }
+    if (creation.variables && creation.variables === draftRef.current && (duplicateReviewRequired(creation.error) || packageImageChanged(creation.error))) {
+      try {
+        if (creation.error.code === 'PACKAGE_IMAGE_CHANGED') await drafts.requirePackageImageReview(creation.variables, creation.error.data);
+        else await drafts.requireDuplicateReview(creation.variables, duplicateOrderMatch(creation.error.data));
+      }
       finally { creatingRef.current = false; setCreating(false); }
       return;
     }

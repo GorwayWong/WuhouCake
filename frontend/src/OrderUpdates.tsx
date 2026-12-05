@@ -6,7 +6,7 @@ import { changeLabels, refreshInbox } from './realtime';
 import { ErrorNotice } from './ui';
 
 type Category = 'CREATED' | 'STATUS';
-interface Entry { orderId: string; orderNo: string; changeType: string; version: number; receivedAt: string; deleted: boolean }
+interface Entry { orderId: string; orderNo: string; orderName: string | null; size: string | null; changeType: string; version: number; receivedAt: string; deleted: boolean }
 interface Inbox { created: number; status: number; snapshot: string; entries: Entry[] }
 const labels = { CREATED: '新增订单', STATUS: '状态修改' };
 
@@ -63,7 +63,7 @@ export function OrderUpdates({ accountId, currentOrderId, canReadDeleted, live }
       {(query.isPending || query.isPlaceholderData) && <p role="status">正在读取提醒…</p>}
       {data && !query.isPlaceholderData && (count ? <><button className="text-button" disabled={isPending} onClick={() => mutate({ category, snapshot: data.snapshot })}>本类全部已读</button>
         <ul>{data.entries.map(entry => <li key={entry.orderId}>
-          <strong>#{entry.orderNo} · {changeLabels[entry.changeType]}</strong>
+          <strong>{entry.orderName || `#${entry.orderNo}`}{entry.size && ` · ${entry.size}`}{category === 'STATUS' && ` · ${changeLabels[entry.changeType]}`}</strong>
           <span><time dateTime={entry.receivedAt}>{new Date(entry.receivedAt).toLocaleString('zh-CN')}</time>
           {entry.deleted && !canReadDeleted ? <button className="text-button" disabled={isPending} onClick={() => mutate({ category, entry })}>标为已读</button>
             : <a href={`#/orders/${entry.orderId}`} onClick={event => {

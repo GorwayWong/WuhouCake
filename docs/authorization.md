@@ -38,7 +38,7 @@
 
 ## 操作权限
 
-`ORDER_PHONE_READ` 允许在订单详情、返回详情的写响应及日历时间轴订单卡读取完整联系电话。日历时间轴也接受 `ORDER_CUSTOMER_READ`。`ORDER_ORDERING_DETAILS_READ` 允许在订单详情及返回详情的写响应中读取下单客户和下单渠道。`ORDER_DELETE` 仅允许店长 `STORE_MANAGER` 带原因删除订单；`ORDER_DELETED_READ` 允许读取、导出已删除订单。恢复需要同时具有 `ORDER_DELETE` 和 `ORDER_DELETED_READ`。删除权限不由取消权限推定。
+`ORDER_PHONE_READ` 允许在订单详情、返回详情的写响应及日历时间轴订单卡读取完整联系电话。日历时间轴也接受 `ORDER_CUSTOMER_READ`。`ORDER_ORDERING_DETAILS_READ` 允许在订单详情及返回详情的写响应中读取下单客户和下单渠道。`ORDER_DELETE` 仅允许店长 `STORE_MANAGER` 带原因删除订单；`ORDER_DELETED_READ` 允许读取、导出已删除订单。恢复需要同时具有 `ORDER_DELETE` 和 `ORDER_DELETED_READ`。删除权限不由取消权限推定。没有已删除读取权限时，未读提醒保留订单号和已读操作，隐藏已删除订单的商品名称和尺寸。
 
 业务 HTTP 接口按请求方法和路径显式授权，未映射的接口或方法返回拒绝。匿名访问受保护接口返回 401；已登录但权限不足返回 403 `FORBIDDEN`。已匹配接口的业务错误继续使用现有错误契约。
 
@@ -47,6 +47,7 @@
 | `ORDER_READ` | 订单详情、日历、工作台、图片读取、SSE 订阅 |
 | `ORDER_CREATE` | 新建订单、文本规则解析和辅助识别 |
 | `ORDER_EDIT` | 修改订单信息、商品属性、增删商品 |
+| `ORDER_OTHER_ONLY_MANAGE` | 配合 `ORDER_READ`，编辑纯其他订单、标记备齐并按现有节点推进至完成 |
 | `ORDER_ITEM_EDIT` | 修改商品属性、增删商品 |
 | `ORDER_CANCEL` | 取消订单（单岗裱花师除外）；恢复至出胚还需 `ORDER_PRODUCTION_UPDATE` |
 | `ORDER_PAYMENT_UPDATE` | 修改付款状态 |
@@ -73,15 +74,17 @@
 
 ## 岗位权限配置
 
-未配置时，店长具有完整订单资料读取、订单业务操作和已删除查询权限；前厅主管、前厅店员及旧前厅岗位均可从工作台进入“订单查询与统计”，按条件查看全店订单明细和汇总。这些岗位保留资料读取、录单、付款、取消、交接和已删除查询权限，默认不授予 `ORDER_PRODUCTION_UPDATE`，不能推进或回退工序、修改商品备齐或恢复已取消订单。兼任制作或店长时按权限并集计算，显式岗位权限覆盖机制保持不变；删除订单仅授予店长 `STORE_MANAGER`，旧 `MANAGER` 不自动视为店长。裱花主管、裱花师、烘焙师沿用制作组操作权限，但不授予 `ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_PAYMENT_UPDATE`、`ORDER_BUSINESS_DETAILS_READ`、`ORDER_DELETE`、`ORDER_DELETED_READ`。制作组默认通过 `ORDER_PHONE_READ` 读取客户手机号，通过 `ORDER_ORDERING_DETAILS_READ` 读取下单客户及下单渠道。客户姓名、会员手机号、配送地址、金额与其他经营资料仍需各自权限。制作组（含旧糕点师）默认具有 `ORDER_REPORT_VIEW`，可在线查询全店订单、客户、收付款和员工业绩。订单详情、完整活动日志、报表下载和已删除订单分别校验对应权限。兼任前厅或店长时取权限并集。
+未配置时，店长具有完整订单资料读取、订单业务操作和已删除查询权限；前厅主管、前厅店员及旧前厅岗位均可从工作台进入“订单查询与统计”，按条件查看全店订单明细和汇总。这些岗位保留资料读取、录单、付款、取消、交接和已删除查询权限，默认不授予 `ORDER_PRODUCTION_UPDATE`，含蛋糕订单的制作操作、工序回退和撤销商品备齐需要制作权限；恢复已取消订单按恢复权限校验。兼任制作或店长时按权限并集计算，显式岗位权限覆盖机制保持不变；删除订单仅授予店长 `STORE_MANAGER`，旧 `MANAGER` 不自动视为店长。裱花主管、裱花师、烘焙师沿用制作组操作权限，但不授予 `ORDER_CUSTOMER_READ`、`ORDER_AMOUNT_READ`、`ORDER_PAYMENT_UPDATE`、`ORDER_BUSINESS_DETAILS_READ`、`ORDER_DELETE`、`ORDER_DELETED_READ`。制作组默认通过 `ORDER_PHONE_READ` 读取客户手机号，通过 `ORDER_ORDERING_DETAILS_READ` 读取下单客户及下单渠道。客户姓名、会员手机号、配送地址、金额与其他经营资料仍需各自权限。制作组（含旧糕点师）默认具有 `ORDER_REPORT_VIEW`，可在线查询全店订单、客户、收付款和员工业绩。订单详情、完整活动日志、报表下载和已删除订单分别校验对应权限。兼任前厅或店长时取权限并集。
 
 制作人员可以通过 `GET /api/orders/{id}/notes` 阅读工作备注。此接口只返回 `NOTE`，忽略其他活动类型参数，需要 `ORDER_READ`；不返回订单创建或字段修改快照。制作、备注、图片等写操作仍使用各自操作权限。
 
-裱花师 `DECORATOR` 岗位不授予 `ORDER_EDIT` 或 `ORDER_ITEM_EDIT`，显式岗位配置也遵循此限制。单岗裱花师可以按制作权限标记商品完成。兼岗员工仍可通过其他岗位取得商品维护权限。商品写入接口接受 `ORDER_EDIT` 或 `ORDER_ITEM_EDIT`，同时校验订单状态及报价权限。
+裱花师 `DECORATOR` 岗位不授予 `ORDER_EDIT` 或 `ORDER_ITEM_EDIT`，显式岗位配置也遵循此限制。单岗裱花师可以按制作权限标记商品完成。兼岗员工仍可通过其他岗位取得商品维护权限。含蛋糕订单的商品写入接口接受 `ORDER_EDIT` 或 `ORDER_ITEM_EDIT`，同时校验订单状态及报价权限。
 
 取消订单接口拒绝仅担任裱花师的账号。兼岗账号按合并后的 `ORDER_CANCEL` 授权。恢复已取消订单至出胚需要同时具有 `ORDER_CANCEL` 和 `ORDER_PRODUCTION_UPDATE`，默认授权下单岗裱花师可以恢复。
 
-单岗裱花师不能确认送达或确认自提。退回交接仍使用 `ORDER_FULFILLMENT_UPDATE`，退回装饰仍使用 `ORDER_PRODUCTION_UPDATE`。
+含蛋糕订单由其他具备交接权限的岗位确认送达或确认自提。退回交接仍使用 `ORDER_FULFILLMENT_UPDATE`，退回装饰仍使用 `ORDER_PRODUCTION_UPDATE`。
+
+所有默认岗位（含旧岗位）均有 `ORDER_OTHER_ONLY_MANAGE`。当订单的全部有效商品均为「其他」时，可编辑商品与岗位可见的订单资料，按出胚、夹层、抹面、装饰逐步推进，勾选商品备齐后完成装饰，再按交接方式确认自提或送达。仅凭这项权限编辑的员工只能追加「其他」商品或将其修改为「其他」。所有可读单员工均可推进和回退纯其他订单的制作节点，可勾选或撤销商品备齐，也可从待交接退回装饰。已移除的蛋糕不计入判断。商品状态、付款、价格、回退、取消及订单版本仍按各自规则校验。
 
 通过 `wuhoucake.authorization.job-permissions` 覆盖具体岗位的完整权限集合。非 `STORE_MANAGER` 岗位配置 `ORDER_DELETE` 会在启动时被拒绝；仅有 `SUPER_ADMIN` 身份不会获得订单删除权限。配置只影响列出的岗位，未列出岗位保留上述默认值；空集合表示该岗位不提供业务权限。多岗位按并集计算，因此只收窄一个兼任岗位不会撤销另一个岗位授予的权限。
 

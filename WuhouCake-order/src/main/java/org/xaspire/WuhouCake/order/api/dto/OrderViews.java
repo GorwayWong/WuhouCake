@@ -8,6 +8,8 @@ import org.xaspire.WuhouCake.order.api.command.OrderCommands.Fulfillment;
 public final class OrderViews {
     private OrderViews() { }
 
+    public record AdditionReceipt(boolean added, boolean canRetry, long version, String orderNo) { }
+
     public record Detail(UUID orderId, String orderNo, long version, String status, String paymentStatus, String currentStageCode,
             Customer customer, Fulfillment fulfillment, Long totalAmountCents, UUID createdBy,
             Instant createdAt, Instant confirmedAt, Instant updatedAt, List<Item> items, Employee creditedEmployee, Instant paidAt, Deletion deletion, String orderingMethod, Long originalAmountCents, Long memberAmountCents, String paymentMethod, String pricingMode, List<String> paymentMethods) {

@@ -1,5 +1,6 @@
 package org.xaspire.WuhouCake.order.adapter.web;
 
+import org.xaspire.WuhouCake.order.application.service.OrderImageService.PackageImageChanged;
 import jakarta.validation.Valid;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -21,17 +22,24 @@ import org.xaspire.WuhouCake.order.application.service.OrderViewAccess;
 import org.xaspire.WuhouCake.shared.response.*;
 
 import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_AMOUNT_READ;
+import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_EDIT;
+import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_ITEM_EDIT;
 import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_PAYMENT_UPDATE;
 
 @RestController
 @RequestMapping("/api/orders")
 public class OrderController {
-    private static final String SUBMISSION_PROTOCOL = submissionProtocol();
+    private static final String SUBMISSION_PROTOCOL = submissionProtocol("submission-protocol.txt", "[2-9]|[1-9][0-9]{1,8}");
+    private static final String PACKAGE_IMAGE_PROTOCOL = submissionProtocol("package-image-submission-protocol.txt",
+            java.util.regex.Pattern.quote(SUBMISSION_PROTOCOL + "+package-images"));
 
-    private static String submissionProtocol() {
-        try (var input = new ClassPathResource("order/submission-protocol.txt", OrderController.class.getClassLoader()).getInputStream()) {
+    private static final String PACKAGE_IMPORT_PROTOCOL = submissionProtocol("package-import-submission-protocol.txt",
+            java.util.regex.Pattern.quote(SUBMISSION_PROTOCOL + "+package-imports"));
+
+    private static String submissionProtocol(String resource, String pattern) {
+        try (var input = new ClassPathResource("order/" + resource, OrderController.class.getClassLoader()).getInputStream()) {
             var protocol = new String(input.readAllBytes(), StandardCharsets.US_ASCII).strip();
-            if (!protocol.matches("[2-9]|[1-9][0-9]{1,8}")) throw new IllegalStateException("Invalid order submission protocol");
+            if (!protocol.matches(pattern)) throw new IllegalStateException("Invalid order submission protocol");
             return protocol;
         } catch (IOException failure) {
             throw new IllegalStateException("Missing order submission protocol", failure);
@@ -50,7 +58,11 @@ public class OrderController {
             @RequestHeader(value = "Idempotency-Key", required = false) UUID requestId,
             @RequestHeader(value = "X-Wuhou-Order-Submission", required = false) String submissionProtocol,
             @RequestHeader(value = "X-Wuhou-Duplicate-Check", required = false) String duplicateCheckToken) {
-        if (!SUBMISSION_PROTOCOL.equals(submissionProtocol)) {
+        boolean withPackageImages = command.packageImages() != null && !command.packageImages().isEmpty();
+        boolean imported = command.packageImportIds() != null && !command.packageImportIds().isEmpty()
+                || withPackageImages && command.packageImages().values().stream().anyMatch(source -> source.importId() != null);
+        String expectedProtocol = imported ? PACKAGE_IMPORT_PROTOCOL : withPackageImages ? PACKAGE_IMAGE_PROTOCOL : SUBMISSION_PROTOCOL;
+        if (!expectedProtocol.equals(submissionProtocol)) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore())
                     .body(ApiResponse.failure("ORDER_CREATE_CLIENT_UPDATE_REQUIRED", "录单页面需要更新，请刷新后继续核对原单"));
         }
@@ -65,6 +77,9 @@ public class OrderController {
         try {
             return ResponseEntity.status(HttpStatus.CREATED)
                     .body(visible(orders.detail(creations.create(command, operator(authentication), requestId, duplicateCheckToken)), authentication));
+        } catch (PackageImageChanged failure) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore())
+                    .body(new ApiResponse<>(false, java.util.Map.of("itemId", failure.itemId), "PACKAGE_IMAGE_CHANGED", failure.getMessage()));
         } catch (OrderCreationService.DuplicateReviewRequired failure) {
             return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore())
                     .body(new ApiResponse<>(false, failure.review(), "DUPLICATE_REVIEW_REQUIRED", "请核对同电话、同取货日的订单"));
@@ -75,7 +90,7 @@ public class OrderController {
 
     @PatchMapping("/{id}")
     public ApiResponse<OrderViews.Detail> revise(@PathVariable UUID id, @Valid @RequestBody OrderCommands.Revise command, Authentication authentication) {
-        requireAmountAccess(authentication, command.changes().keySet().stream().anyMatch(ITEM_PRICES::contains));
+        requireItemPriceAccess(authentication, command.changes().keySet().stream().anyMatch(ITEM_PRICES::contains));
         return visible(orders.revise(id, command, operator(authentication)), authentication);
     }
     @PostMapping("/{id}/notes") @ResponseStatus(HttpStatus.CREATED)
@@ -87,6 +102,12 @@ public class OrderController {
     public ApiResponse<OrderViews.Detail> removeItem(@PathVariable UUID id, @PathVariable UUID itemId,
             @Valid @RequestBody OrderCommands.RemoveItem command, Authentication authentication) {
         return visible(orders.removeItem(id, itemId, command, operator(authentication)), authentication);
+    }
+    @GetMapping("/{id}/item-addition-receipts/{requestId}")
+    public ResponseEntity<ApiResponse<OrderViews.AdditionReceipt>> additionReceipt(@PathVariable UUID id, @PathVariable UUID requestId,
+            @RequestParam String productType, @RequestParam(defaultValue = "false") boolean priced, Authentication authentication) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(orders.additionReceipt(id, requestId, productType, priced, operator(authentication))));
     }
     @PostMapping("/{id}/items") @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<OrderViews.Detail> addItem(@PathVariable UUID id, @Valid @RequestBody OrderCommands.AddItem command,
@@ -128,11 +149,6 @@ public class OrderController {
     @PostMapping("/{id}/fulfillment-actions")
     public ApiResponse<OrderViews.Detail> fulfillmentAction(@PathVariable UUID id, @Valid @RequestBody OrderCommands.FulfillmentAction command,
             Authentication authentication) {
-        var account = (IdentityFacade.AccountView) authentication.getDetails();
-        if (account.jobRoles().equals(Set.of("DECORATOR"))
-                && ("COMPLETE_DELIVERY".equals(command.action()) || "CONFIRM_PICKUP".equals(command.action()))) {
-            throw new AccessDeniedException("Single-job decorators cannot confirm fulfillment");
-        }
         return visible(orders.fulfillmentAction(id, command, operator(authentication)), authentication);
     }
     @PostMapping("/{id}/cancel")
@@ -155,6 +171,14 @@ public class OrderController {
     private static boolean hasItemPrice(OrderCommands.Item item) {
         return item.unitPriceCents() != null || item.memberPriceCents() != null
                 || item.referenceUnitPriceCents() != null || item.referenceMemberPriceCents() != null;
+    }
+
+    private static void requireItemPriceAccess(Authentication authentication, boolean writesPrice) {
+        if (!writesPrice) return;
+        requireAmountAccess(authentication, true);
+        var access = ((IdentityFacade.AccountView) authentication.getDetails()).access();
+        if (!access.allows(ORDER_EDIT) && !access.allows(ORDER_ITEM_EDIT))
+            throw new AccessDeniedException("Item price editing requires item edit permission");
     }
 
     private static void requireAmountAccess(Authentication authentication, boolean writesAmount) {

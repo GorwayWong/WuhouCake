@@ -6,7 +6,7 @@ import type { Detail } from './types.ts';
 export interface DraftImage { id: string; name: string; type: string; size: number }
 export interface ImageScope { accountId: string; requestId: string }
 export interface StoredImage extends DraftImage {
-  key: string; accountId: string; requestId: string; itemId: string; file: Blob; orderId?: string; error?: string;
+  key: string; accountId: string; requestId: string; itemId: string; file: Blob; orderId?: string; error?: string; needsNewFile?: boolean;
 }
 export type QueuedImage = Omit<StoredImage, 'file'>;
 class LocalImageError extends Error {}
@@ -58,19 +58,49 @@ export function saveDraftImages(scope: ImageScope, itemId: string, files: File[]
 export function saveWorkingDraftImages(scope: ImageScope, itemId: string, files: File[]) {
   return saveDraftImageBatch(scope, files.map(file => ({ itemId, file })), undefined, true);
 }
-export function saveWorkingDraftImageBatch(scope: ImageScope, entries: { itemId: string; file: File }[]) {
-  return saveDraftImageBatch(scope, entries, undefined, true);
+async function prepareImage(scope: ImageScope, itemId: string, file: File, orderId?: string): Promise<StoredImage> {
+  const problem = imageFileError(file); if (problem) throw new LocalImageError(`${file.name}：${problem}`);
+  let bitmap: ImageBitmap;
+  try { bitmap = await createImageBitmap(file); } catch { throw new LocalImageError(`${file.name}：图片内容损坏或无法读取。`); }
+  const tooLarge = bitmap.width > 8192 || bitmap.height > 8192 || bitmap.width * bitmap.height > 24_000_000;
+  bitmap.close(); if (tooLarge) throw new LocalImageError(`${file.name}：图片边长不得超过 8192 像素，总像素不得超过 2400 万。`);
+  const id = randomUUID();
+  return { accountId: scope.accountId, requestId: scope.requestId, itemId, id, file, orderId,
+    key: key(scope, itemId, id), name: file.name, type: file.type, size: file.size };
 }
+
+export async function replaceQueuedImage(previous: QueuedImage, file: File) {
+  const replacement = await prepareImage(previous, previous.itemId, file, previous.orderId);
+  replacement.file = await readQueuedUpload(replacement);
+  await write(['files'], tx => {
+    const store = tx.objectStore('files');
+    const request = store.get(previous.key);
+    request.onsuccess = () => {
+      if (!request.result || request.result.orderId !== previous.orderId) { tx.abort(); return; }
+      store.add(replacement);
+      store.delete(previous.key);
+    };
+  });
+  return replacement;
+}
+
+export class UnreadableQueuedImage extends LocalImageError {
+  constructor() { super('本机暂存图片无法读取，请重新选择。'); }
+}
+
+export async function readQueuedUpload(image: StoredImage) {
+  try {
+    if (!image.size || image.file.size !== image.size) throw new UnreadableQueuedImage();
+    const bytes = await image.file.arrayBuffer();
+    if (bytes.byteLength !== image.size) throw new UnreadableQueuedImage();
+    return new File([bytes], image.name, { type: image.type });
+  } catch { throw new UnreadableQueuedImage(); }
+}
+
 async function saveDraftImageBatch(scope: ImageScope, entries: { itemId: string; file: File }[], orderId?: string, working = false): Promise<DraftImage[]> {
   const records: StoredImage[] = [];
   for (const { itemId, file } of entries) {
-    const problem = imageFileError(file); if (problem) throw new LocalImageError(`${file.name}：${problem}`);
-    let bitmap: ImageBitmap;
-    try { bitmap = await createImageBitmap(file); } catch { throw new LocalImageError(`${file.name}：图片内容损坏或无法读取。`); }
-    const tooLarge = bitmap.width > 8192 || bitmap.height > 8192 || bitmap.width * bitmap.height > 24_000_000;
-    bitmap.close(); if (tooLarge) throw new LocalImageError(`${file.name}：图片边长不得超过 8192 像素，总像素不得超过 2400 万。`);
-    const id = randomUUID();
-    records.push({ id, name: file.name, type: file.type, size: file.size, key: key(scope, itemId, id), ...scope, itemId, file, orderId });
+    records.push(await prepareImage(scope, itemId, file, orderId));
   }
   if (working) for (const record of records) workingFiles.set(record.key, record);
   else if (records.length) await write(['files'], tx => { for (const record of records) tx.objectStore('files').add(record); });
@@ -187,12 +217,12 @@ export async function imageQueue(accountId: string, orderId: string): Promise<St
 export async function imageQueueMetadata(accountId: string, orderId: string): Promise<QueuedImage[]> {
   return (await imageQueue(accountId, orderId)).map(({ file: _file, ...metadata }) => metadata);
 }
-export async function updateQueuedImage(image: StoredImage, error?: string) {
+export async function updateQueuedImage(image: StoredImage, error?: string, needsNewFile = false) {
   await write(['files'], tx => {
     const store = tx.objectStore('files');
     // A late response must not resurrect a file removed in another tab.
     const request = store.get(image.key);
-    request.onsuccess = () => { if (request.result) store.put({ ...request.result, error }); };
+    request.onsuccess = () => { if (request.result) store.put({ ...request.result, error, needsNewFile }); };
   });
 }
 export async function removeQueuedImage(image: Pick<StoredImage, 'key'>) { await write(['files'], tx => { tx.objectStore('files').delete(image.key); }); }

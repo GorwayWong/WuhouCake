@@ -1,5 +1,7 @@
 package org.xaspire.WuhouCake.order.application.service;
 
+import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_DELETED_READ;
+
 import java.util.List;
 import java.util.UUID;
 import org.springframework.context.ApplicationEventPublisher;
@@ -32,9 +34,10 @@ public class OrderInboxService {
     public record View(long created, long status, String snapshot, List<OrderInbox.Entry> entries) { }
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public View list(Category category, int page) {
-        var account = identity.me().accountId().toString();
+        var me = identity.me();
+        var account = me.accountId().toString();
         return new View(inbox.count(account,"CREATED"), inbox.count(account,"STATUS"), inbox.snapshot(),
-                inbox.entries(account, category.name(), (page - 1L) * 20));
+                inbox.entries(account, category.name(), (page - 1L) * 20, me.access().allows(ORDER_DELETED_READ)));
     }
     @Transactional
     public void read(Category category, UUID orderId, long version, String snapshot) {

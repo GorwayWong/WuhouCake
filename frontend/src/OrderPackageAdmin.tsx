@@ -1,10 +1,10 @@
 import { PriceAmountHint, PriceReference, draftPriceItems } from './PriceReference';
 import { draftQuoteCents } from './orderForm';
-import { whenImageVisible } from './imagePreview';
+import { PackageImagePreview } from './PackageImagePreview';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ImageSquare, Plus, Trash } from '@phosphor-icons/react';
-import { ApiError, creationResultUnknown, errorText, fetchPackageImage, readQuery, writeRequest, rejectedBeforeWrite } from './api';
+import { ArrowLeft, Plus, Trash } from '@phosphor-icons/react';
+import { ApiError, creationResultUnknown, readQuery, writeRequest, rejectedBeforeWrite } from './api';
 import { packageDraftTab, readPackageDraft, savePackageDraft, removePackageDraft, packageDraftStorageMessage, PackageDraftConflict, packageCreationSlot } from './packageDraftStorage';
 import type { PendingPackage, PackageDraftRecord } from './packageDraftStorage';
 import { newPackageItem, packageImagePath, packageRequest, packageSummary, samePackageContent } from './orderPackages';
@@ -450,25 +450,4 @@ function PackageConflictChoice({ entry, packageId, choice, disabled, onChoose }:
       })}
     </div>
   </fieldset>;
-}
-
-function PackageImagePreview({ file, path }: { file?: File; path?: string }) {
-  const [url, setUrl] = useState(''), [problem, setProblem] = useState(''), [attempt, setAttempt] = useState(0);
-  const previewElement = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    setUrl(''); setProblem('');
-    return whenImageVisible(file ? null : previewElement.current, () => {
-      const controller = new AbortController(); let preview = '';
-      const source = file ? Promise.resolve(file) : path ? fetchPackageImage(path, controller.signal) : null;
-      if (source) void source.then(blob => {
-        if (!controller.signal.aborted) { preview = URL.createObjectURL(blob); setUrl(preview); }
-      }).catch(error => { if (!controller.signal.aborted) setProblem(errorText(error)); });
-      return () => { controller.abort(); if (preview) URL.revokeObjectURL(preview); };
-    });
-  }, [file, path, attempt]);
-  return <span ref={previewElement} style={{ display: 'inline-block' }}>
-    {url ? <img className="package-thumbnail" src={url} alt="套餐商品参考图" />
-      : problem ? <button type="button" className="text-button package-row-action" title={problem} onClick={() => setAttempt(attempt + 1)}>重试</button>
-        : <span className="package-thumbnail package-thumbnail-empty" aria-label={file || path ? '正在读取图片' : '未选图片'}><ImageSquare aria-hidden="true" /></span>}
-  </span>;
 }

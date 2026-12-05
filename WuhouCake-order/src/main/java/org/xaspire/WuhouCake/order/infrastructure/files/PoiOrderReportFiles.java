@@ -58,6 +58,7 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
             rowWithLongText(summary, 1, "蛋糕尺寸", filter.size()); row(summary, "业绩归属员工 ID", filter.creditedEmployeeId());
             row(summary, "仅未归属", filter.unassigned()); row(summary, "包含已取消", filter.includeCancelled()); row(summary, "搜索", filter.keyword());
             row(summary, "商品名称", filter.productName());
+            if (filter.hasWorkNotes()) row(summary, "工作备注与沟通", "仅有工作备注");
             row(summary, "下单方式", filter.orderingMethod() == null ? "全部" : filter.orderingMethod());
             row(summary, "支付方式", filter.paymentMethod() == null ? "全部" : PoiOrderExportFiles.paymentMethodLabel(filter.paymentMethod()));
             row(summary, "订单数", totals.orderCount()); row(summary, "匹配商品件数", totals.matchingQuantity()); row(summary, "蛋糕件数", totals.cakeQuantity());
