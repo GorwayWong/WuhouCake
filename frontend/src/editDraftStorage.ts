@@ -51,15 +51,16 @@ async function draftKeys(prefix: string) {
 
 export async function additionCheckKeys(accountId: string) {
   const keys = await draftKeys(JSON.stringify([accountId]).slice(0, -1) + ',');
+  // 中断转存可能同时留下编辑草稿和回执。先恢复草稿，核对时即可按请求键清理两份记录。
   return keys.flatMap(scope => {
     if (typeof scope !== 'string') return [];
     try {
       const [owner, orderId, kind, itemId] = JSON.parse(scope);
       if (owner === accountId && (kind === 'addition-receipt' || kind === 'item' && itemId === null))
-        return [{ scope, orderId: String(orderId) }];
+        return [{ scope, orderId: String(orderId), isReceipt: kind === 'addition-receipt' }];
     } catch { /* Skip unrelated draft formats. */ }
     return [];
-  });
+  }).sort((a, b) => Number(a.isReceipt) - Number(b.isReceipt));
 }
 
 export async function listLockedDraftKeys(accountId: string, orderId: string, access: DraftAccess) {

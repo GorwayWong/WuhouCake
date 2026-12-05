@@ -112,10 +112,34 @@ for (const retry of [true, false]) {
       const decision = page.getByRole('button', { name: '重新添加', exact: true });
       await decision.waitFor();
       assert.equal(await markers(page, model.account), 1);
+      if (!retry) {
+        // 模拟回执已保存、源草稿尚未清理时退出。
+        await page.evaluate(async ({ owner, id }) => {
+          const { additionCheckKeys, editDraftKey, EditDraftSlot } = await import('/src/editDraftStorage.ts');
+          const [journal] = await additionCheckKeys(owner);
+          const marker = await new EditDraftSlot(journal.scope).read();
+          const source = new EditDraftSlot(editDraftKey(owner, id, 'item', undefined, [true, true, true, true]));
+          await source.read();
+          if (await source.write(marker) !== 'saved') throw new Error('Could not seed interrupted transfer');
+        }, { owner: model.account, id: orderId });
+        assert.equal(await markers(page, model.account), 2);
+      }
       await page.reload();
       await decision.waitFor();
       assert.equal(attempts.length, 1);
       if (retry) {
+        await page.evaluate(() => {
+          const open = indexedDB.open.bind(indexedDB);
+          indexedDB.open = (name, version) => {
+            if (name === 'wuhou-order-edits') throw new DOMException('unavailable', 'SecurityError');
+            return open(name, version);
+          };
+          window.restoreEditStorage = () => { indexedDB.open = open; };
+        });
+        await decision.click();
+        await page.getByRole('alert').filter({ hasText: '本次尚未提交' }).waitFor();
+        assert.equal(attempts.length, 1);
+        await page.evaluate(() => window.restoreEditStorage());
         await decision.click();
         await page.getByText(/已添加「蛋挞」/).waitFor();
         assert.equal(attempts.length, 2); assert.ok(attempts[0].key);
@@ -124,9 +148,53 @@ for (const retry of [true, false]) {
         assert.equal(attempts[1].body.expectedVersion, 1);
         assert.equal(model.order.items.filter(item => item.name === '蛋挞').length, 1);
       } else {
+        const notice = await decision.locator('xpath=ancestor::*[@role="status"][1]').elementHandle();
         await page.getByRole('button', { name: '不用了' }).click();
-        await decision.waitFor({ state: 'detached' }); assert.equal(attempts.length, 1);
+        await page.waitForFunction(node => !node.isConnected, notice);
+        assert.equal(attempts.length, 1);
+        await page.reload();
+        await page.getByRole('button', { name: '编辑资料', exact: true }).waitFor();
+        assert.equal(await markers(page, model.account), 0);
       }
+    } finally { await context.close(); }
+  });
+}
+
+for (const durable of [true, false]) {
+  test(durable ? '一页放弃追加后另一页的旧按钮不能再提交' : '不能使用 IndexedDB 时也能放弃本页追加', async () => {
+    const { context, page } = await fixture();
+    try {
+      if (!durable) {
+        await context.addInitScript(() => {
+          const open = indexedDB.open.bind(indexedDB);
+          indexedDB.open = (name, version) => {
+            if (name === 'wuhou-order-edits') throw new DOMException('unavailable', 'SecurityError');
+            return open(name, version);
+          };
+        });
+        await page.reload();
+      }
+      let sends = 0;
+      await context.route(`**/api/orders/${orderId}/items`, route => { sends++; return route.abort('failed'); });
+      await context.route('**/item-addition-receipts/**', route => route.fulfill({ json: {
+        success: true, data: { added: false, canRetry: true, version: 1, orderNo: 'TEST' },
+      } }));
+      await submitAddition(page);
+      const discard = page.getByRole('button', { name: '不用了', exact: true });
+      await discard.waitFor();
+      const peer = durable ? await context.newPage() : null;
+      if (peer) {
+        await peer.goto(page.url());
+        await peer.getByRole('button', { name: '重新添加' }).waitFor();
+      }
+      await discard.click();
+      await discard.waitFor({ state: 'detached' });
+      if (peer) {
+        const retry = peer.getByRole('button', { name: '重新添加' });
+        await retry.evaluateAll(buttons => buttons[0]?.click());
+        await retry.waitFor({ state: 'detached' });
+      }
+      assert.equal(sends, 1);
     } finally { await context.close(); }
   });
 }

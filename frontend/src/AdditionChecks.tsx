@@ -73,13 +73,22 @@ function AdditionCheck({ check, account, finish }: { check: Check; account: Acco
     let timer: ReturnType<typeof setTimeout>;
     async function clean() {
       try {
-        if (!terminal && scope && scope !== journal && !retryJournalStored.current) {
-          const slot = new EditDraftSlot<Marker>(journal);
-          if (!(await slot.read()) && await slot.write({ pending }) !== 'saved') throw new Error('Could not preserve retry');
-          retryJournalStored.current = true;
-        }
-        if (scope && (terminal || scope !== journal)) await clearMarker(scope, pending.key);
-        if (terminal && retryJournalStored.current && scope !== journal) await clearMarker(journal, pending.key);
+        const retained = await withAdditionLock(pending.key, async () => {
+          if (!active) return false;
+          if (!terminal && (scope || retryJournalStored.current)) {
+            const slot = new EditDraftSlot<Marker>(journal);
+            if (!(await slot.read())?.pending) {
+              if (!scope || scope === journal || (await new EditDraftSlot<Marker>(scope).read())?.pending?.key !== pending.key)
+                return false;
+              if (await slot.write({ pending }) !== 'saved') throw new Error('Could not preserve retry');
+            }
+            retryJournalStored.current = true;
+          }
+          if (scope && (terminal || scope !== journal)) await clearMarker(scope, pending.key);
+          if (terminal && scope !== journal && (scope || retryJournalStored.current)) await clearMarker(journal, pending.key);
+          return true;
+        });
+        if (!retained) { if (active) finish(check); return; }
       } catch {
         // 存储暂不可用时仍可核对内存中的请求，恢复后再清理持久记录。
         if (active) {
@@ -97,7 +106,7 @@ function AdditionCheck({ check, account, finish }: { check: Check; account: Acco
     }
     void clean();
     return () => { active = false; clearTimeout(timer); };
-  }, [result, busy, receipt.isError, gone, scope, journal, pending, finish, check, client, orderId]);
+  }, [result, receipt.dataUpdatedAt, busy, receipt.isError, gone, scope, journal, pending, finish, check, client, orderId]);
 
   async function retry() {
     if (posting.current || !result?.canRetry || !cleaned) return;
@@ -109,7 +118,20 @@ function AdditionCheck({ check, account, finish }: { check: Check; account: Acco
         const current = await readReceipt(path, signal);
         if (current.added || !current.canRetry) return;
         const slot = new EditDraftSlot<Marker>(journal);
-        try { await slot.read(); retryJournalStored.current = await slot.write({ pending }) === 'saved'; } catch { /* 当前页面保留原请求。 */ }
+        if (scope || retryJournalStored.current) {
+          try {
+            const marker = await slot.read();
+            if (!marker && (!scope || scope === journal || (await new EditDraftSlot<Marker>(scope).read())?.pending?.key !== pending.key)) {
+              finish(check); return;
+            }
+          } catch {
+            setError('无法核对本机记录，本次尚未提交。请恢复浏览器存储后重新添加。');
+            return;
+          }
+        } else {
+          try { await slot.read(); retryJournalStored.current = await slot.write({ pending }) === 'saved'; }
+          catch { /* 本机无法存储时，当前页面保留原请求。 */ }
+        }
         await writeRequest(`/orders/${orderId}/items`, { method: 'POST', body: { ...pending.request, expectedVersion: current.version },
           headers: { 'Idempotency-Key': pending.key }, signal });
       });
@@ -134,14 +156,16 @@ function AdditionCheck({ check, account, finish }: { check: Check; account: Acco
       <button type="button" className="text-button" onClick={async () => {
         setBusy(true);
         try {
-          if (scope) await clearMarker(scope, pending.key);
-          await clearMarker(journal, pending.key);
+          await withAdditionLock(pending.key, async () => {
+            if (scope && scope !== journal) await clearMarker(scope, pending.key);
+            if (scope || retryJournalStored.current) await clearMarker(journal, pending.key);
+          });
           finish(check);
-        } catch { setError(new Error('Could not discard addition')); }
+        } catch { setError('本机记录暂时无法清除，请恢复浏览器存储后重试。'); }
         finally { setBusy(false); }
       }}>不用了</button>
     </> : `正在确认「${item.name}」有没有加上…`}
-    <ErrorNotice error={error} />
+    {typeof error === 'string' ? <p className="field-error" role="alert">{error}</p> : <ErrorNotice error={error} />}
   </div>;
 }
 
