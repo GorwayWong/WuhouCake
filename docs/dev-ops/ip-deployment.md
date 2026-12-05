@@ -27,7 +27,7 @@ docker inspect -f '{{range .Mounts}}{{if eq .Destination "/srv"}}{{.Source}}{{en
 
 应用使用 `prod` profile，保留 Secure Cookie 和 CSRF 校验。客户填单 origin 为 `https://47.106.168.39`。Caddy 配置 `default_sni`，兼容直接访问 IP 时不发送 SNI 的客户端；API 与前端同源，Caddy 根据事件流响应头即时转发 SSE。公网仅发布 80/443；后端 8080 绑定回环地址，数据库和 Redis 不发布宿主机端口。
 
-最近记录的服务器规格为 2 核、约 1.6 GiB 内存。仓库候选配置限制 app 为 640 MiB / 1.5 CPU / 160 PIDs，图片端为 320 MiB / 1 CPU / 64 PIDs，PostgreSQL、Redis 和网关分别为 256、96 和 64 MiB。发布前以实际服务器及其他容器占用复核容量。稳态内存上限合计 1,376 MiB，约占 1.6 GiB 的 84%。另运行 Certbot 时上限合计 1,568 MiB，执行续期前核对宿主机余量。PostgreSQL、Redis 参数与标准生产 Compose 一致。计算和边界见[本轮稳定性验收](../verification/2026-11-16-stability-followup.md)。
+最近记录的服务器规格为 2 核、约 1.6 GiB 内存。仓库候选配置限制 app 为 640 MiB / 1.5 CPU / 160 PIDs，图片端为 320 MiB / 1 CPU / 64 PIDs，PostgreSQL、Redis 和网关分别为 256、96 和 64 MiB。发布前以实际服务器及其他容器占用复核容量。稳态内存上限合计 1,376 MiB，约占 1.6 GiB 的 84%。另运行 Certbot 时上限合计 1,568 MiB，执行续期前核对宿主机余量。PostgreSQL、Redis 参数与标准生产 Compose 一致。配置校验和证书重载统一通过 [reload-ip-gateway.sh](compose/reload-ip-gateway.sh) 执行。脚本按当前网关容器选择镜像、只读挂载和回环管理接口，临时维护容器有独立的 96 MiB 上限。Certbot 退出后才启动维护容器。将该脚本与续期脚本一同安装到部署目录。计算和边界见[本轮稳定性验收](../verification/2026-11-16-stability-followup.md)。
 
 在部署目录的 `.env` 将 `COMPOSE_FILE` 设为当前环境唯一的文件清单。使用冒号分隔，从 `compose.yml` 开始，按顺序追加已启用的覆盖文件：
 
@@ -132,8 +132,7 @@ V40 在有效订单上建立取货日和出品时间索引。普通建索引会�
 2. 校验并加载规则，再用无凭据的探测请求确认响应为 503 且错误码为 `PACKAGE_MAINTENANCE`。新版页面遇到首次拦截时保留输入，提示稍后重试。之前丢过回执的操作继续用原请求键核对。仍在运行的旧页面沿用原有的结果核对流程。校验或加载失败时先恢复原配置、核对网关状态。静态页面和应用 readiness 仍用于发布基线探测。
 
    ```bash
-   docker compose exec -T gateway caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile &&
-     docker compose exec -T gateway caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+   ./reload-ip-gateway.sh
    site_ip=$(docker compose exec -T gateway printenv PUBLIC_IP)
    curl --noproxy '*' --connect-to "$site_ip:443:127.0.0.1:443" -i -X POST "https://$site_ip/api/order-packages/maintenance-probe/imports"
    ```

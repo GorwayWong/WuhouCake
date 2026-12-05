@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -44,6 +45,41 @@ def resolve(*files, development=False):
 
 
 class ResourceContract(unittest.TestCase):
+    def test_renew_retries_pending_reload_outside_serving_container(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for name in ("renew-ip-certificate.sh", "reload-ip-gateway.sh"):
+                shutil.copy2(COMPOSE / name, work / name)
+            pending = work / "letsencrypt/.caddy-reload-pending"
+            pending.parent.mkdir()
+            docker = work / "docker"
+            docker.write_text("""#!/bin/sh
+case "$1:$2" in
+  compose:run) exit 0 ;;
+  compose:ps) echo live-gateway ;;
+  inspect:--format) echo sha256:running-image ;;
+  exec:live-gateway) test "$3 $4" = 'printenv PUBLIC_IP' && echo 192.0.2.10 ;;
+  run:--rm) printf '%s\n' "$@" > maintenance-args; exit "$RELOAD_EXIT" ;;
+  *) exit 99 ;;
+esac
+""")
+            docker.chmod(0o755)
+            env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", RELOAD_EXIT="1")
+            renew = ["sh", str(work / "renew-ip-certificate.sh")]
+            subprocess.run(renew, cwd=work, env=env, check=True)
+            self.assertFalse((work / "maintenance-args").exists())
+            pending.touch()
+            self.assertNotEqual(0, subprocess.run(renew, cwd=work, env=env).returncode)
+            self.assertTrue(pending.exists())
+            subprocess.run(renew, cwd=work, env=dict(env, RELOAD_EXIT="0"), check=True)
+            self.assertFalse(pending.exists())
+            args = (work / "maintenance-args").read_text().splitlines()
+            self.assertEqual("container:live-gateway", args[args.index("--network") + 1])
+            self.assertEqual("live-gateway:ro", args[args.index("--volumes-from") + 1])
+            self.assertEqual("96m", args[args.index("--memory") + 1])
+            self.assertIn("sha256:running-image", args)
+            self.assertTrue(any("caddy reload --force" in arg for arg in args))
+
     def test_gateway_only_extends_package_multipart_body_deadline(self):
         caddyfile = (COMPOSE / "Caddyfile.ip").read_text()
         self.assertRegex(caddyfile, r"(?m)^\s*read_body 30s$")
