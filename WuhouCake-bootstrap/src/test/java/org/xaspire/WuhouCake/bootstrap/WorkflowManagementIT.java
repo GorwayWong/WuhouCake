@@ -398,7 +398,21 @@ class WorkflowManagementIT {
             var input = new LinkedHashMap<>(create(a.id)); input.put("orderingMethod", " " + method + " ");
             created.put(method, a.data("POST", "/api/orders", input));
         }
-        a.data("POST", "/api/orders", create(a.id));
+        var missing = a.data("POST", "/api/orders", create(a.id));
+        var all = admin.raw("GET", search("").replace("/api/admin/orders?", "/api/admin/orders/export?"), null);
+        assertEquals(200, all.statusCode());
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(all.body()))) {
+            var orders = book.getSheet("订单明细");
+            assertEquals("下单方式", orders.getRow(0).getCell(14).getStringCellValue());
+            assertEquals("A1:O7", orders.getCTWorksheet().getAutoFilter().getRef());
+            var methods = new HashMap<String, String>();
+            for (int i = 1; i <= orders.getLastRowNum(); i++) {
+                var row = orders.getRow(i);
+                methods.put(row.getCell(0).getStringCellValue(), row.getCell(14).getStringCellValue());
+            }
+            created.forEach((method, order) -> assertEquals(method, methods.get(order.path("orderNo").asText())));
+            assertEquals("", methods.get(missing.path("orderNo").asText()));
+        }
         for (String method : names) {
             String suffix = "&orderingMethod=" + java.net.URLEncoder.encode(" " + method + " ", java.nio.charset.StandardCharsets.UTF_8);
             var report = admin.data("GET", search(suffix), null);
@@ -750,7 +764,9 @@ class WorkflowManagementIT {
             assertEquals("A1:L3", details.getCTWorksheet().getAutoFilter().getRef());
             assertEquals("支付方式", orders.getRow(0).getCell(15).toString());
             assertEquals("未付", orders.getRow(1).getCell(15).toString());
-            assertEquals("A1:P2", orders.getCTWorksheet().getAutoFilter().getRef());
+            assertEquals("下单方式", orders.getRow(0).getCell(16).getStringCellValue());
+            assertEquals("", orders.getRow(1).getCell(16).getStringCellValue());
+            assertEquals("A1:Q2", orders.getCTWorksheet().getAutoFilter().getRef());
             var sizeQuantities = new HashMap<String, Double>();
             for (int i = 1; i <= 2; i++) {
                 var group = sizes.getRow(i);

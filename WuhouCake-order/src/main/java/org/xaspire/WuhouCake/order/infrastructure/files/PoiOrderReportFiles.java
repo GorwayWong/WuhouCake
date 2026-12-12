@@ -88,6 +88,11 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
             paymentHeading.setCellValue("支付方式");
             paymentHeading.setCellStyle(header);
             sheet.setColumnWidth(paymentColumn, 64 * 256);
+            int orderingColumn = paymentColumn + 1;
+            var orderingHeading = sheet.getRow(0).createCell(orderingColumn);
+            orderingHeading.setCellValue("下单方式");
+            orderingHeading.setCellStyle(header);
+            sheet.setColumnWidth(orderingColumn, 24 * 256);
             for (var r : rows) {
                 checkDeadline.run();
                 var detail = rowWithLongText(sheet, 12, r.orderNo(), r.receiveDate(), OrderExportStatus.order(r.status(), r.fulfillmentType()), label(r.paymentStatus()), r.customerName(), r.phone(), r.employeeNumber(),
@@ -95,6 +100,7 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
                     r.matchingQuantity(), r.cakeQuantity(), r.products());
                 List<String> methods = r.channels().isEmpty() ? List.of() : Arrays.asList(r.channels().split(","));
                 detail.createCell(paymentColumn).setCellValue(PoiOrderExportFiles.paymentMethodsLabel(methods, r.paymentMethod(), r.paymentStatus()));
+                detail.createCell(orderingColumn).setCellValue(r.orderingMethod() == null ? "" : r.orderingMethod().strip());
             }
             var productSheet = book.createSheet("商品明细");
             int productColumns = longTextHeading(productSheet, header, "尺寸原值",
@@ -110,7 +116,7 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
             summary.setColumnWidth(1, 24 * 256);
             filter(sizeSheet, sizeColumns);
             filter(employeeSheet, 10);
-            filter(sheet, paymentColumn + 1);
+            filter(sheet, orderingColumn + 1);
             filter(productSheet, productColumns);
             productSheet.setColumnWidth(SPEC_COLUMN, 52 * 256);
             book.write(new PoiOrderExportFiles.BoundedOutputStream(output, REPORT_XLSX_BYTES, checkDeadline));
