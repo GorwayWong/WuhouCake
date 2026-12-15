@@ -343,22 +343,91 @@ for (const scenario of ['第二行核款', '末页核款', '未填写金额', '�
   });
 }
 
-test('手机已付款明细可从付款状态进入订单详情并返回原列表', async () => {
+test('手机已付款明细可从付款方式或付款状态进入订单详情并返回原列表', async () => {
   const { context, page } = await createOrderFixture(browser, base);
   const date = '2026-12-02';
   try {
     await context.route('**/workbench/payment-orders?**', route => route.fulfill({ json: { success: true,
       data: { page: 1, total: 1, orders: [{ orderId, orderNo: 'A001', calendarDate: date,
-        paymentStatus: 'PAID', amountCents: '18800', status: 'COMPLETED' }] } } }));
+        paymentStatus: 'PAID', memberPhone: '13800000000', paymentMethods: ['MEMBER_CARD', 'CASH'], amountCents: '18800', status: 'COMPLETED' }] } } }));
     for (const kind of ['SHIPPING_PAID', 'RECEIPT']) {
+      const name = kind === 'RECEIPT' ? '扣卡、现金，查看订单 A001' : '已付款，查看订单 A001';
       await page.goto(`${base}/#/payment-orders?date=${date}&kind=${kind}`);
-      await page.getByRole('link', { name: '已付款，查看订单 A001' }).click();
+      await page.getByRole('link', { name }).waitFor();
+      assert.equal(await page.getByRole('button', { name: '导出全部 Excel' }).count(), 0);
+      if (kind === 'RECEIPT') {
+        assert.deepEqual(await page.locator('.management-table th').allTextContents(),
+          ['订单号', '订单名称', '付款时间', '客户取货日期', '会员号', '订单总金额', '付款方式', '订单状态']);
+        await page.getByText('13800000000').waitFor();
+      }
+      await page.getByRole('link', { name }).click();
       assert.equal(new URL(page.url()).hash.split('?')[0], '#/orders/' + orderId);
       await page.getByRole('link', { name: '返回付款订单列表' }).first().click();
-      await page.getByRole('link', { name: '已付款，查看订单 A001' }).waitFor();
+      await page.getByRole('link', { name }).waitFor();
       assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('kind'), kind);
     }
   } finally { await context.close(); }
+});
+
+test('当日已付款和未付款按所选日期导出全部页', async () => {
+  const { context, page, model } = await createOrderFixture(browser, base);
+  const date = '2026-12-02';
+  try {
+    model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_EXPORT');
+    await context.route('**/workbench/payment-orders?**', route => route.fulfill({ json: { success: true,
+      data: { page: 2, total: 11, orders: [{ orderId, orderNo: 'A011', calendarDate: date,
+        paymentStatus: new URL(route.request().url()).searchParams.get('kind') === 'RECEIPT' ? 'PAID' : 'UNPAID',
+        amountCents: '18800', status: 'COMPLETED' }] } } }));
+    await context.route('**/workbench/payment-orders/export?**', route => route.fulfill({
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'test' }));
+    for (const [kind, title] of [['RECEIPT', '当日付款订单'], ['SHIPPING_UNPAID', '当天出货未付款订单']]) {
+      await page.goto(`${base}/#/payment-orders?date=${date}&kind=${kind}&page=2`);
+      await page.reload();
+      await page.getByRole('heading', { name: new RegExp(title) }).waitFor();
+      const [download, request] = await Promise.all([page.waitForEvent('download'),
+        page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/payment-orders/export')),
+        page.getByRole('button', { name: '导出全部 Excel' }).click()]);
+      assert.deepEqual(Object.fromEntries(new URL(request.url()).searchParams), { date, kind });
+      assert.equal(download.suggestedFilename(), `${title}-${date}.xlsx`);
+    }
+  } finally { await context.close(); }
+});
+
+test('付款明细翻页加载时继续下载，且不能重复提交', async () => {
+  const { context, page, model } = await createOrderFixture(browser, base);
+  const date = '2026-12-02';
+  const releaseExport = Promise.withResolvers(), releasePage = Promise.withResolvers();
+  try {
+    model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_EXPORT');
+    await context.route('**/workbench/payment-orders?**', async route => {
+      const pageNumber = Number(new URL(route.request().url()).searchParams.get('page'));
+      if (pageNumber === 2) await releasePage.promise;
+      await route.fulfill({ json: { success: true, data: { page: pageNumber, total: 11,
+        orders: [{ orderId, orderNo: 'A00' + pageNumber, calendarDate: date,
+          paymentStatus: 'PAID', amountCents: '18800', status: 'COMPLETED' }] } } });
+    });
+    await context.route('**/workbench/payment-orders/export?**', async route => {
+      await releaseExport.promise;
+      await route.fulfill({ contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'test' });
+    });
+    await page.goto(`${base}/#/payment-orders?date=${date}&kind=RECEIPT`);
+    await page.reload();
+    const started = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/payment-orders/export'));
+    await page.getByRole('button', { name: '导出全部 Excel' }).click();
+    await started;
+    const next = page.waitForRequest(req => new URL(req.url()).searchParams.get('page') === '2');
+    await page.getByRole('link', { name: '下一页' }).click();
+    await next;
+    const busy = page.getByRole('button', { name: '正在生成…' });
+    assert.equal(await busy.isDisabled(), true);
+    releasePage.resolve();
+    await page.getByText('A002', { exact: true }).waitFor();
+    assert.equal(await busy.isDisabled(), true);
+    const download = page.waitForEvent('download');
+    releaseExport.resolve();
+    assert.equal((await download).suggestedFilename(), `当日付款订单-${date}.xlsx`);
+    await page.getByRole('button', { name: '导出全部 Excel' }).waitFor();
+  } finally { releaseExport.resolve(); releasePage.resolve(); await context.close(); }
 });
 
 test('周历提前付款归付款日，未付款归出货日，两个明细跟随所选日', async () => {

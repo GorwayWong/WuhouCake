@@ -19,6 +19,10 @@ test('管理筛选双列布局、组合查询、导出、分页和详情返回�
         exports.push({ url: url.toString(), body: request.postDataJSON() });
         return route.fulfill({ contentType: url.pathname.endsWith('/zip') ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'synthetic download' });
       }
+      if (url.pathname.endsWith('/review')) {
+        assert.equal(url.searchParams.get('issue'), 'COMPLETED_UNPAID');
+        return route.fulfill({ json: { success: true, data: { total: 1, items: [{ orderId, orderNo: 'REVIEW-1', receiveDate: '2026-11-05' }] } } });
+      }
       calls.push(url.searchParams);
       return route.fulfill({ json: { success: true, data: { items: [{ orderId, orderNo: 'TEST-IMAGE', receiveDate: '2026-11-05',
         status: 'CAKE_BASE', paymentStatus: 'UNPAID', customerName: '合成客户', phone: '13800000000',
@@ -28,6 +32,17 @@ test('管理筛选双列布局、组合查询、导出、分页和详情返回�
         sizes: [], employees: [], page: Number(url.searchParams.get('page') || 1), size: 10 } } });
     });
     await page.goto(base + '/#/admin/orders'); await page.reload();
+    const sizes = page.locator('#cake-size-report');
+    await sizes.waitFor();
+    await page.locator('[aria-controls="cake-size-report"]').click();
+    assert.equal(await sizes.isVisible(), false);
+    await page.getByRole('heading', { name: '订单明细', exact: true }).waitFor();
+    await page.locator('[aria-controls="cake-size-report"]').click();
+    assert.equal(await sizes.isVisible(), true);
+    const review = page.getByRole('button', { name: '经营异常核对' });
+    await review.click();
+    await page.getByRole('link', { name: /REVIEW-1/ }).waitFor();
+    await review.click();
     await page.getByRole('button', { name: '展开筛选条件' }).click();
     const filters = page.locator('.management-filters');
     const product = filters.getByRole('textbox', { name: '商品名称', exact: true });

@@ -7,6 +7,7 @@ import org.xaspire.WuhouCake.order.infrastructure.persistence.mapper.OrderManage
 public final class PostgresOrderManagementQueries implements OrderManagementQueries {
     private final OrderManagementMapper mapper;
     public PostgresOrderManagementQueries(OrderManagementMapper mapper) { this.mapper = mapper; }
+    @Override public List<ReviewRow> review(String issue, long offset) { return mapper.review(issue, offset); }
     @Override public List<Row> search(Filter filter, int limit, long offset) { return mapper.search(filter, limit, offset); }
     @Override public Totals totals(Filter filter) { return mapper.totals(filter); }
     @Override public long count(Filter filter) { return mapper.count(filter); }

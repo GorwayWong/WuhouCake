@@ -17,7 +17,13 @@ public final class SecurityErrors implements AuthenticationEntryPoint, AccessDen
         boolean unavailable = failure instanceof OAuth2AuthenticationException oauth && "temporarily_unavailable".equals(oauth.getError().getErrorCode());
         write(response, unavailable ? 503 : 401, unavailable ? "SERVICE_UNAVAILABLE" : "AUTHENTICATION_FAILED");
     }
-    @Override public void handle(HttpServletRequest request, HttpServletResponse response, AccessDeniedException failure) throws IOException { write(response, 403, "FORBIDDEN"); }
+    @Override public void handle(HttpServletRequest request, HttpServletResponse response, AccessDeniedException failure) throws IOException {
+        if ("/api/auth/login".equals(request.getRequestURI()) || "/api/auth/refresh".equals(request.getRequestURI())) {
+            org.slf4j.LoggerFactory.getLogger(SecurityErrors.class).warn("auth_request_denied path={} type={} requestId={}",
+                    request.getRequestURI(), failure.getClass().getSimpleName(), request.getAttribute("wuhoucake.requestId"));
+        }
+        write(response, 403, "FORBIDDEN");
+    }
     public void write(HttpServletResponse response, int status, String code) throws IOException {
         response.setStatus(status); response.setContentType("application/json"); response.setCharacterEncoding("UTF-8");
         response.setHeader("Cache-Control", "no-store");

@@ -4,6 +4,14 @@ import { time } from './dates';
 import { ErrorNotice, Loading } from './ui';
 
 const alerts = {
+  PROBE_STALE: '缺少有效的近期运行检查，请核对主机定时任务。',
+  SERVICE_DOWN: '容器缺失、健康检查未通过或容器状态不可读取。',
+  SITE_DOWN: '本机 HTTPS 首页或证书校验失败，请检查网关。',
+  TLS_EXPIRING: '在用证书有效期不足 48 小时，请核对续期与重载。',
+  METRICS_DOWN: '无法采集应用运行指标。',
+  WRITE_ERRORS: '近期多次写入失败，请先核实订单回执，避免重复提交。',
+  STREAM_LIMIT: '实时推送连接拒绝较多，请检查多设备登录和连接数。',
+  LOGIN_LIMIT: '近期频繁触发登录限流，请核对登录审计。',
   DISK_LOW: '磁盘余量不足。请核对备份和发布目录占用。',
   DAILY_FAILED: '日常备份失败或长时间未完成。请查看服务器备份日志并补跑。',
   DAILY_OVERDUE: '日常备份已逾期。请检查定时任务并补跑。',

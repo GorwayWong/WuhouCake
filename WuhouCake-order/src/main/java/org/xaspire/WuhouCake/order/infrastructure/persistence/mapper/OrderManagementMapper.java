@@ -7,6 +7,20 @@ import org.apache.ibatis.annotations.*;
 import org.xaspire.WuhouCake.order.domain.port.OrderManagementQueries.*;
 
 public interface OrderManagementMapper {
+    @Select("<script>WITH matching AS (SELECT o.id::text AS order_id, o.order_no, " + ORDER_PICKUP_DATE + " AS receive_date"
+            + " FROM cake_order o WHERE o.deleted_at IS NULL AND <choose>"
+            + "<when test=\"issue == 'COMPLETED_UNPAID'\">o.status='COMPLETED' AND o.payment_status='UNPAID'</when>"
+            + "<when test=\"issue == 'MISSING_AMOUNT'\">o.status='COMPLETED' AND o.total_amount_cents IS NULL</when>"
+            + "<when test=\"issue == 'CANCELLED_PAID'\">o.status='CANCELLED' AND o.payment_status='PAID'</when>"
+            + "<when test=\"issue == 'OVERDUE_UNPAID'\">o.status='COMPLETED' AND o.payment_status='UNPAID' AND "
+            + ORDER_PICKUP_DATE + " &lt; (now() AT TIME ZONE 'Asia/Shanghai')::date - 7</when>"
+            + "<when test=\"issue == 'EARLY_DATE'\">" + ORDER_PICKUP_DATE + " &lt; (o.created_at AT TIME ZONE 'Asia/Shanghai')::date</when>"
+            + "<otherwise>FALSE</otherwise></choose>)"
+            + " SELECT p.order_id,p.order_no,p.receive_date,t.total FROM (SELECT count(*) AS total FROM matching) t"
+            + " LEFT JOIN (SELECT * FROM matching ORDER BY receive_date,order_id LIMIT 20 OFFSET #{offset}) p ON TRUE"
+            + " ORDER BY p.receive_date,p.order_id</script>")
+    List<ReviewRow> review(@Param("issue") String issue, @Param("offset") long offset);
+
     String ITEM_MATCH = "<if test='filter.size != null'> AND upper(i.product_type)='CAKE' AND cake_size_text(i.attributes)=#{filter.size}</if>"
             + "<if test='filter.productName != null'> AND position(#{filter.productName} IN i.name)&gt;0</if>";
     String AMOUNTS = "COALESCE(sum(o.total_amount_cents),0)::text AS total_amount_cents,"

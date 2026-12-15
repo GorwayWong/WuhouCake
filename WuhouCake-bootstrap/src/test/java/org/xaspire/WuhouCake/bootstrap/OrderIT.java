@@ -1647,6 +1647,47 @@ class OrderIT {
         assertEquals("18014398509481982", summary.at("/unpaid/amountCents").asText());
     }
 
+    @Test void paymentExportsIncludeAllPagesAndRespectDifferentBusinessDates() throws Exception {
+        var staff = staff();
+        for (int i = 0; i < 11; i++) createOn(staff, "2026-11-01", "09:00", "PICKUP");
+        jdbc.update("UPDATE cake_order SET payment_status='PAID', paid_at='2026-10-22T16:00:00Z', total_amount_cents=12345,"
+                + " member_phone='13800000000', payment_methods=ARRAY['MEMBER_CARD','CASH']");
+        createOn(staff, "2026-10-23", "09:00", "PICKUP");
+        jdbc.update("UPDATE cake_order SET status='CANCELLED', payment_methods='{}', payment_method='CASH' "
+                + "WHERE order_no=(SELECT max(order_no) FROM cake_order WHERE payment_status='PAID')");
+        var cancelled = createOn(staff, "2026-10-23", "09:00", "PICKUP").path("orderId").asText();
+        jdbc.update("UPDATE cake_order SET status='CANCELLED' WHERE id=?::uuid", cancelled);
+        String path = "/api/orders/workbench/payment-orders";
+        String params = "?date=2026-10-23&kind=";
+        var paid = query(staff, path + params + "RECEIPT");
+        assertEquals("13800000000", paid.at("/orders/0/memberPhone").asText());
+        assertEquals("CASH", paid.at("/orders/0/paymentMethods/1").asText());
+        for (String kind : List.of("RECEIPT", "SHIPPING_UNPAID")) {
+            var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path + "/export" + params + kind))
+                    .header("Authorization", "Bearer " + staff.token).GET().build();
+            var result = staff.client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, result.statusCode());
+            try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new ByteArrayInputStream(result.body()))) {
+                var sheet = book.getSheetAt(0);
+                var first = sheet.getRow(1);
+                if ("RECEIPT".equals(kind)) {
+                    assertEquals(11, sheet.getLastRowNum());
+                    assertEquals("现金", sheet.getRow(11).getCell(6).getStringCellValue());
+                    assertEquals("已取消", sheet.getRow(11).getCell(7).getStringCellValue());
+                    assertEquals(paid.at("/orders/0/orderNo").asText(), first.getCell(0).getStringCellValue());
+                    assertEquals("2026-10-23 00:00:00", first.getCell(2).getStringCellValue());
+                    assertEquals("13800000000", first.getCell(4).getStringCellValue());
+                    assertEquals(123.45, first.getCell(5).getNumericCellValue());
+                    assertEquals("扣卡、现金", first.getCell(6).getStringCellValue());
+                } else {
+                    assertEquals(1, sheet.getLastRowNum());
+                    assertEquals("未付款", first.getCell(6).getStringCellValue());
+                }
+            }
+        }
+        assertEquals(400, staff.request("GET", path + "/export" + params + "INVALID", null).status);
+    }
+
     @Test void paymentPagesIncludeFutureShippingAndClampAfterPaymentCorrections() throws Exception {
         var staff = staff();
         var ids = new ArrayList<String>();

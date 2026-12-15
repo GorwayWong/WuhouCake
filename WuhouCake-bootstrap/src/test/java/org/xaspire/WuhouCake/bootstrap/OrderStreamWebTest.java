@@ -76,6 +76,19 @@ class OrderStreamWebTest {
         when(identity.authenticate(accountId, sessionId, 0)).thenReturn(account(true));
         mvc.perform(get("/api/orders/stream").header("Authorization", "Bearer valid")).andExpect(status().isForbidden());
     }
+    @Test void accountLimitUses429AndReleasesSlotsOnDisconnect() throws Exception {
+        var requests = new ArrayList<org.springframework.test.web.servlet.MvcResult>();
+        try {
+            for (int n = 0; n < 6; n++)
+                requests.add(mvc.perform(get("/api/orders/stream").header("Authorization", "Bearer valid"))
+                        .andExpect(request().asyncStarted()).andReturn());
+            mvc.perform(get("/api/orders/stream").header("Authorization", "Bearer valid"))
+                    .andExpect(status().isTooManyRequests()).andExpect(header().string("Retry-After", "15"));
+        } finally {
+            for (var result : requests) result.getRequest().getAsyncContext().complete();
+        }
+        assertEquals(0, streams.connectionCount());
+    }
     @Test void authenticatedStreamUsesSseAndOnlyExposesChangeIdentity() throws Exception {
         var result = mvc.perform(get("/api/orders/stream").header("Authorization", "Bearer valid").accept("text/event-stream"))
                 .andExpect(status().isOk()).andExpect(request().asyncStarted()).andExpect(content().contentTypeCompatibleWith("text/event-stream"))
@@ -234,9 +247,13 @@ class OrderStreamWebTest {
         var date = LocalDate.of(2026, 10, 23);
         when(queries.paymentOrders(date, "RECEIPT", 1)).thenReturn(new OrderQueryViews.PaymentOrders(date, "RECEIPT", 1, 1,
                 List.of(new OrderQueryViews.PaymentOrder(UUID.randomUUID(), "TEST001", Instant.now(), date,
-                        Instant.now(), "12345", "PAID", "CANCELLED", null, "DELIVERY", "蛋糕"))));
+                        Instant.now(), "12345", "PAID", "CANCELLED", null, "DELIVERY", "蛋糕", "13800000000", List.of("CASH")))));
+        mvc.perform(get("/api/orders/workbench/payment-orders/export?date=2026-10-23&kind=RECEIPT")
+                .header("Authorization", "Bearer valid")).andExpect(status().isForbidden());
         mvc.perform(get(path).header("Authorization", "Bearer valid")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.orders[0].createdAt").isEmpty())
+                .andExpect(jsonPath("$.data.orders[0].memberPhone").isEmpty())
+                .andExpect(jsonPath("$.data.orders[0].paymentMethods[0]").value("CASH"))
                 .andExpect(jsonPath("$.data.orders[0].fulfillmentType").value("DELIVERY"))
                 .andExpect(jsonPath("$.data.orders[0].amountCents").value("12345"))
                 .andExpect(jsonPath("$.data.orders[0].paidAt").isNotEmpty());

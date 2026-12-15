@@ -16,12 +16,22 @@ import org.xaspire.WuhouCake.identity.api.facade.IdentityFacade.CredentialsRevok
 
 public final class OrderStreams implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(OrderStreams.class);
-    private static final Duration MAX_LIFETIME = Duration.ofMinutes(5);
+    private static final Duration MAX_LIFETIME = Duration.ofMinutes(10);
     public static final int MAX_CONNECTIONS = 24;
-    private static final int MAX_CONNECTIONS_PER_ACCOUNT = 3;
+    private static final int MAX_CONNECTIONS_PER_ACCOUNT = 6;
     private static final int MAX_PENDING = 64;
     private final Object membership = new Object();
-    private final LongAdder rejected = new LongAdder();
+    public enum Rejection { ACCOUNT_LIMIT, GLOBAL_LIMIT, SHUTDOWN }
+    public static final class CapacityException extends RejectedExecutionException {
+        final Rejection reason;
+        CapacityException(Rejection reason) { super(reason.name()); this.reason = reason; }
+    }
+    private final java.util.concurrent.atomic.AtomicLongArray rejections =
+            new java.util.concurrent.atomic.AtomicLongArray(Rejection.values().length);
+    public enum End { COMPLETION, EXPIRED, AUTHORIZATION, SEND_FAILURE, OVERFLOW, SHUTDOWN }
+    private final java.util.concurrent.atomic.AtomicLongArray endings =
+            new java.util.concurrent.atomic.AtomicLongArray(End.values().length);
+    private final LongAdder lifetimeMillis = new LongAdder();
     private final LongAdder sendFailures = new LongAdder();
     private final LongAdder overflows = new LongAdder();
     private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
@@ -40,7 +50,14 @@ public final class OrderStreams implements AutoCloseable {
         heartbeat = scheduler.scheduleWithFixedDelay(this::heartbeat, 15, 15, TimeUnit.SECONDS);
     }
     public int connectionCount() { return connections.size(); }
-    public long rejectedCount() { return rejected.sum(); }
+    public long rejectedCount() { return Arrays.stream(Rejection.values()).mapToLong(this::rejectedCount).sum(); }
+    public long rejectedCount(Rejection reason) { return rejections.get(reason.ordinal()); }
+    public long endedCount(End reason) { return endings.get(reason.ordinal()); }
+    public double lifetimeSeconds() { return lifetimeMillis.sum() / 1000.0; }
+    private CapacityException reject(Rejection reason) {
+        rejections.incrementAndGet(reason.ordinal());
+        return new CapacityException(reason);
+    }
     public long sendFailureCount() { return sendFailures.sum(); }
     public long overflowCount() { return overflows.sum(); }
 
@@ -52,15 +69,14 @@ public final class OrderStreams implements AutoCloseable {
         if (timeout < 1) throw new IllegalArgumentException("Expired token");
         Connection connection;
         synchronized (membership) {
-            if (closed || connections.size() >= MAX_CONNECTIONS
-                    || connections.stream().filter(current -> current.accountId.equals(accountId)).count() >= MAX_CONNECTIONS_PER_ACCOUNT) {
-                rejected.increment();
-                throw new RejectedExecutionException("Order stream capacity unavailable");
-            }
+            if (closed) throw reject(Rejection.SHUTDOWN);
+            if (connections.size() >= MAX_CONNECTIONS) throw reject(Rejection.GLOBAL_LIMIT);
+            if (connections.stream().filter(current -> current.accountId.equals(accountId)).count() >= MAX_CONNECTIONS_PER_ACCOUNT)
+                throw reject(Rejection.ACCOUNT_LIMIT);
             connection = new Connection(emitters.apply(timeout), deadline, Objects.requireNonNull(accountId),
                     credentialVersion, Objects.requireNonNull(authorized));
-            connection.emitter.onCompletion(() -> connection.close(false));
-            connection.emitter.onTimeout(() -> connection.close(true));
+            connection.emitter.onCompletion(() -> connection.close(false, End.COMPLETION));
+            connection.emitter.onTimeout(() -> connection.close(true, End.EXPIRED));
             connection.emitter.onError(failure -> connection.sendFailed(false));
             // Establish the ready event before any queued change can be sent.
             connection.sending = true;
@@ -69,18 +85,20 @@ public final class OrderStreams implements AutoCloseable {
         try {
             synchronized (connection.delivery) {
                 if (!connection.authorized()) throw new IllegalArgumentException("Inactive session");
-                connection.emitter.send(SseEmitter.event().name("ready").data(Map.of()));
+                if (!connection.deliver(SseEmitter.event().name("ready").data(Map.of())))
+                    throw new RejectedExecutionException("Stream closed during registration");
             }
             long remaining = Math.max(0, Duration.between(clock.instant(), deadline).toNanos());
-            connection.expire(scheduler.schedule(() -> { connection.close(true); }, remaining, TimeUnit.NANOSECONDS));
+            connection.expire(scheduler.schedule(() -> { connection.close(true, End.EXPIRED); }, remaining, TimeUnit.NANOSECONDS));
             connection.startPending();
         } catch (RejectedExecutionException failure) {
-            connection.close(true); throw failure;
+            connection.close(true, End.SHUTDOWN); throw failure;
         } catch (IllegalArgumentException failure) {
-            connection.close(true); throw failure;
+            connection.close(true, End.AUTHORIZATION); throw failure;
         } catch (IOException | RuntimeException failure) {
             connection.sendFailed(true);
             LOG.debug("order_stream_open_failed failureType={}", failure.getClass().getSimpleName());
+            throw new RejectedExecutionException("Order stream unavailable", failure);
         }
         return connection.emitter;
     }
@@ -111,10 +129,11 @@ public final class OrderStreams implements AutoCloseable {
             closed = true;
         }
         heartbeat.cancel(false);
-        for (var connection : connections) connection.close(true);
+        for (var connection : connections) connection.close(true, End.SHUTDOWN);
     }
 
     private final class Connection {
+        private final long started = System.nanoTime();
         private final SseEmitter emitter;
         private final Instant deadline;
         private final UUID accountId;
@@ -134,7 +153,7 @@ public final class OrderStreams implements AutoCloseable {
         }
         private boolean authorized() {
             if (closed || !clock.instant().isBefore(deadline)) return false;
-            try { return authorized.getAsBoolean() && !closed; }
+            try { return authorized.getAsBoolean() && !closed && clock.instant().isBefore(deadline); }
             catch (RuntimeException failure) {
                 LOG.warn("order_stream_authentication_failed failureType={}", failure.getClass().getSimpleName()); return false;
             }
@@ -154,7 +173,7 @@ public final class OrderStreams implements AutoCloseable {
             }
             if (overflow) {
                 overflows.increment();
-                close(true);
+                close(true, End.OVERFLOW);
                 return;
             }
             if (start) dispatch();
@@ -183,34 +202,44 @@ public final class OrderStreams implements AutoCloseable {
                     if (event == null) { sending = false; return; }
                 }
                 synchronized (delivery) {
-                    if (!authorized()) { close(true); return; }
-                    synchronized (this) {
-                        if (closed) return;
-                        delivering = true;
-                    }
-                    try { emitter.send(event); }
-                    catch (IOException failure) {
+                    if (!authorized()) { close(true, clock.instant().isBefore(deadline) ? End.AUTHORIZATION : End.EXPIRED); return; }
+                    try {
+                        if (!deliver(event)) { close(true, End.EXPIRED); return; }
+                    } catch (IOException failure) {
                         // The servlet container completes an emitter after a write I/O failure.
                         sendFailed(false);
                         return;
                     } catch (RuntimeException failure) {
                         sendFailed(true);
                         return;
-                    } finally {
-                        boolean finish;
-                        synchronized (this) {
-                            delivering = false;
-                            finish = completeAfterDelivery;
-                        }
-                        if (finish) complete();
                     }
                 }
             }
         }
-        private boolean invalidate() {
+        // ready 和后续消息共用写入屏障，避免超时、关闭或队列溢出时并发 complete。
+        private boolean deliver(SseEmitter.SseEventBuilder event) throws IOException {
+            synchronized (this) {
+                if (closed || !clock.instant().isBefore(deadline)) return false;
+                delivering = true;
+            }
+            try {
+                emitter.send(event);
+                return !closed;
+            } finally {
+                boolean finish;
+                synchronized (this) {
+                    delivering = false;
+                    finish = completeAfterDelivery;
+                }
+                if (finish) complete();
+            }
+        }
+        private boolean invalidate(End reason) {
             synchronized (this) {
                 if (closed) return false;
                 closed = true; pending.clear(); connections.remove(this);
+                endings.incrementAndGet(reason.ordinal());
+                lifetimeMillis.add(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
                 if (expiry != null) expiry.cancel(false);
                 return true;
             }
@@ -220,19 +249,19 @@ public final class OrderStreams implements AutoCloseable {
             catch (RuntimeException failure) { LOG.debug("order_stream_close_failed failureType={}", failure.getClass().getSimpleName()); }
         }
         private void revoke() {
-            boolean removed = invalidate();
+            boolean removed = invalidate(End.AUTHORIZATION);
             // Revocation waits for an in-flight write; ordinary queue cleanup must not wait on this barrier.
             synchronized (delivery) {
                 if (removed) complete();
             }
         }
         private void sendFailed(boolean complete) {
-            if (close(complete)) sendFailures.increment();
+            if (close(complete, End.SEND_FAILURE)) sendFailures.increment();
         }
 
-        private boolean close(boolean complete) {
+        private boolean close(boolean complete, End reason) {
             synchronized (this) {
-                if (!invalidate()) return false;
+                if (!invalidate(reason)) return false;
                 if (complete && delivering) {
                     // Spring's emitter completion takes the same write lock as send.
                     completeAfterDelivery = true;

@@ -16,7 +16,9 @@ public final class OrderViewAccess {
                         access.allows(ORDER_BUSINESS_DETAILS_READ) ? row.createdAt() : null, row.calendarDate(),
                         access.allows(ORDER_AMOUNT_READ) ? row.paidAt() : null,
                         access.allows(ORDER_AMOUNT_READ) ? row.amountCents() : null,
-                        access.allows(ORDER_AMOUNT_READ) ? row.paymentStatus() : null, row.status(), row.currentStageCode(), row.fulfillmentType(), row.orderName())).toList());
+                        access.allows(ORDER_AMOUNT_READ) ? row.paymentStatus() : null, row.status(), row.currentStageCode(), row.fulfillmentType(), row.orderName(),
+                        "RECEIPT".equals(source.kind()) && access.allows(ORDER_CUSTOMER_READ) ? row.memberPhone() : null,
+                        "RECEIPT".equals(source.kind()) && access.allows(ORDER_AMOUNT_READ) ? row.paymentMethods() : null)).toList());
     }
 
     public static OrderViews.Detail detail(OrderViews.Detail source, EmployeeAccess access) {

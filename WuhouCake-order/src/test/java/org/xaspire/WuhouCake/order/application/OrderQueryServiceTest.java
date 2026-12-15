@@ -15,7 +15,7 @@ import static org.mockito.Mockito.*;
 
 class OrderQueryServiceTest {
     private final OrderQueries queries = mock(OrderQueries.class);
-    private final OrderQueryService service = new OrderQueryService(queries, java.time.Clock.systemUTC());
+    private final OrderQueryService service = new OrderQueryService(queries, java.time.Clock.systemUTC(), mock(org.xaspire.WuhouCake.order.domain.port.OrderReportFiles.class));
     @Test void productionSummaryUsesShanghaiBoundariesAndFillsZeroDays() {
         var from = LocalDate.of(2026, 10, 31);
         var to = LocalDate.of(2026, 11, 2);
@@ -71,11 +71,11 @@ class OrderQueryServiceTest {
         assertThrows(OrderFailure.class, () -> service.paymentOrders(date, "RECEIPT", 0));
         verifyNoInteractions(queries);
         when(queries.paymentOrderCount(date, "RECEIPT", from, to)).thenReturn(11L);
-        when(queries.paymentOrders(date, "RECEIPT", from, to, 10L)).thenReturn(List.of());
+        when(queries.paymentOrders(date, "RECEIPT", from, to, 10, 10L)).thenReturn(List.of());
         var result = service.paymentOrders(date, "RECEIPT", 5);
         assertEquals(2, result.page());
         assertEquals(11, result.total());
-        verify(queries).paymentOrders(date, "RECEIPT", from, to, 10L);
+        verify(queries).paymentOrders(date, "RECEIPT", from, to, 10, 10L);
     }
 
     @Test void paymentSummaryIsADateOnlyAggregateAndKeepsExactAmountsAndMissingCounts() {

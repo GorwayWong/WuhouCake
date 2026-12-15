@@ -59,6 +59,19 @@ docker compose exec -T -u postgres postgres psql -XAt -U wuhou -d wuhou \
 
 正式发布前，将候选镜像加载到本机，把候选静态产物放在新的绝对发布目录下的 `dist/`。保留当前运行版的 `.env`、镜像和发布目录。脚本先核对当前容器及数据库，探测当前 HTTPS 产物，再生成已验证的发布前备份。随后先切换应用和图片端并验证应用 readiness，再切换网关，验证 HTTPS 首页、入口脚本和样式的内容。检查使用公网 IP 的 HTTPS 证书和宿主机信任链。通过后原子登记候选镜像 ID 和目录，结果写入 `maintenance/release-last.json`。
 
+### V48 提醒清理索引
+
+首次从 V47 升级时，Flyway 在 `order_inbox` 上创建 [按写入时间排序的索引](../../WuhouCake-order/src/main/resources/db/migration/V48__order_inbox_expiry.sql)。建索引期间该表的写入会等待，安排在低峰期发布，先确认发布前备份成功。新旧镜像的迁移文件不同，`--rollback-safe` 不能自动回退到 V47。若发布失败，保留发布记录，按下文的失败恢复流程处理，优先使用包含 V48 的修复镜像前滚。
+
+发布后核对索引可用，再确认 [运行探测](monitoring/README.md) 已随备份脚本更新。每次读取服务器情况都会检查探测时间，首轮采样前可能显示 `PROBE_STALE`。
+
+```sh
+docker compose exec -T -u postgres postgres psql -XAt -U wuhou -d wuhou \
+  -c "SELECT indisvalid FROM pg_index WHERE indexrelid = 'public.order_inbox_expiry'::regclass"
+```
+
+预期返回 `t`。
+
 ### 员工建单协议升级
 
 员工手工建单 `POST /api/orders` 需要 `X-Wuhou-Order-Submission: 3`。旧页面的有效建单请求返回 `503 ORDER_CREATE_CLIENT_UPDATE_REQUIRED`，此前的待确认记录可刷新后按原幂等键恢复。直接调用接口的脚本也需发送该请求头。
@@ -181,3 +194,9 @@ docker compose run --rm -T certbot renew --dry-run --no-random-sleep-on-renew
 ```
 
 请由运维方妥善保管 `letsencrypt/`、`keys/`、`.env`、数据库卷和备份文件。
+
+## 单机 SSH 防护
+
+生产机保留原有 SSH 密钥和密码登录。UFW 入站默认拒绝，放行 TCP 22、80、443。Docker 发布端口要单独核对，业务应用只绑定回环，数据库和 Redis 不发布端口。Fail2ban 使用 systemd 日志，配置文件为 `/etc/fail2ban/jail.d/90-wuhou.local`。SSH 同一来源 600 秒内计满 8 次失败后封禁 900 秒，不影响工作台工号限流。
+
+用 `sudo ufw status verbose`、`sudo fail2ban-client status sshd` 和 `sudo sshd -T` 核对运行状态。变更前保留现有连接，确认备用登录入口可用，放行管理端口后用独立会话验证。共享出口误封时可通过云控制台核对并解除对应来源的临时封禁。

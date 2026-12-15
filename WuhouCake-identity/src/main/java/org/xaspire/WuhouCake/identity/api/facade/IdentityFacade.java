@@ -32,7 +32,11 @@ public interface IdentityFacade {
             String refreshCredential, long refreshExpiresIn) {
         @Override public String toString() { return "Login[expiresIn=" + expiresIn + "]"; }
     }
-    Login login(String employeeNumber, String password, String requestId);
+    record LoginOrigin(String source, String device) { }
+    default Login login(String employeeNumber, String password, String requestId) {
+        return login(employeeNumber, password, requestId, new LoginOrigin("unknown", "unknown"));
+    }
+    Login login(String employeeNumber, String password, String requestId, LoginOrigin origin);
     Login refresh(String refreshCredential);
     void logout(String refreshCredential, String requestId);
     AccountView authenticate(UUID accountId, UUID sessionId, long credentialVersion);

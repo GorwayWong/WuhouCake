@@ -314,7 +314,8 @@ test('从已离线状态打开，online 唤醒退避中的首连且不重复连�
   const originalFetch = globalThis.fetch;
   const browserWindow = new EventTarget();
   Object.defineProperty(globalThis, 'window', { value: browserWindow, configurable: true });
-  Object.defineProperty(globalThis, 'document', { value: { cookie: 'XSRF-TOKEN=test-csrf' }, configurable: true });
+  const tab = Object.assign(new EventTarget(), { cookie: 'XSRF-TOKEN=test-csrf', visibilityState: 'visible' });
+  Object.defineProperty(globalThis, 'document', { value: tab, configurable: true });
   let reachable = false;
   let requests = 0;
   let state: string | undefined;
@@ -349,10 +350,49 @@ test('从已离线状态打开，online 唤醒退避中的首连且不重复连�
     await tick();
     assert.equal(requests, 2);
     assert.equal(state, 'live');
+    tab.visibilityState = 'hidden';
+    tab.dispatchEvent(new Event('visibilitychange'));
     t.mock.timers.tick(31000);
     await tick();
     assert.equal(requests, 2, 'the cancelled retry must not open another stream');
+    assert.equal(state, 'reconnecting');
+    tab.visibilityState = 'visible';
+    tab.dispatchEvent(new Event('visibilitychange'));
+    await tick();
+    assert.equal(requests, 3);
+    assert.equal(state, 'live');
   } finally {
     close(); client.clear(); forgetSession(); globalThis.fetch = originalFetch;
+  }
+});
+
+test('账号超限按 Retry-After 等待，不发起密集重连', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const original = globalThis.fetch;
+  const client = new QueryClient();
+  Object.defineProperty(globalThis, 'window', { value: new EventTarget(), configurable: true });
+  Object.defineProperty(globalThis, 'document', { value: { cookie: 'XSRF-TOKEN=test-csrf' }, configurable: true });
+  let attempts = 0;
+  globalThis.fetch = async input => {
+    if (input === '/api/auth/csrf') return Response.json({ success: true, data: { headerName: 'X-XSRF-TOKEN' } });
+    if (input === '/api/auth/login') return Response.json({ success: true, data: {
+      accessToken: testJwt('test'), expiresIn: 900, passwordChangeRequired: false,
+    } });
+    attempts++;
+    return new Response(null, { status: 429, headers: { 'Retry-After': '15' } });
+  };
+  let stop = () => {};
+  try {
+    await session.login('test', 'test');
+    stop = connectOrders(client, () => {});
+    await new Promise(resolve => setImmediate(resolve));
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    t.mock.timers.tick(14999);
+    assert.equal(attempts, 1);
+    t.mock.timers.tick(500);
+    assert.equal(attempts, 2);
+  } finally {
+    stop(); client.clear(); forgetSession(); globalThis.fetch = original;
   }
 });

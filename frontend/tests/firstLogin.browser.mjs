@@ -83,3 +83,34 @@ test('首次登录拦截录单页面，改密失败可修正，成功后必须�
   assert.deepEqual(logins, [{ employeeNumber: '0002', password: initialPassword }, { employeeNumber: '0002', password: newPassword }]);
   assert.deepEqual(prematureOrderRequests, []);
 });
+
+test('登录限流按工号倒计时，刷新后仍生效，其他工号可登录', async t => {
+  const browser = await chromium.launch({ headless: true, channel: process.env.DRAFT_BROWSER_CHANNEL || 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(6000);
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/csrf')) return route.fulfill({ headers: { 'set-cookie': 'XSRF-TOKEN=test; Path=/' },
+      json: { success: true, data: { headerName: 'X-XSRF-TOKEN' } } });
+    if (path.endsWith('/login')) return route.fulfill({ status: 429, headers: { 'Retry-After': '120' },
+      json: { success: false, code: 'LOGIN_THROTTLED' } });
+    return route.fulfill({ status: 401, json: { success: false, code: 'AUTHENTICATION_FAILED' } });
+  });
+  await page.goto(base);
+  const number = page.getByLabel('员工工号');
+  const button = page.getByRole('button', { name: '登录工作台' });
+  await number.fill('A001');
+  await page.getByLabel('登录密码').fill('incorrect');
+  await button.click();
+  const warning = page.getByText(/登录尝试次数过多/);
+  await warning.waitFor();
+  assert.ok(await button.isDisabled());
+  await page.reload();
+  await number.fill('a001');
+  await warning.waitFor();
+  assert.ok(await button.isDisabled());
+  await number.fill('B002');
+  await warning.waitFor({ state: 'hidden' });
+  assert.ok(await button.isEnabled());
+});

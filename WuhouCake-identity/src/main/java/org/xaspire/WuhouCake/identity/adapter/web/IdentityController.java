@@ -34,9 +34,24 @@ public class IdentityController {
     private final IdentityFacade identity;
     private final boolean secureCookie;
     public IdentityController(IdentityFacade identity, boolean secureCookie) { this.identity = identity; this.secureCookie = secureCookie; }
+    // 每次进程启动更换盐，只在当前运行周期内关联来源。
+    private final String sourceSalt = UUID.randomUUID().toString();
+    private IdentityFacade.LoginOrigin origin(HttpServletRequest request) {
+        String agent = java.util.Objects.toString(request.getHeader("User-Agent"), "");
+        String device = agent.contains("MicroMessenger") ? "WeChat" : agent.contains("Android") ? "Android"
+                : agent.contains("iPhone") || agent.contains("iPad") ? "iOS"
+                : agent.contains("Windows") ? "Windows" : agent.contains("Macintosh") ? "macOS" : "other";
+        String address = request.getHeader("X-Wuhou-Client");
+        if (address == null || !address.matches("[0-9a-fA-F:.]{2,45}")) address = request.getRemoteAddr();
+        try {
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest((sourceSalt + address).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return new IdentityFacade.LoginOrigin(java.util.HexFormat.of().formatHex(hash, 0, 8), device);
+        } catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
     @PostMapping("/api/auth/login")
     public ResponseEntity<ApiResponse<TokenView>> login(@Valid @RequestBody LoginRequest command, HttpServletRequest request) {
-        var result = identity.login(command.employeeNumber(), command.password(), requestId(request));
+        var result = identity.login(command.employeeNumber(), command.password(), requestId(request), origin(request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header(HttpHeaders.SET_COOKIE, cookie(result.refreshCredential(), result.refreshExpiresIn()), clearCsrf())
                 .body(ApiResponse.success(tokenView(result)));
     }

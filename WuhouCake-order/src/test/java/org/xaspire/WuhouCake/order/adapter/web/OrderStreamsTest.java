@@ -48,20 +48,23 @@ class OrderStreamsTest {
         var streams = streams(Runnable::run);
         var account = UUID.randomUUID();
         for (int i = 1; i < 24; i++) emitter();
-        for (int i = 0; i < 3; i++) streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true);
+        for (int i = 0; i < 6; i++) streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true);
         assertThrows(RejectedExecutionException.class,
                 () -> streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true));
-        for (int i = 3; i < 24; i++) subscribe(NOW.plusSeconds(60));
+        assertEquals(1, streams.rejectedCount(OrderStreams.Rejection.ACCOUNT_LIMIT));
+        for (int i = 6; i < 24; i++) subscribe(NOW.plusSeconds(60));
         assertThrows(RejectedExecutionException.class, () -> subscribe(NOW.plusSeconds(60)));
+        assertEquals(1, streams.rejectedCount(OrderStreams.Rejection.GLOBAL_LIMIT));
         verify(first).onCompletion(completion.capture());
         completion.getValue().run();
+        assertEquals(1, streams.endedCount(OrderStreams.End.COMPLETION));
         assertSame(emitter(), streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true));
     }
 
-    @Test void readyPrecedesChangesAndLifetimeIsBoundedByJwtAndFiveMinutes() throws Exception {
+    @Test void readyPrecedesChangesAndLifetimeIsBoundedByJwtAndTenMinutes() throws Exception {
         var shortLived = emitter(); var longLived = emitter(); var streams = streams(Runnable::run);
         assertSame(shortLived, subscribe(NOW.plusSeconds(9))); assertEquals(9000L, shortLived.getTimeout());
-        subscribe(NOW.plusSeconds(900)); assertEquals(300000L, longLived.getTimeout());
+        subscribe(NOW.plusSeconds(900)); assertEquals(600000L, longLived.getTimeout());
         var change = event(0); streams.changed(change);
         var sent = ArgumentCaptor.forClass(SseEmitter.SseEventBuilder.class);
         verify(shortLived, times(2)).send(sent.capture());
@@ -105,9 +108,39 @@ class OrderStreamsTest {
         verify(broken, times(2)).send(any(SseEmitter.SseEventBuilder.class)); verify(healthy, times(3)).send(any(SseEmitter.SseEventBuilder.class));
         verify(expiry).cancel(false);
     }
+    @Test void expiryDuringReauthenticationDiscardsTheFrame() throws Exception {
+        var emitter = emitter();
+        var streams = streams(Runnable::run);
+        var initial = new AtomicBoolean(true);
+        streams.subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), () -> {
+            if (!initial.getAndSet(false)) when(clock.instant()).thenReturn(NOW.plusSeconds(61));
+            return true;
+        });
+        streams.changed(event(1));
+        verify(emitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
+        verify(emitter).complete();
+        assertEquals(1, streams.endedCount(OrderStreams.End.EXPIRED));
+        assertEquals(0, streams.connectionCount());
+    }
+    @Test void closeDuringReadyDefersCompletionAndReleasesExactlyOnce() throws Exception {
+        var emitter = emitter();
+        var streams = streams(Runnable::run);
+        doAnswer(call -> {
+            streams.close();
+            verify(emitter, never()).complete();
+            return null;
+        }).when(emitter).send(any(SseEmitter.SseEventBuilder.class));
+        assertThrows(RejectedExecutionException.class, () -> subscribe(NOW.plusSeconds(60)));
+        verify(emitter, times(1)).complete();
+        assertEquals(0, streams.connectionCount());
+        assertEquals(1, streams.endedCount(OrderStreams.End.SHUTDOWN));
+    }
     @Test void readyFailureDoesNotLeaveARegisteredConnection() throws Exception {
         var emitter = emitter(); doThrow(new IOException()).when(emitter).send(any(SseEmitter.SseEventBuilder.class));
-        var streams = streams(Runnable::run); subscribe(NOW.plusSeconds(60)); streams.changed(event(1));
+        var streams = streams(Runnable::run);
+        assertThrows(RejectedExecutionException.class, () -> subscribe(NOW.plusSeconds(60)));
+        assertEquals(0, streams.connectionCount());
+        streams.changed(event(1));
         verify(emitter).send(any(SseEmitter.SseEventBuilder.class)); verify(emitter).complete();
         verify(scheduler, never()).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
     }

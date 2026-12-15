@@ -30,6 +30,16 @@ public class OrderInboxService {
                 inbox.put(recipient.toString(), notice.orderId().toString(), notice.orderNo(), category.name(), notice.type().name(), notice.version());
         }
     }
+    public static final int CLEANUP_BATCH = 500;
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 10)
+    public int purgeExpired() {
+        var removed = inbox.purgeExpired(CLEANUP_BATCH);
+        removed.stream().distinct().map(UUID::fromString).forEach(id -> events.publishEvent(new OrderNotice.Read(id)));
+        return removed.size();
+    }
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true, timeout = 10)
+    public boolean hasExpired() { return inbox.hasExpired(); }
     public enum Category { CREATED, STATUS }
     public record View(long created, long status, String snapshot, List<OrderInbox.Entry> entries) { }
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

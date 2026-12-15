@@ -24,10 +24,11 @@ public final class PostgresOrderQueries implements OrderQueries {
     @Override public long paymentOrderCount(LocalDate date, String kind, Instant from, Instant to) {
         return mapper.paymentOrderCount(date, kind, from, to);
     }
-    @Override public List<PaymentOrder> paymentOrders(LocalDate date, String kind, Instant from, Instant to, long offset) {
-        return mapper.paymentOrders(date, kind, from, to, offset).stream().map(row -> new PaymentOrder(
+    @Override public List<PaymentOrder> paymentOrders(LocalDate date, String kind, Instant from, Instant to, int limit, long offset) {
+        return mapper.paymentOrders(date, kind, from, to, limit, offset).stream().map(row -> new PaymentOrder(
                 UUID.fromString(row.orderId()), row.orderNo(), row.createdAt(), row.calendarDate(), row.paidAt(),
-                row.amountCents(), row.paymentStatus(), row.status(), row.currentStageCode(), row.fulfillmentType(), row.orderName())).toList();
+                row.amountCents(), row.paymentStatus(), row.status(), row.currentStageCode(), row.fulfillmentType(), row.orderName(),
+                row.memberPhone(), row.channels() == null ? List.of() : List.of(row.channels().split(",")))).toList();
     }
     private final OrderQueryMapper mapper;
     private final JsonCodec json;

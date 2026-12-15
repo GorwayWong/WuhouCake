@@ -27,6 +27,14 @@ public class OrderManagementService {
         this.identity = identity;
         this.reportReads = reportReads;
     }
+    @Transactional(readOnly = true)
+    public Review review(Issue issue, int page) {
+        if (page < 1 || issue == null) throw invalid();
+        var rows = queries.review(issue.name(), (page - 1L) * 20);
+        return new Review(rows.stream().filter(row -> row.orderId() != null).map(row -> new ReviewOrder(row.orderId(), row.orderNo(), row.receiveDate())).toList(),
+                rows.isEmpty() ? 0 : rows.getFirst().total());
+    }
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result search(OrderManagementQuery query, int page, int size) {
         var filter = filter(query);

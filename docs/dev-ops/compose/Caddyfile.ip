@@ -61,6 +61,7 @@ https://{$PUBLIC_IP} {
   }
   handle /api/* {
     reverse_proxy app:8080 {
+      header_up X-Wuhou-Client {http.request.remote.host}
       transport http {
         dial_timeout 2s
         response_header_timeout 90s

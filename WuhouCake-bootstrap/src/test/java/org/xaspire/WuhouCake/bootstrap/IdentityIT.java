@@ -437,9 +437,36 @@ class IdentityIT {
             var wrong = client.request("POST", "/api/auth/login", Map.of("employeeNumber", "0001", "password", "wrong"));
             assertEquals(401, wrong.status); assertEquals(unknown.body, wrong.body);
         }
-        assertEquals(429, client.request("POST", "/api/auth/login", Map.of("employeeNumber", "0001", "password", PASSWORD)).status);
+        var limited = client.request("POST", "/api/auth/login", Map.of("employeeNumber", "0001", "password", PASSWORD));
+        assertEquals(429, limited.status);
+        long retry = limited.headers.firstValueAsLong("Retry-After").orElseThrow();
+        assertTrue(retry > 0 && retry <= 600);
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM audit_operation WHERE details->>'reason'='LOGIN_THROTTLED' AND details->>'source' IS NOT NULL AND details->>'device' IS NOT NULL", Integer.class));
         assertTrue(redis.getExpire(NAMESPACE + ":attempts:0001") > 0);
     }
+    @Test void sessionAuditCorrelatesLogoutWithoutRecordingLoginSecrets() throws Exception {
+        var admin = administrator();
+        String credential = admin.cookie("wuhoucake_refresh");
+        admin.request("POST", "/api/auth/logout", null);
+        var rows = jdbc.queryForList("""
+                SELECT details::text FROM audit_operation
+                WHERE action IN ('identity.login','identity.logout') AND result='SUCCESS'
+                ORDER BY occurred_at DESC LIMIT 2
+                """, String.class);
+        assertEquals(2, rows.size());
+        var logout = json.readTree(rows.getFirst());
+        var login = json.readTree(rows.getLast());
+        assertTrue(login.path("source").asText().matches("[0-9a-f]{16}"));
+        assertFalse(login.path("sessionRef").asText().isBlank());
+        assertEquals(login.path("sessionRef"), logout.path("sessionRef"));
+        for (var row : rows) {
+            assertFalse(row.contains(credential.substring(0, 36)));
+            assertFalse(row.contains(credential.substring(37)));
+            assertFalse(row.contains(PASSWORD));
+            assertFalse(row.contains("127.0.0.1"));
+        }
+    }
+
     @Test void concurrentLoginChecksRespectTheRemainingBudget() throws Exception {
         administrator();
         for (int i = 0; i < 4; i++) assertThrows(IdentityFailure.class, () -> identity.login("0001", "wrong", "seed"));
@@ -500,6 +527,7 @@ class IdentityIT {
                 assertTrue(redis.keys(NAMESPACE + ":attempts:OVERFLOW*").isEmpty());
                 assertEquals(200, admin.request("GET", "/api/me", null).status);
                 assertEquals(rejected + 22, identity.rejectedLogins());
+                assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM audit_operation WHERE actor_employee_number LIKE 'OVERFLOW%'", Integer.class));
             } finally { release.countDown(); }
             assertEquals("AUTHENTICATION_FAILED", first.get(10, TimeUnit.SECONDS));
             assertEquals("AUTHENTICATION_FAILED", second.get(10, TimeUnit.SECONDS));
@@ -518,7 +546,9 @@ class IdentityIT {
             assertEquals(1L, redis.opsForZSet().zCard(key + ":pending"));
             try (var a = attempts.begin("MIXED"); var b = attempts.begin("MIXED");
                     var c = attempts.begin("MIXED"); var d = attempts.begin("MIXED")) {
-                assertEquals("LOGIN_THROTTLED", assertThrows(IdentityFailure.class, () -> attempts.begin("MIXED")).code());
+                var limited = assertThrows(IdentityFailure.class, () -> attempts.begin("MIXED"));
+                assertEquals("LOGIN_THROTTLED", limited.code());
+                assertEquals(1, limited.retryAfter());
             }
             delayed.failed();
             assertEquals("1", redis.opsForValue().get(key));
@@ -603,6 +633,36 @@ class IdentityIT {
         assertEquals(404, admin.request("POST", "/api/admin/employees/" + UUID.randomUUID() + "/archive", null).status);
     }
 
+    @Test void backupRefreshCannotExtendTheRuntimeProbeLifetime() throws Exception {
+        var admin = administrator();
+        var observed = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var path = "/api/admin/server-status";
+        String snapshot = """
+                {"schema":1,"observedAt":"%s","disk":{"totalBytes":4000,"availableBytes":1200},
+                 "daily":{},"predeploy":{},"alerts":["DISK_LOW"],"runtimeAlerts":["SITE_DOWN"],
+                 "runtime":{"sample":%s,"counters":{"writes":3}}}
+                """;
+        try {
+            java.nio.file.Files.writeString(SERVER_STATUS, snapshot.formatted(observed, observed.minusSeconds(840).getEpochSecond()));
+            doReturn(observed.plusSeconds(59)).when(clock).instant();
+            var fresh = admin.request("GET", path, null).body.path("data");
+            assertEquals(2, fresh.path("alerts").size());
+            assertFalse(fresh.has("runtime"));
+            doReturn(observed.plusSeconds(60)).when(clock).instant();
+            var stale = admin.request("GET", path, null).body.path("data");
+            assertEquals("AVAILABLE", stale.path("state").asText());
+            assertEquals("DISK_LOW", stale.at("/alerts/0").asText());
+            assertEquals("SITE_DOWN", stale.at("/alerts/1").asText());
+            assertEquals("PROBE_STALE", stale.at("/alerts/2").asText());
+            for (var invalid : List.of("null", "\"broken\"", Long.toString(observed.plusSeconds(91).getEpochSecond()))) {
+                java.nio.file.Files.writeString(SERVER_STATUS, snapshot.formatted(observed, invalid));
+                assertEquals("PROBE_STALE", admin.request("GET", path, null).body.at("/data/alerts/2").asText());
+            }
+        } finally {
+            reset(clock);
+            java.nio.file.Files.deleteIfExists(SERVER_STATUS);
+        }
+    }
     @Test void serverStatusIsPrivateAndOnlyDisplaysFreshValidatedSummaries() throws Exception {
         String path = "/api/admin/server-status";
         Browser admin = administrator();
@@ -619,7 +679,7 @@ class IdentityIT {
         String snapshot = """
                 {"schema":1,"observedAt":"%s","disk":{"totalBytes":4000,"availableBytes":1200},
                  "daily":{"latestAttempt":null,"lastSuccess":null},"predeploy":{"latestAttempt":null,"lastSuccess":null},
-                 "alerts":["DISK_LOW","DAILY_OVERDUE"],"integrityAlerts":["DAILY_BACKUP_CORRUPT","PREDEPLOY_INTEGRITY_UNCONFIRMED"],"hostname":"internal-host"}
+                 "alerts":["DISK_LOW","DAILY_OVERDUE"],"integrityAlerts":["DAILY_BACKUP_CORRUPT","PREDEPLOY_INTEGRITY_UNCONFIRMED"],"runtimeAlerts":["SITE_DOWN","TLS_EXPIRING"],"hostname":"internal-host"}
                 """;
         try {
             java.nio.file.Files.writeString(SERVER_STATUS, snapshot.formatted(java.time.Instant.now().minusSeconds(5)));
@@ -631,6 +691,9 @@ class IdentityIT {
             assertEquals("DAILY_OVERDUE", response.body.at("/data/alerts/1").asText());
             assertEquals("DAILY_BACKUP_CORRUPT", response.body.at("/data/alerts/2").asText());
             assertEquals("PREDEPLOY_INTEGRITY_UNCONFIRMED", response.body.at("/data/alerts/3").asText());
+            assertEquals("SITE_DOWN", response.body.at("/data/alerts/4").asText());
+            assertEquals("TLS_EXPIRING", response.body.at("/data/alerts/5").asText());
+            assertEquals("PROBE_STALE", response.body.at("/data/alerts/6").asText());
             assertTrue(response.body.at("/data/hostname").isMissingNode());
             assertEquals(403, staff.request("GET", path, null).status);
             for (String invalid : List.of(snapshot.formatted(java.time.Instant.now().minusSeconds(901)),

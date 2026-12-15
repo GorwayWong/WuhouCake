@@ -259,6 +259,7 @@ class BackupTest(unittest.TestCase):
         self.verify("predeploy", self.instant - timedelta(minutes=1))
         with patch.object(ops, "disk_usage", return_value=self.disk):
             self.assertEqual([], ops.collect(self.instant - timedelta(seconds=1))["alerts"])
+        ops.atomic_json(ops.STATUS, {"runtime": {"sample": self.instant.timestamp(), "alerts": []}})
         with patch.object(ops, "now", return_value=self.instant), patch.object(ops, "log") as log:
             with patch.object(ops, "disk_usage", return_value=self.disk | {"availableBytes": 5 * ops.GIB}):
                 ops.publish_status()
@@ -271,6 +272,58 @@ class BackupTest(unittest.TestCase):
                 ops.publish_status()
                 self.assertEqual([], ops.read_json(ops.STATUS)["alerts"])
                 self.assertEqual(4, log.call_count)
+
+    def test_runtime_health_counts_changes_and_recovers(self):
+        body = """process_start_time_seconds 123
+http_server_requests_seconds_count{uri="/api/orders/stream",status="429"} 2
+http_server_requests_seconds_count{uri="/api/orders/stream",status="200"} 18
+http_server_requests_seconds_count{uri="/api/auth/login",status="429"} 5
+http_server_requests_seconds_count{uri="/api/orders",method="POST",status="500"} 3
+http_server_requests_seconds_count{uri="/api/orders",method="GET",status="503"} 8
+"""
+        baseline = {"sample": self.instant.timestamp() - 300, "counters": ops.request_counts('process_start_time_seconds 123\nhttp_server_requests_seconds_count{uri="/actuator/health",status="200"} 1')}
+        with patch.object(ops, "docker_output", side_effect=["running healthy false\n" * 5, "127.0.0.1", body] * 2), \
+                patch.object(ops.socket, "create_connection", side_effect=OSError):
+            result = ops.runtime_health(baseline, self.instant)
+            self.assertEqual(set(result["alerts"]), {"SITE_DOWN", "STREAM_LIMIT", "LOGIN_LIMIT", "WRITE_ERRORS"})
+            self.assertEqual(3, result["counters"]["writes"])
+            self.assertEqual(["SITE_DOWN"], ops.runtime_health(result, self.instant + timedelta(minutes=5))["alerts"])
+
+    def test_probe_failure_and_restart_do_not_report_false_recoveries(self):
+        old = {"sample": self.instant.timestamp() - 300, "alerts": ["WRITE_ERRORS", "TLS_EXPIRING"]}
+        body = 'process_start_time_seconds 124\nhttp_server_requests_seconds_count{uri="/api/orders",status="200"} 1'
+        with patch.object(ops, "docker_output", side_effect=["running false\n" * 5, "127.0.0.1", "process_start_time_seconds 124",
+                                                          "running healthy false\n" * 5, "127.0.0.1", body]), \
+                patch.object(ops.socket, "create_connection", side_effect=OSError):
+            broken = ops.runtime_health(old, self.instant)
+            self.assertEqual(set(broken["alerts"]), {"SERVICE_DOWN", "SITE_DOWN", "METRICS_DOWN", "WRITE_ERRORS", "TLS_EXPIRING"})
+            restarted = ops.runtime_health(broken, self.instant + timedelta(minutes=5))
+            self.assertEqual(set(restarted["alerts"]), {"SITE_DOWN", "WRITE_ERRORS", "TLS_EXPIRING"})
+
+    def test_backup_does_not_refresh_runtime_sample(self):
+        with patch.object(ops, "log"), patch.object(ops, "now", return_value=self.instant):
+            ops.atomic_json(ops.STATUS, {"runtime": {"sample": self.instant.timestamp() - 901, "alerts": []}})
+            ops.publish_status()
+            self.assertEqual(["PROBE_STALE"], ops.read_json(ops.STATUS)["runtimeAlerts"])
+            ops.atomic_json(ops.STATUS, {"runtime": "bad", "runtimeAlerts": [None, {}]})
+            ops.publish_status(probe=False)
+            self.assertIn("DAILY_OVERDUE", ops.read_json(ops.STATUS)["alerts"])
+            self.assertEqual(["PROBE_STALE"], ops.read_json(ops.STATUS)["runtimeAlerts"])
+
+    def test_corrupt_status_does_not_manufacture_recovery(self):
+        with patch.object(ops, "log") as log:
+            ops.atomic_json(ops.STATUS, {"runtime": {"alerts": "broken"}, "runtimeAlerts": ["WRITE_ERRORS"]})
+            ops.publish_status()
+            self.assertEqual(["WRITE_ERRORS", "PROBE_STALE"], ops.read_json(ops.STATUS)["runtimeAlerts"])
+            self.assertNotIn("backup_recovered=WRITE_ERRORS", str(log.call_args_list))
+
+    def test_runtime_failure_keeps_backup_status(self):
+        with patch.object(ops, "docker_output", side_effect=OSError), patch.object(ops, "log"):
+            ops.publish_status(probe=True)
+            ops.publish_status()
+            status = ops.read_json(ops.STATUS)
+            self.assertEqual(["SERVICE_DOWN", "SITE_DOWN", "METRICS_DOWN"], status["runtimeAlerts"])
+            self.assertIn("DAILY_OVERDUE", status["alerts"])
 
     def test_jobs_share_the_same_lock(self):
         with ops.lock("backup.lock"), self.assertRaises(BlockingIOError):

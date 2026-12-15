@@ -57,11 +57,28 @@ function Login({ changePassword = false, onAccount, onLogout }: { changePassword
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [message, setMessage] = useState('');
+  const limitKey = 'login-limit:' + employee.trim().toUpperCase();
+  const [limit, setLimit] = useState({ key: '', until: 0 });
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    try {
+      const until = Number(sessionStorage.getItem(limitKey));
+      if (until > Date.now() && until <= Date.now() + 600000) setLimit({ key: limitKey, until });
+      else sessionStorage.removeItem(limitKey);
+    } catch { /* 存储不可用时使用当前页面的计时。 */ }
+    setNow(Date.now());
+  }, [limitKey]);
+  const remaining = !changePassword && limit.key === limitKey ? Math.max(0, Math.ceil((limit.until - now) / 1000)) : 0;
+  useEffect(() => {
+    if (!remaining) return;
+    const timer = setTimeout(() => setNow(Date.now()), 1000);
+    return () => clearTimeout(timer);
+  }, [remaining]);
   const profile = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => api<Account>('/me', { signal }), enabled: changePassword });
   useEffect(() => { if (changePassword && profile.data) onAccount(profile.data.accountId); }, [changePassword, profile.data, onAccount]);
   return <main className="login-layout"><section className="login-story"><img className="login-logo" src="/brand.jpg" alt="午逅 Story" /><h1>午逅工作台</h1></section><section className="login-form-wrap"><form className="login-form" onSubmit={async event => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || remaining > 0) return;
     setError(null); setMessage('');
     const problem = changePassword ? newPasswordError(newPassword, confirmation) : '';
     setValidation(problem);
@@ -73,7 +90,14 @@ function Login({ changePassword = false, onAccount, onLogout }: { changePassword
         setEmployee(profile.data?.employeeNumber || employee.trim());
         setPassword(''); setNewPassword(''); setConfirmation(''); setShowPassword(false); setMessage('密码已更新，请使用新密码重新登录。'); forgetSession();
       } else { await session.login(employee.trim(), password); setPassword(''); }
-    } catch (error) { setError(error); } finally { setBusy(false); }
+    } catch (error) {
+      if (!changePassword && error instanceof ApiError && error.code === 'LOGIN_THROTTLED') {
+        const until = Date.now() + Math.min(600, Math.max(1, Number(error.retryAfter) || 1)) * 1000;
+        setNow(Date.now());
+        setLimit({ key: limitKey, until });
+        try { sessionStorage.setItem(limitKey, String(until)); } catch { /* 页面计时仍生效。 */ }
+      } else setError(error);
+    } finally { setBusy(false); }
   }}><span className="form-icon"><LockKey size={26} /></span><h2>{changePassword ? '设置新密码' : '员工登录'}</h2>{changePassword && <p className="muted">首次登录需修改密码，完成后重新登录。</p>}
     {message && <div className="notice success" role="status">{message}</div>}
     {changePassword && <p className="muted">当前工号：{profile.data?.employeeNumber || employee || '正在读取…'}</p>}
@@ -82,7 +106,8 @@ function Login({ changePassword = false, onAccount, onLogout }: { changePassword
     {changePassword && <><label>新密码<input name="newPassword" type={showPassword ? 'text' : 'password'} autoComplete="new-password" value={newPassword} onChange={event => { setNewPassword(event.target.value); setValidation(''); }} required maxLength={256} disabled={busy} placeholder="8–128 个字符，不能与当前密码相同" /></label><label>确认新密码<input name="confirmPassword" type={showPassword ? 'text' : 'password'} autoComplete="new-password" value={confirmation} onChange={event => { setConfirmation(event.target.value); setValidation(''); }} required maxLength={256} disabled={busy} placeholder="再次输入新密码" /></label></>}
     <button type="button" className="text-button" aria-pressed={showPassword} disabled={busy} onClick={() => setShowPassword(value => !value)}>{showPassword ? '隐藏密码' : '显示密码'}</button>
     {validation && <p className="field-error" role="alert">{validation}</p>}
-    <ErrorNotice error={error} /><button className="primary" disabled={busy}>{busy ? '请稍候…' : changePassword ? '保存新密码' : '登录工作台'}<ArrowRight /></button>
+    {remaining > 0 && <p className="field-error">登录尝试次数过多，请在 {Math.floor(remaining / 60)} 分 {remaining % 60} 秒后重试。忘记密码请联系门店管理员。</p>}
+    <ErrorNotice error={error} /><button className="primary" disabled={busy || remaining > 0}>{busy ? '请稍候…' : changePassword ? '保存新密码' : '登录工作台'}<ArrowRight /></button>
     {changePassword && <button type="button" className="text-button" disabled={busy} onClick={async () => {
       setBusy(true);
       try { if (await onLogout()) { setEmployee(''); setPassword(''); setNewPassword(''); setConfirmation(''); setValidation(''); setShowPassword(false); setMessage(''); } }
@@ -91,8 +116,8 @@ function Login({ changePassword = false, onAccount, onLogout }: { changePassword
     <p className="login-help">账号问题请联系门店管理员。</p>
   </form></section></main>;
 }
-function Workspace({ refreshBlocked, token, hash, calendarView, onCalendarChange, draft, onAccount, onDraftChange, onSubmit, creating, createError, submitted, notice, dismissNotice, onLogout, onEditDirtyChange, writing, onWritingChange, createdOrder, onCreatedOrderLocated, draftControls, onEditorChange, draftBlocked, draftAccountId, onDraftLeaveChange }: {
-  token: string; hash: string; draft: OrderDraftRecord | null; onAccount: (accountId: string, date?: string, canEnter?: boolean) => void;
+function Workspace({ refreshBlocked, hash, calendarView, onCalendarChange, draft, onAccount, onDraftChange, onSubmit, creating, createError, submitted, notice, dismissNotice, onLogout, onEditDirtyChange, writing, onWritingChange, createdOrder, onCreatedOrderLocated, draftControls, onEditorChange, draftBlocked, draftAccountId, onDraftLeaveChange }: {
+  hash: string; draft: OrderDraftRecord | null; onAccount: (accountId: string, date?: string, canEnter?: boolean) => void;
   calendarView: CalendarView; onCalendarChange: (view: CalendarView) => void;
   draftAccountId: string; draftBlocked: boolean; draftControls: ReactNode; onEditorChange: (editor: Partial<DraftEditor>) => void;
   onDraftChange: (draft: OrderDraft, editor?: Partial<DraftEditor>, retainRemovedImages?: boolean, requireSaved?: boolean) => boolean; onSubmit: (request: CreateOrderRequest) => void;
@@ -160,7 +185,7 @@ function Workspace({ refreshBlocked, token, hash, calendarView, onCalendarChange
       return;
     }
     return connectOrders(client, setConnection, denyStream);
-  }, [client, token, streamAllowed, denyStream, me.data?.accountId]);
+  }, [client, streamAllowed, denyStream, me.data?.accountId]);
   useEffect(() => {
     if (!streamDenied && !submissionsDenied) return;
     let current = true;
@@ -210,7 +235,7 @@ function Workspace({ refreshBlocked, token, hash, calendarView, onCalendarChange
   </a>;
   return <><header className="app-header"><div className="header-inner"><Brand /><span className="header-divider" /><span className="header-title">门店工作台</span><div className="header-right">{streamAllowed && me.data && <OrderUpdates key={me.data.accountId} currentOrderId={id} accountId={me.data.accountId} canReadDeleted={access.deleted} live={live} />}<span className="account"><UserCircle size={23} />{me.data?.nickname || '员工'}</span><button className="icon-button" aria-label="退出登录" disabled={loggingOut || creating || writing} onClick={async () => { setLoggingOut(true); try { await onLogout(); } catch (error) { setLogoutError(error); } finally { setLoggingOut(false); } }}><SignOut size={21} /></button></div></div></header><nav className={`app-nav${showDraftControls ? ' order-entry-nav' : ''}`} aria-label="工作区导航"><a href={calendarHref(calendarView)} aria-current={['calendar', 'create', 'order', 'history', 'payment-orders'].includes(route.kind) ? 'page' : undefined}>日历工作台</a>{access.productionView && <a href="#/production-query" aria-current={route.kind === 'production-query' ? 'page' : undefined}>待制作查询</a>}{access.management && <a href="#/admin/orders" aria-current={route.kind === 'orders' ? 'page' : undefined}>订单查询与统计</a>}{canManagePackages && <a href="#/admin/order-packages" aria-current={route.kind === 'packages' ? 'page' : undefined}>套餐管理</a>}{showDraftControls ? <div className="order-entry-nav-actions">{submissionsLink}<a className="secondary exit-order-link" href={calendarHref(calendarView)}>退出下单</a></div> : submissionsLink}{me.data?.systemRole === 'SUPER_ADMIN' && <a href="#/admin/employees" aria-current={route.kind === 'employees' ? 'page' : undefined}>员工管理</a>}{canSeeServerStatus && <a href="#/admin/server-status" aria-current={route.kind === 'server-status' ? 'page' : undefined}>服务器情况{showServerAlert && <span className="pending-count">有提醒</span>}</a>}</nav><main className={`workspace${hash === '#/orders/new' ? ' workspace-create' : ''}`}>{streamAllowed && me.data && <AdditionChecks key={me.data.accountId} account={me.data} />}<VersionNotice connection={connection} blocked={refreshBlocked || creating || writing} refresh={() => { if (!refreshBlocked && !creating && !writing) window.location.reload(); }} /><ErrorNotice error={logoutError} /><ErrorNotice error={me.error} retry={() => void me.refetch()} />{notice && <div className="notice" role="status">{notice}<button className="text-button" onClick={dismissNotice}>关闭</button></div>}{streamAllowed && !live && showConnectionWarning && <div className="notice" role="status">暂时无法接收新订单动态，当前显示的订单可能不是最新的。</div>}{showDraftControls && draftControls}{hash === '#/orders/new' ? !access.entry ? <p className="notice">当前岗位不显示接单信息。</p> : draft && draft.accountId === me.data?.accountId ? <OrderCreate packageUpdatesLive={streamAllowed && live} key={draft.requestId} draft={draft.value} initialDraft={draft.initial} onChange={onDraftChange} onSubmit={onSubmit} busy={creating} error={createError} submitted={submitted} changedPackageItemId={draft.packageImageReview?.itemId} duplicateReview={draft.duplicateReview?.state === 'REQUIRED' ? draft.duplicateReview.match : undefined} editor={draft.editor} onEditorChange={onEditorChange} blocked={draftBlocked} imageScope={{ accountId: draft.accountId, requestId: draft.requestId }} canRecordPayment={hasPermissions(me.data, 'ORDER_PAYMENT_UPDATE')} canUploadImages={hasPermissions(me.data, 'ORDER_READ', 'ORDER_IMAGE_UPLOAD')} onImageWritingChange={onWritingChange} createdOrderId={draft.createdOrderId} /> : <Loading /> : route.kind === 'submission' && id ? submissionsAllowed ? <CustomerSubmissionDetail key={id} id={id} account={me.data} onDirtyChange={onEditDirtyChange} onWritingChange={onWritingChange} /> : me.data ? <p className="notice">当前账号不能查看客户填单。</p> : <Loading /> : route.kind === 'submissions' && me.data ? submissionsAllowed ? <CustomerSubmissions key={me.data.accountId} account={me.data} onWritingChange={onWritingChange} onDenied={denySubmissions} /> : <p className="notice">当前账号不能查看客户填单。</p> : !streamAllowed && (id || productionQuery || route.kind === 'payment-orders') ? me.data ? <p className="notice">当前账号不能查看订单。</p> : <Loading /> : route.kind === 'history' && id ? !access.history && route.type !== 'NOTE' ? <p className="notice">当前岗位不显示完整操作记录。</p> : <OrderHistory account={me.data} key={id + (route.type || 'all')} id={id} initialType={route.type} returnToCalendar={route.returnToCalendar} /> : id ? <OrderDetail account={me.data} key={`${me.data?.accountId ?? ''}:${id}`} id={id} returnToCalendar={route.returnToCalendar} returnToOrders={queryOrderId === id} onEditDirtyChange={onEditDirtyChange} onWritingChange={onWritingChange} /> : productionQuery ? access.productionView
     ? <ProductionQuery key={JSON.stringify([productionQuery.from, productionQuery.through, productionQuery.stage])} route={productionQuery} />
-    : <p className="notice">当前岗位不显示待制作查询。</p> : route.kind === 'payment-orders' ? !access.amounts ? <p className="notice">当前岗位不显示付款明细。</p> : <PaymentOrders route={readPaymentList(hash)!} /> : route.kind === 'orders' ? !access.management ? <p className="notice">当前岗位不显示订单财务查询。</p> : me.data ? <AdminOrders canReadDeleted={access.deleted} profileUpdatedAt={me.dataUpdatedAt} canExport={access.managementExport} initialView={managementView.current} onViewChange={saveManagementView} onOpenOrder={setQueryOrderId} onWritingChange={onWritingChange} /> : <Loading /> : route.kind === 'packages' ? !me.data ? <Loading /> : canManagePackages ? <OrderPackageAdmin key={me.data.accountId} accountId={me.data.accountId} onWritingChange={onWritingChange} onDirtyChange={onEditDirtyChange} onDraftLeaveChange={onDraftLeaveChange} /> : <p className="notice">仅店长可以管理套餐。</p> : route.kind === 'server-status' ? !me.data && me.isPending ? <Loading />
+    : <p className="notice">当前岗位不显示待制作查询。</p> : route.kind === 'payment-orders' ? !access.amounts ? <p className="notice">当前岗位不显示付款明细。</p> : <PaymentOrders route={readPaymentList(hash)!} canExport={access.managementExport} profileReady={me.isSuccess && !me.isPaused} canReadCustomer={access.customer} /> : route.kind === 'orders' ? !access.management ? <p className="notice">当前岗位不显示订单财务查询。</p> : me.data ? <AdminOrders canReview={access.amounts} canReadDeleted={access.deleted} profileUpdatedAt={me.dataUpdatedAt} canExport={access.managementExport} initialView={managementView.current} onViewChange={saveManagementView} onOpenOrder={setQueryOrderId} onWritingChange={onWritingChange} /> : <Loading /> : route.kind === 'packages' ? !me.data ? <Loading /> : canManagePackages ? <OrderPackageAdmin key={me.data.accountId} accountId={me.data.accountId} onWritingChange={onWritingChange} onDirtyChange={onEditDirtyChange} onDraftLeaveChange={onDraftLeaveChange} /> : <p className="notice">仅店长可以管理套餐。</p> : route.kind === 'server-status' ? !me.data && me.isPending ? <Loading />
       : canSeeServerStatus ? <ServerStatus query={serverStatus} /> : <p className="notice">仅管理员可以查看服务器情况。</p>
     : route.kind === 'employees' && me.data ? <EmployeeAdmin accountId={me.data.accountId} onWritingChange={onWritingChange} onDirtyChange={onEditDirtyChange} /> : me.data ? streamAllowed ? <Calendar account={me.data} key={me.data.accountId} view={calendarView} onViewChange={onCalendarChange} filters={filters} onFiltersChange={setFilters} createdOrder={createdOrder?.accountId === me.data.accountId && createdOrder.date === selected ? createdOrder : undefined} onCreatedOrderLocated={onCreatedOrderLocated} /> : <p className="notice">当前账号不能查看订单。</p> : <Loading />}</main><footer className="app-footer"><CalendarBlank size={18} /><span>午逅 Story</span></footer></>;
 }
@@ -439,7 +464,7 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
     ? pendingCreationError : creation.error || (!creating && draft?.pending ? pendingCreationError : null);
   if (state.loading) return <Loading />;
   if (!state.token || state.token.passwordChangeRequired) return <>{cleanupNotice}{notice && <p className="notice" role="status">{notice}</p>}{dirty && <div className="draft-session-notice notice" role="status">登录已失效，未提交草稿已保留。请用原账号重新登录。</div>}{state.error && <div className="session-error"><ErrorNotice error={state.error} retry={state.error instanceof ApiError && state.error.code === 'SESSION_CHANGED' ? undefined : () => void refresh().catch(() => {})} /></div>}<Login changePassword={Boolean(state.token?.passwordChangeRequired)} onAccount={onAccount} onLogout={logout} /></>;
-  return <Workspace refreshBlocked={editDirty || hash === '#/orders/new' && (dirty || draftBusy)} createdOrder={createdOrder} onCreatedOrderLocated={onCreatedOrderLocated} draftAccountId={accountRef.current} draftControls={draftControls} onEditorChange={changeEditor} draftBlocked={draftBusy || Boolean(orderExit)} token={state.token.accessToken} hash={hash} calendarView={calendarView} onCalendarChange={onCalendarChange} draft={draft} onAccount={onAccount} creating={creating} writing={writing} createError={createError} submitted={draft?.pending || creation.variables?.pending} notice={notice} dismissNotice={() => setNotice('')} onEditDirtyChange={onEditDirtyChange} onWritingChange={onWritingChange} onDraftLeaveChange={onDraftLeaveChange} onDraftChange={(value, editor, retainRemovedImages) => {
+  return <Workspace refreshBlocked={editDirty || hash === '#/orders/new' && (dirty || draftBusy)} createdOrder={createdOrder} onCreatedOrderLocated={onCreatedOrderLocated} draftAccountId={accountRef.current} draftControls={draftControls} onEditorChange={changeEditor} draftBlocked={draftBusy || Boolean(orderExit)} hash={hash} calendarView={calendarView} onCalendarChange={onCalendarChange} draft={draft} onAccount={onAccount} creating={creating} writing={writing} createError={createError} submitted={draft?.pending || creation.variables?.pending} notice={notice} dismissNotice={() => setNotice('')} onEditDirtyChange={onEditDirtyChange} onWritingChange={onWritingChange} onDraftLeaveChange={onDraftLeaveChange} onDraftChange={(value, editor, retainRemovedImages) => {
     const saved = changeDraft(value, editor, retainRemovedImages);
     if (!draftRef.current?.pending) creation.reset();
     return saved;

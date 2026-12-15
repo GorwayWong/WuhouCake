@@ -44,6 +44,7 @@ public class IdentityService implements IdentityFacade {
     private final EmployeeAccessPolicy accessPolicy;
     private final String dummyHash;
     private static final int LOGIN_CONCURRENCY = 2;
+    private final AtomicLong lastBusyLog = new AtomicLong(Long.MIN_VALUE);
     private final Semaphore loginSlots = new Semaphore(LOGIN_CONCURRENCY);
     private final AtomicLong rejectedLogins = new AtomicLong();
     private final AtomicLong auditFailures = new AtomicLong();
@@ -64,17 +65,27 @@ public class IdentityService implements IdentityFacade {
         this.accessPolicy = accessPolicy;
         this.dummyHash = credentials.encode(credentials.temporaryPassword());
     }
-    @Override public Login login(String number, String password, String requestId) {
+    @Override public Login login(String number, String password, String requestId, LoginOrigin origin) {
         number = AccountValues.employeeNumber(number);
         if (password == null || password.codePointCount(0, password.length()) > 128) throw new IdentityFailure("VALIDATION_FAILED");
+        var details = new java.util.HashMap<String, String>();
+        details.put("source", origin.source());
+        details.put("device", origin.device());
         if (!loginSlots.tryAcquire()) {
-            rejectedLogins.incrementAndGet();
+            // 满载时不再争用数据库连接，计数保留每次拒绝，日志每分钟最多一条。
+            long count = rejectedLogins.incrementAndGet();
+            long minute = clock.instant().getEpochSecond() / 60;
+            long last = lastBusyLog.get();
+            if (minute > last && lastBusyLog.compareAndSet(last, minute))
+                LOG.warn("login_busy rejectedTotal={} requestId={}", count, requestId);
             throw new IdentityFailure("LOGIN_BUSY");
         }
         try (var attempt = attempts.begin(number)) {
             var found = accounts.findByNumber(number);
             boolean matched = credentials.matches(password, found.map(EmployeeAccount::passwordHash).orElse(dummyHash));
             if (!matched || found.isEmpty() || found.get().status() != Status.ACTIVE) {
+                details.put("reason", found.isEmpty() ? "UNKNOWN_ACCOUNT" :
+                        found.get().status() != Status.ACTIVE ? "INACTIVE" : "PASSWORD_MISMATCH");
                 attempt.failed();
                 throw new IdentityFailure("AUTHENTICATION_FAILED");
             }
@@ -82,16 +93,31 @@ public class IdentityService implements IdentityFacade {
             attempt.succeeded();
             String secret = credentials.secret();
             var session = new LoginSession(ids.nextId(), account.id(), account.credentialVersion(), credentials.digest(secret), clock.instant().plus(sessionLifetime));
-            sessions.save(session);
             Login response = response(account, session, session.id() + "." + secret);
-            record("identity.login", "SUCCESS", account, account.id(), requestId);
+            sessions.save(session);
+            details.put("sessionRef", sessionRef(session));
+            record(new AuditFacade.Command(clock.instant(), "identity.login", "SUCCESS", account.id(), number,
+                    account.nickname(), account.id().toString(), requestId, java.util.Map.copyOf(details)));
             return response;
         } catch (IdentityFailure failure) {
-            record(new AuditFacade.Command(clock.instant(), "identity.login", "FAILURE", null, number, null, null, requestId));
+            if (failure.retryAfter() > 0) details.put("retryAfter", Integer.toString(failure.retryAfter()));
+            auditFailure(number, requestId, details, failure.code());
+            throw failure;
+        } catch (RuntimeException failure) {
+            auditFailure(number, requestId, details, "SERVICE_ERROR");
             throw failure;
         } finally {
             loginSlots.release();
         }
+    }
+    private static String sessionRef(LoginSession session) {
+        return UUID.nameUUIDFromBytes(session.id().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+    private void auditFailure(String number, String requestId, java.util.Map<String, String> details, String reason) {
+        if ("AUTHENTICATION_FAILED".equals(reason)) details.putIfAbsent("reason", reason);
+        else details.put("reason", reason);
+        record(new AuditFacade.Command(clock.instant(), "identity.login", "FAILURE", null, number, null, null,
+                requestId, java.util.Map.copyOf(details)));
     }
     public int activeLogins() { return LOGIN_CONCURRENCY - loginSlots.availablePermits(); }
     public long rejectedLogins() { return rejectedLogins.get(); }
@@ -113,9 +139,9 @@ public class IdentityService implements IdentityFacade {
             auditFailures.incrementAndGet();
             LOG.error("audit_metadata_failed action=identity.logout requestId={} failureType={}", requestId, failure.getClass().getSimpleName());
         }
-        if (account != null) record("identity.logout", "SUCCESS", account, account.id(), requestId);
-        else record(new AuditFacade.Command(clock.instant(), "identity.logout", "SUCCESS", session.accountId(), null, null,
-                session.accountId().toString(), requestId));
+        record(new AuditFacade.Command(clock.instant(), "identity.logout", "SUCCESS", session.accountId(),
+                account == null ? null : account.employeeNumber(), account == null ? null : account.nickname(),
+                session.accountId().toString(), requestId, java.util.Map.of("sessionRef", sessionRef(session))));
     }
     @Override public AccountView authenticate(UUID accountId, UUID sessionId, long version) {
         var session = sessions.find(sessionId).orElseThrow(() -> new IdentityFailure("AUTHENTICATION_FAILED"));

@@ -41,8 +41,49 @@ function OrderPagination({ total, page, busy, onPage, bottom = false }: {
     <span className="page-count">第 {state.current} / {state.last} 页</span>
   </nav>;
 }
-export function AdminOrders({ canExport, canReadDeleted, profileUpdatedAt, initialView, onViewChange, onOpenOrder, onWritingChange }: {
-  canExport: boolean; canReadDeleted: boolean; profileUpdatedAt: number;
+const issues = {
+  COMPLETED_UNPAID: '已完成未登记付款', MISSING_AMOUNT: '已完成未填金额',
+  CANCELLED_PAID: '已取消仍登记已付', OVERDUE_UNPAID: '已完成且出货超过 7 天未付', EARLY_DATE: '取货日期早于录单日',
+};
+type Review = { total: number; items: { orderId: string; orderNo: string; receiveDate: string }[] };
+
+function ReviewOrders({ openOrder }: { openOrder: (event: MouseEvent<HTMLAnchorElement>, id: string) => void }) {
+  const [issue, setIssue] = useState('COMPLETED_UNPAID');
+  const [page, setPage] = useState(1);
+  const client = useQueryClient();
+  const query = useQuery({
+    queryKey: ['management-orders', false, 'review', issue, page], gcTime: 0,
+    queryFn: ({ signal }) => readQueryWithDenial<Review>(`/admin/orders/review?issue=${issue}&page=${page}`, signal),
+  });
+  const data = query.data && !('denied' in query.data) ? query.data : undefined;
+  const error = query.error ?? (query.data && 'denied' in query.data ? query.data.denied : undefined);
+  useEffect(() => {
+    if (error instanceof ApiError && error.status === 403) void client.invalidateQueries({ queryKey: ['me'], exact: true });
+  }, [client, error]);
+  useEffect(() => {
+    if (data && page > 1 && !data.items.length) setPage(Math.max(1, Math.ceil(data.total / 20)));
+  }, [data, page]);
+  return <section className="panel" aria-label="经营异常核对">
+    <p className="muted">核对全部未删除订单，不受下方筛选影响。登记状态请与实际收款、退款和交付记录核实。</p>
+    <label>核对项目<Select label="核对项目" value={issue} onChange={value => { setIssue(value); setPage(1); }}>
+      {Object.entries(issues).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+    </Select></label>
+    <ErrorNotice error={error} />
+    {query.isPending && <Loading />}
+    {!error && data && <>
+      <p role="status">{data.items.length ? `共 ${data.total} 单 · 第 ${page} 页` : '本页没有待核对订单'}</p>
+      {data.items.map(order => <p key={order.orderId}><a href={`#/orders/${order.orderId}`} onClick={e => openOrder(e, order.orderId)}>
+        {order.orderNo} · 取货 {order.receiveDate}</a></p>)}
+      <div className="actions">
+        {page > 1 && <button className="secondary" onClick={() => setPage(page - 1)}>上一页</button>}
+        {data.total > page * 20 && <button className="secondary" onClick={() => setPage(page + 1)}>下一页</button>}
+      </div>
+    </>}
+  </section>;
+}
+
+export function AdminOrders({ canReview, canExport, canReadDeleted, profileUpdatedAt, initialView, onViewChange, onOpenOrder, onWritingChange }: {
+  canReview: boolean; canExport: boolean; canReadDeleted: boolean; profileUpdatedAt: number;
   initialView?: ManagementView | null; onViewChange: (view: ManagementView) => void; onOpenOrder: (id: string) => void; onWritingChange: (pending: boolean) => void;
 }) {
   const client = useQueryClient();
@@ -50,7 +91,9 @@ export function AdminOrders({ canExport, canReadDeleted, profileUpdatedAt, initi
   const [applied, setApplied] = useState(initialView?.applied || draft);
   const [page, setPage] = useState(initialView?.page || 1);
   const [validation, setValidation] = useState('');
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [sizesOpen, setSizesOpen] = useState(true);
   const [downloadError, setDownloadError] = useState<unknown>(null);
   const [deletedDenial, setDeletedDenial] = useState<{ error: ApiError; profileUpdatedAt: number }>();
   const pendingDrill = useRef(false);
@@ -163,6 +206,8 @@ export function AdminOrders({ canExport, canReadDeleted, profileUpdatedAt, initi
     finally { if (active.current?.controller === controller) { active.current = null; setBusy(false); onWritingChange(false); } }
   }
   return <div className="management-page"><div className="page-heading"><div><h1>订单查询与统计</h1></div></div>
+    {canReview && !deleted && <button type="button" className="secondary" aria-expanded={reviewOpen} onClick={() => setReviewOpen(!reviewOpen)}>经营异常核对</button>}
+    {canReview && !deleted && reviewOpen && <ReviewOrders openOrder={openOrder} />}
     <div className="actions" aria-label="快捷查询"><button type="button" className="secondary" disabled={busy} onClick={() => preset('todayCreated')}>今天录入</button>
       <button type="button" className="secondary" disabled={busy} onClick={() => preset('monthWithNotes')}>本月出货有备注</button>{deletedAvailable && <button type="button" className="secondary" disabled={busy} aria-pressed={Boolean(applied.deleted)} onClick={() => { const date = today(), next = { ...defaultManagementDraft(date), from: shiftDate(date, -29), deleted: true, includeCancelled: true }; setDraft(next); setApplied(next); setPage(1); setValidation(''); setNotice(''); }}>已删除订单</button>}{applied.deleted && <button type="button" className="secondary" disabled={busy} onClick={resetDeletedView}>返回正常订单</button>}</div>
     {applied.deleted && <p className="notice" role="status">按删除日期查询已删除订单。恢复前仅可查看，不参与经营统计。</p>}
@@ -205,8 +250,13 @@ export function AdminOrders({ canExport, canReadDeleted, profileUpdatedAt, initi
       <p className="report-range">{applied.allUnpaid ? '所有历史未付款 · 不限日期 · 按下单时间从早到晚（含已取消订单）' : `${businessDate(applied.from)} 至 ${businessDate(applied.through)} · ${applied.dateBasis === 'CREATED' ? '录单日期' : '取货日期'}`}{applied.hasWorkNotes && ' · 仅有工作备注'}</p>
       <div className="report-payment-summary"><span>已付款订单总额 <strong>¥{exactYuan(report.totals.paidAmountCents)}</strong></span><span>未付款订单总额 <strong>¥{exactYuan(report.totals.unpaidAmountCents)}</strong></span>{report.totals.missingAmountOrders > 0 && <span>未报价 {report.totals.missingAmountOrders} 单</span>}</div>
       <details className="help-details"><summary>统计口径</summary><p>尺寸按填写文本精确匹配，商品数量仅统计匹配尺寸、商品名称的商品；金额按整单约定金额统计，不代表实收，不随商品筛选拆分。同一订单可计入多个尺寸组。{applied.allUnpaid ? '分组筛选需先选择日期范围。' : ''}</p></details>
-      <section className="panel report-group"><h2>蛋糕尺寸统计</h2><p className="table-scroll-hint">左右滑动查看完整表格</p>{report.totals.unclassifiedCakeQuantity > 0 && <p className="form-help">尺寸未填写 {report.totals.unclassifiedCakeQuantity} 个</p>}
+      <section className="panel report-group">
+        <div className="page-heading"><h2>蛋糕尺寸统计</h2>
+          <button type="button" className="text-button" aria-expanded={sizesOpen} aria-controls="cake-size-report" onClick={() => setSizesOpen(!sizesOpen)}>{sizesOpen ? '收起' : '展开'}</button>
+        </div>
+        <div id="cake-size-report" hidden={!sizesOpen}><p className="table-scroll-hint">左右滑动查看完整表格</p>{report.totals.unclassifiedCakeQuantity > 0 && <p className="form-help">尺寸未填写 {report.totals.unclassifiedCakeQuantity} 个</p>}
         {!report.sizes.length ? <p className="muted">暂无匹配蛋糕。</p> : <div className="table-scroll" tabIndex={0} role="region" aria-label="蛋糕尺寸统计，可左右滚动"><table className="management-table"><thead><tr><th>尺寸</th><th>蛋糕数量</th><th>涉及订单</th><th>查看</th></tr></thead><tbody>{report.sizes.map(r => <tr key={r.size === null ? 'missing' : `size:${r.size}`}><td className="product-spec-text">{r.size ?? '尺寸未填写'}</td><td>{r.cakeQuantity} 个</td><td>{r.orderCount} 单</td><td>{r.size && <button type="button" className="text-button" disabled={busy || modified || applied.allUnpaid} onClick={() => drill({ sizeInches: r.size! })}>查看 {r.size} 明细</button>}</td></tr>)}</tbody></table></div>}
+        </div>
       </section>
 
       </>}<h2 ref={orderResults} className="order-results-heading">{applied.deleted ? '已删除订单明细' : '订单明细'}</h2>

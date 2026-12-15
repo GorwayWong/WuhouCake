@@ -14,9 +14,10 @@ public interface OrderQueries {
             Instant plannedFinishAt, Instant pickupAt, LocalDate pickupDate) { }
 
     long paymentOrderCount(LocalDate date, String kind, Instant from, Instant to);
-    List<PaymentOrder> paymentOrders(LocalDate date, String kind, Instant from, Instant to, long offset);
+    List<PaymentOrder> paymentOrders(LocalDate date, String kind, Instant from, Instant to, int limit, long offset);
     record PaymentOrder(UUID orderId, String orderNo, Instant createdAt, LocalDate calendarDate,
-            Instant paidAt, String amountCents, String paymentStatus, String status, String currentStageCode, String fulfillmentType, String orderName) { }
+            Instant paidAt, String amountCents, String paymentStatus, String status, String currentStageCode, String fulfillmentType, String orderName,
+            String memberPhone, List<String> paymentMethods) { }
     List<CalendarDay> calendar(LocalDate from, LocalDate to);
     List<PendingOrder> pending(LocalDate date);
     WorkbenchBudget workbenchBudget(LocalDate date);

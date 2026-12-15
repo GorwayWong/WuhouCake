@@ -5,6 +5,7 @@ import java.util.concurrent.*;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.*;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.xaspire.WuhouCake.order.adapter.web.*;
 import org.xaspire.WuhouCake.order.application.service.OrderService;
 import org.xaspire.WuhouCake.order.application.service.OrderQueryService;
@@ -22,6 +23,12 @@ public class OrderWebComposition {
     @Bean OrderFileController orderFileController(OrderImageService images, OrderExportService exports) { return new OrderFileController(images, exports); }
     @Bean OrderController orderController(OrderService orders, org.xaspire.WuhouCake.order.application.service.OrderCreationService creations) { return new OrderController(orders, creations); }
     @Bean OrderQueryController orderQueryController(OrderQueryService queries) { return new OrderQueryController(queries); }
+    // 后台维护可能连续执行多批数据库操作，不能占用 SSE 心跳和连接到期的计时线程。
+    @Bean ThreadPoolTaskScheduler taskScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setThreadNamePrefix("maintenance-");
+        return scheduler;
+    }
     @Bean(destroyMethod = "shutdownNow") ScheduledExecutorService orderStreamScheduler() {
         var scheduler = new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().name("order-stream-timer-", 0).factory());
         scheduler.setRemoveOnCancelPolicy(true);
@@ -40,6 +47,15 @@ public class OrderWebComposition {
         io.micrometer.core.instrument.FunctionCounter.builder("wuhou.sse.rejected", streams, OrderStreams::rejectedCount).register(metrics);
         io.micrometer.core.instrument.FunctionCounter.builder("wuhou.sse.send.failures", streams, OrderStreams::sendFailureCount).register(metrics);
         io.micrometer.core.instrument.FunctionCounter.builder("wuhou.sse.queue.overflows", streams, OrderStreams::overflowCount).register(metrics);
+        for (var reason : OrderStreams.Rejection.values()) {
+            io.micrometer.core.instrument.FunctionCounter.builder("wuhou.sse.refusals", streams, s -> s.rejectedCount(reason))
+                    .tag("reason", reason.name().toLowerCase(java.util.Locale.ROOT)).register(metrics);
+        }
+        for (var reason : OrderStreams.End.values()) {
+            io.micrometer.core.instrument.FunctionCounter.builder("wuhou.sse.ended", streams, s -> s.endedCount(reason))
+                    .tag("reason", reason.name().toLowerCase(java.util.Locale.ROOT)).register(metrics);
+        }
+        io.micrometer.core.instrument.FunctionCounter.builder("wuhou.sse.lifetime.seconds", streams, OrderStreams::lifetimeSeconds).register(metrics);
         return streams;
     }
     @Bean OrderInboxController orderInboxController(org.xaspire.WuhouCake.order.application.service.OrderInboxService service) { return new OrderInboxController(service); }

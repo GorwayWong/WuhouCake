@@ -28,6 +28,11 @@ public final class OrderStreamController {
                     .body(streams.subscribe(accountId, version.longValue(), jwt.getExpiresAt(),
                             () -> identity.authenticate(accountId, sessionId, version.longValue()).access().allows(ORDER_READ)));
         } catch (IllegalArgumentException failure) { return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build(); }
-        catch (RejectedExecutionException failure) { return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build(); }
+        catch (RejectedExecutionException failure) {
+            boolean account = failure instanceof OrderStreams.CapacityException capacity
+                    && capacity.reason == OrderStreams.Rejection.ACCOUNT_LIMIT;
+            return ResponseEntity.status(account ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.SERVICE_UNAVAILABLE)
+                    .cacheControl(CacheControl.noStore()).header(HttpHeaders.RETRY_AFTER, account ? "15" : "5").build();
+        }
     }
 }

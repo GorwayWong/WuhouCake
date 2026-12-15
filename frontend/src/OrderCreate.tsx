@@ -1,5 +1,6 @@
 import { PriceAmountHint, PriceReference, draftPriceItems } from './PriceReference';
 import { draftQuoteCents } from './orderForm';
+import { today } from './dates';
 import { Select } from './Select';
 import { PaymentChannels } from './PaymentChannels';
 import { selectedMethods } from './orderPayment';
@@ -174,6 +175,8 @@ export function OrderCreate({ packageUpdatesLive, draft, initialDraft, onChange,
           </Select></Field>
           <div className="create-grid create-time-grid">
             <Field label={pickupTimeLabel(draft.fulfillmentType) + ' *'} name="requestedReceiveAt" error={errors.requestedReceiveAt || errors.requestedReceiveDate}><DateInput label={pickupTimeLabel(draft.fulfillmentType)} disabled={editBlocked} {...inputProps('requestedReceiveAt')} type="datetime-local" dateDisplay={draft.plannedFinishAt && draft.plannedFinishAt.slice(0, 10) !== draft.requestedReceiveDate ? 'full' : 'business'} compactTime showTimeHint={false} timeOptional resetTimeOnDateChange value={draft.requestedReceiveAt} onChange={(value, parts) => change({ ...changePickupTime(draft, value), requestedReceiveDate: parts?.date || '' })} required /></Field>
+            {draft.requestedReceiveAt && draft.requestedReceiveAt.slice(0, 10) < today() &&
+              <p className="notice" role="status">取货日期早于今天，请确认是否为历史补录。</p>}
             <Field label="出品时间" name="plannedFinishAt" error={errors.plannedFinishAt}><DateInput label="出品时间" disabled={editBlocked} {...inputProps('plannedFinishAt')} type="datetime-local" dateDisplay={draft.plannedFinishAt && draft.plannedFinishAt.slice(0, 10) !== draft.requestedReceiveDate ? 'full' : 'business'} compactTime value={draft.plannedFinishAt} onChange={value => change(changeFinishTime(draft, value))} /><FinishTimeHelp draft={draft} error={errors.plannedFinishAt} disabled={editBlocked} onChange={change} /></Field>
           </div>
           <div className="create-grid create-customer-grid">

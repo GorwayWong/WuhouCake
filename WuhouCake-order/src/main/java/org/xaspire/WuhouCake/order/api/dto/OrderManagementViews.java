@@ -5,6 +5,9 @@ import java.util.List;
 
 public final class OrderManagementViews {
     private OrderManagementViews() { }
+    public enum Issue { COMPLETED_UNPAID, MISSING_AMOUNT, CANCELLED_PAID, OVERDUE_UNPAID, EARLY_DATE }
+    public record ReviewOrder(String orderId, String orderNo, LocalDate receiveDate) { }
+    public record Review(List<ReviewOrder> items, long total) { }
     public record Row(String orderId, String orderNo, LocalDate receiveDate, String status, String paymentStatus, String fulfillmentType,
             String phone, String customerName, String employeeNumber, String employeeName, String createdBy,
             String totalAmountCents, long matchingQuantity, long cakeQuantity, String products, List<String> productTypes, boolean deleted) { }

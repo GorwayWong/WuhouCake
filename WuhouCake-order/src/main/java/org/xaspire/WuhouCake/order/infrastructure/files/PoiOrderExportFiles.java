@@ -243,7 +243,7 @@ public final class PoiOrderExportFiles implements OrderExportFiles {
         } while (more);
     }
     private static String money(Long cents) { return cents == null ? "未填写" : BigDecimal.valueOf(cents, 2).toPlainString(); }
-    private static String time(Instant instant) { return instant == null ? "未填写" : TIME.format(instant); }
+    static String time(Instant instant) { return instant == null ? "未填写" : TIME.format(instant); }
     private static String scope(UUID itemId, Map<UUID, String> names) { return itemId == null ? "整张订单" : names.getOrDefault(itemId, "历史商品"); }
     static String paymentMethodsLabel(List<String> methods, String legacyMethod, String status) {
         if (!methods.isEmpty()) return methods.stream().map(PoiOrderExportFiles::paymentMethodLabel)

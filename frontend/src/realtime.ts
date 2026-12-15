@@ -139,28 +139,43 @@ export function connectOrders(client: QueryClient, status: (value: Connection) =
   let retry: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
+  let suspended = false;
+  let retryFloor: ReturnType<typeof setTimeout> | undefined;
+  let background: ReturnType<typeof setTimeout> | undefined;
   function cancelRetry() {
     clearTimeout(retry);
     retry = undefined;
   }
   async function connect() {
-    if (stopped || offline || active) return;
+    if (stopped || suspended || offline || active || retryFloor !== undefined) return;
     const controller = new AbortController();
     active = controller;
     status(attempts ? 'reconnecting' : 'connecting');
-    let openedAt = 0;
+    let openedAt = 0, retryAfter = 0;
     const touch = () => { clearTimeout(watchdog); watchdog = setTimeout(() => controller.abort(), 45000); };
     touch();
     try {
       const response = await authenticatedFetch('/orders/stream', { signal: controller.signal, headers: { Accept: 'text/event-stream' } });
       if (stopped || controller.signal.aborted) return;
+      if (response.status === 429 || response.status === 503) {
+        const seconds = Number(response.headers.get('Retry-After'));
+        if (Number.isFinite(seconds)) retryAfter = Math.min(60000, Math.max(0, seconds * 1000));
+        // 网络恢复和前后台切换可以唤醒普通退避，但不能提前越过服务端等待期限。
+        if (retryAfter > 0) retryFloor = setTimeout(() => {
+          retryFloor = undefined;
+          if (retry === undefined && !active) void connect();
+        }, retryAfter);
+      }
       if (response.status === 403) {
         close();
         status('denied');
         onDenied?.();
         return;
       }
-      if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('Stream unavailable');
+      if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error('Stream unavailable');
+      }
       openedAt = Date.now();
       const parser = createParser({ onEvent: event => {
         if (stopped || controller.signal.aborted) return;
@@ -180,17 +195,17 @@ export function connectOrders(client: QueryClient, status: (value: Connection) =
     finally {
       clearTimeout(watchdog);
       active = undefined;
-      if (resume && !stopped && !offline) {
+      if (resume && !stopped && !offline && !suspended) {
         resume = false;
         void connect();
-      } else if (!stopped && !offline) {
+      } else if (!stopped && !offline && !suspended) {
         // 短暂 ready 不代表网络稳定，至少跨过两次心跳再重置退避。
         if (openedAt && Date.now() - openedAt >= 30000) attempts = 0;
         status('reconnecting'); attempts++;
         retry = setTimeout(() => {
           retry = undefined;
           void connect();
-        }, Math.min(30000, 1000 * 2 ** Math.min(attempts - 1, 5)) + Math.random() * 400);
+        }, Math.max(retryAfter, Math.min(30000, 1000 * 2 ** Math.min(attempts - 1, 5))) + Math.random() * 400);
       }
     }
   }
@@ -211,13 +226,37 @@ export function connectOrders(client: QueryClient, status: (value: Connection) =
     if (active) resume = true;
     else void connect();
   }
+  function visibility() {
+    clearTimeout(background);
+    if (document.visibilityState === 'hidden') {
+      // 短暂切应用时保留健康连接，长期后台页让出连接名额。
+      background = setTimeout(() => {
+        if (stopped) return;
+        suspended = true;
+        cancelRetry();
+        active?.abort();
+        status('reconnecting');
+      }, 30000);
+      return;
+    }
+    // 前台补读由 QueryClient 的 refetchOnWindowFocus 负责，避免取消刚发出的读取。
+    if (suspended) {
+      suspended = false;
+      if (active) resume = true;
+      else void connect();
+    }
+  }
+  document.addEventListener?.('visibilitychange', visibility);
+  if (document.visibilityState === 'hidden') visibility();
   window.addEventListener('offline', onOffline);
   window.addEventListener('online', onOnline);
   void connect();
   return close;
 
   function close() {
-    stopped = true; cancelRetry(); clearTimeout(watchdog); active?.abort();
+    stopped = true; cancelRetry(); clearTimeout(retryFloor); clearTimeout(watchdog); active?.abort();
+    clearTimeout(background);
+    document.removeEventListener?.('visibilitychange', visibility);
     window.removeEventListener('offline', onOffline);
     window.removeEventListener('online', onOnline);
   }

@@ -73,6 +73,7 @@ graphify-out/
 .memsearch/
 .agents/
 .codex/
+.codex-attachments/
 .claude/
 .opencode/
 .aider*

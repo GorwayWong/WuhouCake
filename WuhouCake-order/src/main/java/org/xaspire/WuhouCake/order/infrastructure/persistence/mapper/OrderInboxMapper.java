@@ -30,6 +30,22 @@ public interface OrderInboxMapper extends OrderInbox {
         ORDER BY n.received_at DESC,n.order_id LIMIT 20 OFFSET #{offset}
         """)
     List<Entry> entries(String account,String category,long offset,boolean canReadDeleted);
+    // ctid 只在本条语句内定位已加锁的行，避免删除时再次扫描整张提醒表。
+    @Select(value = """
+        WITH expired AS (
+            SELECT ctid FROM order_inbox
+            WHERE received_at < statement_timestamp() - interval '336 hours'
+            ORDER BY received_at, account_id, category, order_id LIMIT #{limit} FOR UPDATE SKIP LOCKED
+        )
+        DELETE FROM order_inbox n USING expired e
+        WHERE n.ctid=e.ctid
+          AND n.received_at < statement_timestamp() - interval '336 hours'
+        RETURNING n.account_id::text
+        """, affectData = true)
+    @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
+    List<String> purgeExpired(@Param("limit") int limit);
+    @Select("SELECT EXISTS (SELECT 1 FROM order_inbox WHERE received_at < statement_timestamp() - interval '336 hours')")
+    boolean hasExpired();
     @Select("SELECT pg_current_snapshot()::text")
     String snapshot();
     @Delete("DELETE FROM order_inbox" + FILTER + " AND pg_visible_in_snapshot(written_by, CAST(#{snapshot} AS pg_snapshot))")

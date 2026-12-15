@@ -8,6 +8,8 @@ import static org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.ORDER_
 import static org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.invalid;
 
 public interface OrderManagementQueries {
+    record ReviewRow(String orderId, String orderNo, LocalDate receiveDate, long total) { }
+    List<ReviewRow> review(String issue, long offset);
     record Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
             String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName, String orderingMethod, String paymentMethod, boolean hasWorkNotes) {
         public Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,

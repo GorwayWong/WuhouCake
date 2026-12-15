@@ -5,6 +5,9 @@ import java.io.ByteArrayInputStream;
 import java.net.*;
 import java.net.http.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.apache.commons.compress.utils.SeekableInMemoryByteChannel;
 import org.apache.poi.openxml4j.opc.OPCPackage;
@@ -12,10 +15,12 @@ import org.apache.poi.openxml4j.util.ZipFileZipEntrySource;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.context.*;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.xaspire.WuhouCake.bootstrap.integration.JwtTestKeys;
@@ -55,6 +60,78 @@ class WorkflowManagementIT {
     }
     @AfterAll void cleanup() { reset(operations, orderActivities, management, creations); clearRedis(); jdbc.execute("DROP SCHEMA " + SCHEMA + " CASCADE"); }
     private void clearRedis() { var keys = redis.keys(NAMESPACE + ":*"); if (keys != null && !keys.isEmpty()) redis.delete(keys); }
+    @Autowired org.xaspire.WuhouCake.order.application.service.OrderInboxService inboxMaintenance;
+
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+    @Test void blockedMaintenanceDoesNotDelayStreamTimers(
+            @Autowired @Qualifier("taskScheduler") TaskScheduler maintenance,
+            @Autowired @Qualifier("orderStreamScheduler") ScheduledExecutorService streams) throws Exception {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var task = maintenance.schedule(() -> {
+            started.countDown();
+            try { release.await(); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        }, java.time.Instant.now());
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertTrue(streams.submit(() -> true).get(3, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            task.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test void cleanupCommitsOneBatchAtATimeAndSkipsConcurrentUpdates() throws Exception {
+        assertTrue(jdbc.queryForObject("SELECT to_regclass('order_inbox_expiry') IS NOT NULL", Boolean.class));
+        var id = a.data("POST", "/api/orders", create(a.id)).path("orderId").asText();
+        jdbc.update("""
+                INSERT INTO order_inbox(account_id,category,order_id,order_no,change_type,version,received_at)
+                SELECT gen_random_uuid(),'STATUS',id,order_no,'CREATED',1,now()-interval '15 days'
+                FROM cake_order CROSS JOIN generate_series(1,501) WHERE id=?::uuid
+                """, id);
+        jdbc.update("UPDATE order_inbox SET received_at=now()-interval '15 days' WHERE account_id=?::uuid", b.id);
+        var outer = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        outer.executeWithoutResult(transaction -> {
+            jdbc.update("UPDATE order_inbox SET received_at=now() WHERE account_id=?::uuid", b.id);
+            assertEquals(500, inboxMaintenance.purgeExpired());
+            assertEquals(1, inboxMaintenance.purgeExpired());
+            assertEquals(0, inboxMaintenance.purgeExpired());
+            assertTrue(inboxMaintenance.hasExpired());
+            transaction.setRollbackOnly();
+        });
+        assertEquals(1, inboxMaintenance.purgeExpired());
+        assertFalse(inboxMaintenance.hasExpired());
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order", Integer.class));
+    }
+
+    @Test void oldNoticesExpireWithoutDeletingOrdersAndReviewExcludesDeleted() throws Exception {
+        var order = a.data("POST", "/api/orders", create(a.id));
+        var id = order.path("orderId").asText();
+        int before = jdbc.queryForObject("SELECT count(*) FROM order_inbox", Integer.class);
+        assertTrue(before >= 2);
+        jdbc.update("UPDATE order_inbox SET received_at=now()-interval '15 days' WHERE account_id=?::uuid", b.id);
+        assertEquals(1, inboxMaintenance.purgeExpired());
+        assertEquals(0, inboxMaintenance.purgeExpired());
+        assertEquals(before - 1, jdbc.queryForObject("SELECT count(*) FROM order_inbox", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order", Integer.class));
+        var review = "/api/admin/orders/review?issue=";
+        var profile = b.data("GET", "/api/me", null);
+        admin.data("PATCH", "/api/admin/employees/" + b.id, Map.of("expectedVersion", profile.path("version").asLong(),
+                "nickname", "裱花师", "jobRoles", List.of("DECORATOR")));
+        assertEquals(403, b.raw("GET", review + "EARLY_DATE", null).statusCode());
+        assertEquals(400, admin.raw("GET", review + "UNKNOWN", null).statusCode());
+        jdbc.update("UPDATE cake_order SET created_at=now()+interval '100 years'");
+        assertEquals(id, admin.data("GET", review + "EARLY_DATE", null).at("/items/0/orderId").asText());
+        var outside = admin.data("GET", review + "EARLY_DATE&page=2", null);
+        assertEquals(1, outside.path("total").asInt());
+        assertTrue(outside.path("items").isEmpty());
+        for (var issue : List.of("COMPLETED_UNPAID", "MISSING_AMOUNT", "CANCELLED_PAID", "OVERDUE_UNPAID"))
+            assertEquals(0, admin.data("GET", review + issue, null).path("total").asInt());
+        admin.data("POST", "/api/orders/" + id + "/delete", Map.of("expectedVersion", 0, "reason", "误录"));
+        assertEquals(0, admin.data("GET", review + "EARLY_DATE", null).path("total").asInt());
+    }
     @Test void deletedOrderInboxOnlyShowsProductDetailsToAuthorizedReaders() throws Exception {
         var profile = b.data("GET", "/api/me", null);
         admin.data("PATCH", "/api/admin/employees/" + b.id, Map.of("expectedVersion", profile.path("version").asLong(),

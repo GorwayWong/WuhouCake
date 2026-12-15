@@ -35,6 +35,11 @@ public class OrderManagementController {
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
         return ApiResponse.success(service.search(query.command(), page, size));
     }
+    @GetMapping("/review")
+    public ResponseEntity<ApiResponse<OrderManagementViews.Review>> review(@RequestParam OrderManagementViews.Issue issue,
+            @RequestParam(defaultValue = "1") int page) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(service.review(issue, page)));
+    }
     @GetMapping("/export")
     public ResponseEntity<byte[]> export(@ModelAttribute Query query) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")

@@ -74,6 +74,9 @@ public class SecurityConfiguration {
             }
             authorize.requestMatchers(GET, "/api/order-updates").access(permissions(ORDER_READ));
             authorize.requestMatchers(POST, "/api/order-updates/read", "/api/order-updates/read-category").access(permissions(ORDER_READ));
+            authorize.requestMatchers(GET, "/api/admin/orders/review").access(AuthorizationManagers.anyOf(
+                    permissions(ORDER_REPORT_VIEW, ORDER_AMOUNT_READ),
+                    permissions(ORDER_MANAGEMENT_READ, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_BUSINESS_DETAILS_READ)));
             authorize.requestMatchers(GET, "/api/admin/orders").access(AuthorizationManagers.anyOf(permissions(ORDER_REPORT_VIEW), permissions(ORDER_MANAGEMENT_READ, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_BUSINESS_DETAILS_READ)));
             authorize.requestMatchers(GET, "/api/admin/orders/export").access(permissions(ORDER_MANAGEMENT_READ, ORDER_EXPORT, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_BUSINESS_DETAILS_READ));
             authorize.requestMatchers(POST, "/api/admin/orders/exports/zip").access(permissions(ORDER_MANAGEMENT_READ, ORDER_EXPORT, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_BUSINESS_DETAILS_READ));
@@ -85,6 +88,8 @@ public class SecurityConfiguration {
             authorize.requestMatchers(GET, "/api/employees/options").access(permissions(EMPLOYEE_DIRECTORY_READ));
             authorize.requestMatchers(GET, "/api/orders/{id}/activities").access(permissions(ORDER_READ, ORDER_ACTIVITY_READ, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_BUSINESS_DETAILS_READ));
             authorize.requestMatchers(GET, "/api/orders/workbench/payment-summary").access(permissions(ORDER_READ, ORDER_AMOUNT_READ));
+            authorize.requestMatchers(GET, "/api/orders/workbench/payment-orders/export").access(permissions(
+                    ORDER_READ, ORDER_MANAGEMENT_READ, ORDER_EXPORT, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_BUSINESS_DETAILS_READ));
             authorize.requestMatchers(GET, "/api/orders/workbench/payment-orders").access(permissions(ORDER_READ, ORDER_AMOUNT_READ));
             authorize.requestMatchers(GET, "/api/orders/workbench/receipt-summary").access(permissions(ORDER_READ, ORDER_AMOUNT_READ));
             authorize.requestMatchers(GET, "/api/orders/workbench/cake-bases",

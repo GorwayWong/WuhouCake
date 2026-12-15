@@ -37,6 +37,7 @@ export function errorText(error: unknown): string {
     ORDER_ADDRESS_TOO_LONG: '地址最多填写 2000 个字符。',
     ORDER_ITEM_SPEC_TOO_LARGE: '当前商品规格过长，请精简后保存。',
     ORDER_SPEC_TOO_LARGE: '订单内商品规格总量过大，请精简后保存。',
+    LOGIN_THROTTLED: '登录尝试次数过多，请稍后再试。',
     LOGIN_BUSY: '登录请求较多，请稍后重试。',
     AUTHENTICATION_FAILED: '工号或密码有误，或登录已过期。',
     SESSION_CHANGED: '当前标签页的登录会话已变更，请重新登录。',
@@ -120,7 +121,7 @@ export function errorText(error: unknown): string {
 async function decode<T>(response: Response, started?: number, retryAfter?: string): Promise<T> {
   const body = await response.json().catch(() => null);
   if (started !== undefined && started !== generation) throw new ApiError(401, 'AUTHENTICATION_FAILED');
-  if (!response.ok || !body?.success) throw new ApiError(response.status, body?.code || `HTTP_${response.status}`, retryAfter,
+  if (!response.ok || !body?.success) throw new ApiError(response.status, body?.code || `HTTP_${response.status}`, retryAfter ?? response.headers.get('Retry-After') ?? undefined,
     response.status === 409 && ['DUPLICATE_REVIEW_REQUIRED', 'PACKAGE_IMAGE_CHANGED'].includes(body?.code) ? body.data : undefined);
   if (hasUnsafeMoneyNumber(body.data)) throw new ApiError(502, 'UNSAFE_MONEY_AMOUNT');
   return body.data;

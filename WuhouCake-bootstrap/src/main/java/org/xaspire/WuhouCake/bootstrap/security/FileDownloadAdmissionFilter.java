@@ -42,7 +42,8 @@ final class FileDownloadAdmissionFilter extends OncePerRequestFilter {
         if (path == null || path.isEmpty()) path = request.getRequestURI();
         String method = request.getMethod();
         boolean read = method.equals("GET") || method.equals("HEAD");
-        boolean export = read && path.equals("/api/admin/orders/export")
+        boolean export = read && (path.equals("/api/admin/orders/export")
+                || path.equals("/api/orders/workbench/payment-orders/export"))
                 || method.equals("POST") && (path.equals("/api/admin/orders/exports/zip") || ORDER_EXPORT.matcher(path).matches());
         boolean image = read && IMAGE.matcher(path).matches();
         if (!export && !image) {

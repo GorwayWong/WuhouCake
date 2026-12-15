@@ -13,6 +13,7 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.xaspire.WuhouCake.order.domain.port.OrderManagementQueries.*;
+import org.xaspire.WuhouCake.order.domain.port.OrderQueries.PaymentOrder;
 import org.xaspire.WuhouCake.order.domain.port.OrderReportFiles;
 import org.xaspire.WuhouCake.order.domain.model.valobj.OrderFailure;
 import org.xaspire.WuhouCake.order.domain.model.valobj.ProductCategories;
@@ -123,6 +124,34 @@ public final class PoiOrderReportFiles implements OrderReportFiles {
             return output.toByteArray();
         } catch (IOException failure) { throw new UncheckedIOException(failure); }
     }
+    @Override public byte[] paymentOrders(boolean receipt, List<PaymentOrder> orders, Runnable checkDeadline) {
+        try (var book = new SXSSFWorkbook(64); var output = new ByteArrayOutputStream()) {
+            book.setCompressTempFiles(true);
+            var sheet = book.createSheet(receipt ? "当日付款订单" : "当天出货未付款订单");
+            var header = book.createCellStyle();
+            var font = book.createFont();
+            font.setBold(true);
+            header.setFont(font);
+            heading(sheet, header, "订单号", "订单名称", receipt ? "付款时间" : "下单时间", "客户取货日期",
+                    receipt ? "会员号" : "付款时间", "订单总金额（元）", receipt ? "付款方式" : "付款状态", "订单状态");
+            var money = book.createCellStyle();
+            money.setDataFormat(book.createDataFormat().getFormat("0.00"));
+            for (var order : orders) {
+                checkDeadline.run();
+                var amount = order.amountCents() == null ? null : new BigDecimal(order.amountCents()).movePointLeft(2);
+                var detail = row(sheet, order.orderNo(), order.orderName(),
+                        PoiOrderExportFiles.time(receipt ? order.paidAt() : order.createdAt()), order.calendarDate(),
+                        receipt ? order.memberPhone() : null, amount != null && amount.precision() > 15 ? amount.toPlainString() : amount,
+                        receipt ? PoiOrderExportFiles.paymentMethodsLabel(order.paymentMethods(), null, order.paymentStatus()) : label(order.paymentStatus()),
+                        OrderExportStatus.order(order.status(), order.fulfillmentType()));
+                detail.getCell(5).setCellStyle(money);
+            }
+            filter(sheet, 8);
+            book.write(new PoiOrderExportFiles.BoundedOutputStream(output, REPORT_XLSX_BYTES, checkDeadline));
+            return output.toByteArray();
+        } catch (IOException failure) { throw new UncheckedIOException(failure); }
+    }
+
     private static void heading(Sheet sheet, CellStyle header, Object... headings) {
         for (var cell : row(sheet, headings)) {
             cell.setCellStyle(header);

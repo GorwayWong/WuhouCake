@@ -437,6 +437,163 @@ const reportPage = (orderNo, page, deleted = false) => ({
 const paymentPage = (orderNo, page) => ({ page, total: 1, orders: [{ orderId, orderNo, calendarDate: '2026-11-05',
   amountCents: '52000', paymentStatus: 'UNPAID', status: 'CAKE_BASE' }] });
 const focusWorkspace = page => page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+
+for (const source of ['账号撤回导出权限', '明细返回 403']) {
+  test(`付款导出遇到${source}，紧接着完成的文件不会保存`, async t => {
+    const { context, page, model, errors } = await createOrderFixture(browser, base);
+    t.after(() => closeTestContext(context));
+    model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_EXPORT');
+    const denyList = source === '明细返回 403';
+    let revoked = false;
+    await context.route('**/workbench/payment-orders?**', route => revoked && denyList
+      ? fail(route, 403, 'FORBIDDEN') : ok(route, paymentPage('A001', 1)));
+    await context.route('**/workbench/payment-orders/export?**', route => route.fulfill({
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'synthetic download',
+    }));
+    await page.addInitScript(denyList => {
+      const blob = Response.prototype.blob, json = Response.prototype.json;
+      window.paymentDownloads = 0;
+      document.addEventListener('click', e => { if (e.target.download) window.paymentDownloads++; }, true);
+      Response.prototype.blob = async function () {
+        const file = await blob.call(this);
+        if (this.url.includes('/payment-orders/export?')) {
+          await new Promise(resolve => { window.releasePaymentFile = resolve; });
+          window.paymentFileReleased = true;
+        }
+        return file;
+      };
+      Response.prototype.json = async function () {
+        const body = await json.call(this);
+        const denied = denyList ? this.url.includes('/payment-orders?') && this.status === 403
+          : this.url.endsWith('/api/me') && !body.data.access.permissions.includes('ORDER_EXPORT');
+        // 在下一个任务释放已读完的文件，不等待 React 更新按钮或卸载组件。
+        if (denied && window.releasePaymentFile) setTimeout(window.releasePaymentFile, 0);
+        return body;
+      };
+    }, denyList);
+    await page.goto(base + '/?case=payment-race#/payment-orders?date=2026-11-05&kind=RECEIPT');
+    await page.getByRole('button', { name: '导出全部 Excel' }).click();
+    await page.waitForFunction(() => !!window.releasePaymentFile);
+    revoked = true;
+    if (!denyList) model.permissions = model.permissions.filter(p => p !== 'ORDER_EXPORT');
+    await focusWorkspace(page);
+    await page.waitForFunction(() => window.paymentFileReleased);
+    await page.getByRole('button', { name: /导出全部 Excel|正在生成/ }).waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.paymentDownloads), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('付款明细仅收回客户权限后立即隐藏会员号，保留订单金额', async t => {
+  const { context, page, model } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_EXPORT');
+  const refresh = Promise.withResolvers();
+  t.after(() => refresh.resolve());
+  const phone = '13800000000';
+  let revoked = false;
+  await context.route('**/workbench/payment-orders?**', async route => {
+    const data = paymentPage('A001', 1);
+    Object.assign(data.orders[0], { paymentStatus: 'PAID', memberPhone: phone });
+    if (revoked) await refresh.promise;
+    await ok(route, data);
+  });
+  await page.goto(base + '/#/payment-orders?date=2026-11-05&kind=RECEIPT');
+  await page.reload();
+  await page.getByText(phone, { exact: true }).waitFor();
+  const button = page.getByRole('button', { name: '导出全部 Excel' });
+  await button.waitFor();
+  revoked = true;
+  model.permissions = model.permissions.filter(permission => permission !== 'ORDER_CUSTOMER_READ');
+  await focusWorkspace(page);
+  await button.waitFor({ state: 'detached' });
+  assert.equal(await page.getByText(phone, { exact: true }).count(), 0);
+  refresh.resolve();
+  await page.getByText('¥520.00', { exact: true }).waitFor();
+  assert.equal(await page.getByText(phone, { exact: true }).count(), 0);
+  assert.equal(await button.count(), 0);
+});
+
+for (const removed of ['ORDER_CUSTOMER_READ', 'ORDER_EXPORT']) {
+  test(`付款导出 403 后主动刷新账号和明细，撤回 ${removed}`, async t => {
+    const { context, page, model } = await createOrderFixture(browser, base);
+    t.after(() => closeTestContext(context));
+    model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_EXPORT');
+    const phone = '13800000000';
+    let denied = false;
+    await context.route('**/workbench/payment-orders?**', route => {
+      const data = paymentPage(denied ? 'A002' : 'A001', 1);
+      Object.assign(data.orders[0], { paymentStatus: 'PAID',
+        memberPhone: model.permissions.includes('ORDER_CUSTOMER_READ') ? phone : null });
+      return ok(route, data);
+    });
+    await context.route('**/workbench/payment-orders/export?**', route => {
+      denied = true;
+      model.permissions = model.permissions.filter(permission => permission !== removed);
+      return fail(route, 403, 'FORBIDDEN');
+    });
+    await page.goto(base + '/?case=payment-export-denied#/payment-orders?date=2026-11-05&kind=RECEIPT');
+    await page.getByText(phone, { exact: true }).waitFor();
+    const button = page.getByRole('button', { name: '导出全部 Excel' });
+    await Promise.all([
+      page.waitForRequest(req => denied && new URL(req.url()).pathname === '/api/me', { timeout: 5000 }),
+      page.waitForRequest(req => denied && new URL(req.url()).pathname === paymentPath, { timeout: 5000 }),
+      button.click(),
+    ]);
+    await page.getByText('A002', { exact: true }).waitFor();
+    await page.getByText('当前账号不能执行此操作。', { exact: true }).waitFor();
+    await page.getByRole('button', { name: /导出全部 Excel|正在生成/ }).waitFor({ state: 'detached' });
+    assert.equal(await page.getByText(phone, { exact: true }).count(), removed === 'ORDER_CUSTOMER_READ' ? 0 : 1);
+    assert.equal(await page.getByText('¥520.00', { exact: true }).count(), 1);
+  });
+}
+
+for (const restored of [true, false]) {
+  test(`付款导出 403 后查权连续 503，重试确认${restored ? '有权限才恢复下载' : '已撤权则继续隐藏导出'}`, async t => {
+    const { context, page, model } = await createOrderFixture(browser, base);
+    t.after(() => closeTestContext(context));
+    model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_EXPORT');
+    let unavailable = false, failures = 0, exports = 0;
+    await context.route('**/api/me', route => {
+      if (unavailable) {
+        failures++;
+        return fail(route, 503, 'SERVICE_UNAVAILABLE');
+      }
+      return ok(route, { accountId: model.account, nickname: model.account, jobRoles: ['FRONT_DESK'],
+        access: { permissions: model.permissions, uiCapabilities: [] } });
+    });
+    await context.route('**/workbench/payment-orders?**', route => ok(route, paymentPage('A001', 1)));
+    await context.route('**/workbench/payment-orders/export?**', route => {
+      if (++exports === 1) {
+        unavailable = true;
+        return fail(route, 403, 'FORBIDDEN');
+      }
+      return route.fulfill({ contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'test' });
+    });
+    await page.goto(base + '/?case=payment-export-recheck#/payment-orders?date=2026-11-05&kind=SHIPPING_UNPAID');
+    const button = page.getByRole('button', { name: '导出全部 Excel' });
+    await button.click();
+    const retry = page.getByRole('alert').filter({ hasText: '服务暂时不可用' }).getByRole('button', { name: '重试' });
+    await retry.waitFor();
+    assert.equal(failures, 3);
+    assert.equal(await page.getByText('¥520.00', { exact: true }).count(), 1);
+    assert.equal(await button.count(), 0);
+    assert.equal(exports, 1);
+    if (!restored) model.permissions = model.permissions.filter(p => p !== 'ORDER_EXPORT');
+    unavailable = false;
+    await retry.click();
+    await retry.waitFor({ state: 'detached' });
+    if (restored) {
+      const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+      assert.equal(download.suggestedFilename(), '当天出货未付款订单-2026-11-05.xlsx');
+      assert.equal(exports, 2);
+    } else {
+      assert.equal(await button.count(), 0);
+      assert.equal(exports, 1);
+    }
+  });
+}
+
 const managementRow = (page, orderNo) => page.locator('.mobile-order-results .order-result-link').filter({ hasText: orderNo });
 
 for (const { name, hash, path, data, permission, deniedMessage } of [

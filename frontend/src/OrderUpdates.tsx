@@ -56,6 +56,7 @@ export function OrderUpdates({ accountId, currentOrderId, canReadDeleted, live }
       {total > 0 && <b className="inbox-count">{total > 99 ? '99+' : total}</b>}
     </summary>
     <div className="updates-popover">
+      <p className="muted">未读提醒保留 14 天，历史订单仍可查询。</p>
       <div className="inbox-categories">{(['CREATED', 'STATUS'] as const).map(key =>
         <button key={key} type="button" aria-pressed={category === key} onClick={() => select(key)}>
           {labels[key]} {key === 'CREATED' ? data?.created ?? '…' : data?.status ?? '…'}</button>)}</div>

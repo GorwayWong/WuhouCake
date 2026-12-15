@@ -12,7 +12,12 @@ public final class RedisAttempts implements Attempts {
             local now=tonumber(redis.call('TIME')[1])
             redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',now)
             local failed=tonumber(redis.call('GET',KEYS[1]) or '0')
-            if failed+redis.call('ZCARD',KEYS[2])>=5 then return 0 end
+            if failed>=5 then
+                local ttl=redis.call('PTTL',KEYS[1])
+                return -math.max(1,math.ceil(ttl/1000))
+            end
+            -- 在途请求可能立即释放，不能用防止残留占位的过期时间锁住浏览器。
+            if failed+redis.call('ZCARD',KEYS[2])>=5 then return -1 end
             redis.call('ZADD',KEYS[2],now+600,ARGV[1])
             redis.call('EXPIRE',KEYS[2],600)
             return 1
@@ -32,7 +37,8 @@ public final class RedisAttempts implements Attempts {
     @Override public Attempt begin(String number) {
         var keys = List.of(key(number), key(number) + ":pending");
         String token = UUID.randomUUID().toString();
-        if (!Long.valueOf(1).equals(redis.execute(BEGIN, keys, token))) throw new IdentityFailure("LOGIN_THROTTLED");
+        long result = redis.execute(BEGIN, keys, token);
+        if (result < 0) throw new IdentityFailure("LOGIN_THROTTLED", Math.toIntExact(-result));
         return new Attempt() {
             private boolean finished;
             private void finish(String outcome) {

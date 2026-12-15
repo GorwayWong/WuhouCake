@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.xaspire.WuhouCake.order.api.command.OrderCommands.Customer;
 import org.xaspire.WuhouCake.order.api.dto.OrderQueryViews;
 import org.xaspire.WuhouCake.order.domain.port.OrderQueries;
+import org.xaspire.WuhouCake.order.domain.port.OrderReportFiles;
 import org.xaspire.WuhouCake.order.domain.model.valobj.OrderFailure;
 
 import static org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.PRODUCTION_STATUSES;
@@ -19,8 +20,10 @@ public class OrderQueryService {
     private static final ZoneId STORE_ZONE = ZoneId.of("Asia/Shanghai");
     private final OrderQueries queries;
     private final Clock clock;
+    private final OrderReportFiles files;
 
-    public OrderQueryService(OrderQueries queries, Clock clock) {
+    public OrderQueryService(OrderQueries queries, Clock clock, OrderReportFiles files) {
+        this.files = files;
         this.queries = queries;
         this.clock = clock;
     }
@@ -95,17 +98,31 @@ public class OrderQueryService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public OrderQueryViews.PaymentOrders paymentOrders(LocalDate date, String kind, int page) {
         if (date == null || kind == null || !Set.of("RECEIPT", "SHIPPING_PAID", "SHIPPING_UNPAID").contains(kind) || page < 1) throw invalid();
-        Instant from, to;
-        try {
-            from = date.atStartOfDay(STORE_ZONE).toInstant();
-            to = date.plusDays(1).atStartOfDay(STORE_ZONE).toInstant();
-        } catch (DateTimeException failure) { throw invalid(); }
+        var from = storeDayStart(date);
+        var to = paymentDayEnd(date);
         long total = queries.paymentOrderCount(date, kind, from, to);
         int current = (int) Math.min(page, Math.max(1, (total + 9) / 10));
-        var rows = queries.paymentOrders(date, kind, from, to, (current - 1L) * 10).stream()
+        var rows = queries.paymentOrders(date, kind, from, to, 10, (current - 1L) * 10).stream()
                 .map(row -> new OrderQueryViews.PaymentOrder(row.orderId(), row.orderNo(), row.createdAt(), row.calendarDate(),
-                        row.paidAt(), row.amountCents(), row.paymentStatus(), row.status(), row.currentStageCode(), row.fulfillmentType(), row.orderName())).toList();
+                        row.paidAt(), row.amountCents(), row.paymentStatus(), row.status(), row.currentStageCode(), row.fulfillmentType(), row.orderName(),
+                        row.memberPhone(), row.paymentMethods())).toList();
         return new OrderQueryViews.PaymentOrders(date, kind, current, total, rows);
+    }
+
+    private static Instant paymentDayEnd(LocalDate date) {
+        try {
+            return storeDayStart(date.plusDays(1));
+        } catch (DateTimeException failure) { throw invalid(); }
+    }
+
+    public byte[] exportPaymentOrders(LocalDate date, String kind) {
+        if (date == null || !("RECEIPT".equals(kind) || "SHIPPING_UNPAID".equals(kind))) throw invalid();
+        var checkDeadline = OrderExportService.exportDeadline();
+        var from = storeDayStart(date);
+        var to = paymentDayEnd(date);
+        var rows = queries.paymentOrders(date, kind, from, to, 10001, 0);
+        if (rows.size() > 10000) throw new OrderFailure("REPORT_LIMIT_EXCEEDED");
+        return files.paymentOrders("RECEIPT".equals(kind), rows, checkDeadline);
     }
 
     @Transactional(readOnly = true)

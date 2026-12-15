@@ -24,6 +24,7 @@ import org.xaspire.WuhouCake.shared.json.JsonCodec;
 @Configuration(proxyBeanMethods = false)
 @MapperScan(basePackageClasses = OrderMapper.class)
 public class OrderComposition {
+    @Bean OrderInboxMaintenance orderInboxMaintenance(OrderInboxService inbox) { return new OrderInboxMaintenance(inbox); }
     @Bean OrderInboxService orderInboxService(OrderInbox inbox, IdentityFacade identity, ApplicationEventPublisher events) {
         return new OrderInboxService(inbox, identity, events);
     }
@@ -81,7 +82,7 @@ public class OrderComposition {
         return new OrderExportService(snapshots, files);
     }
     @Bean OrderQueries orderQueries(OrderQueryMapper mapper, JsonCodec json) { return new PostgresOrderQueries(mapper, json); }
-    @Bean OrderQueryService orderQueryService(OrderQueries queries, Clock clock) { return new OrderQueryService(queries, clock); }
+    @Bean OrderQueryService orderQueryService(OrderQueries queries, Clock clock, OrderReportFiles files) { return new OrderQueryService(queries, clock, files); }
     @Bean Orders orders(OrderMapper mapper, JsonCodec json) { return new PostgresOrders(mapper, json); }
     @Bean OrderActivities orderActivities(OrderActivityMapper mapper, JsonCodec json) {
         return new PostgresOrderActivities(mapper, json);

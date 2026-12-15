@@ -101,12 +101,16 @@ public class ApiErrors {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore())
                     .header(HttpHeaders.RETRY_AFTER, "1").body(ApiResponse.failure("LOGIN_BUSY", "登录请求较多，请稍后重试"));
         }
+        if ("LOGIN_THROTTLED".equals(failure.code())) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).cacheControl(CacheControl.noStore())
+                    .header(HttpHeaders.RETRY_AFTER, Integer.toString(Math.max(1, failure.retryAfter())))
+                    .body(ApiResponse.failure(failure.code(), "登录尝试次数过多，请稍后重试"));
+        }
         int status = switch (failure.code()) {
             case "AUTHENTICATION_FAILED" -> 401;
             case "FORBIDDEN", "SELF_ARCHIVE_FORBIDDEN", "PASSWORD_CHANGE_REQUIRED" -> 403;
             case "NOT_FOUND" -> 404;
             case "EMPLOYEE_NUMBER_CONFLICT", "LAST_ADMINISTRATOR", "CONCURRENT_MODIFICATION", "ADMINISTRATOR_ALREADY_INITIALIZED", "ACCOUNT_ARCHIVED" -> 409;
-            case "LOGIN_THROTTLED" -> 429;
             default -> 400;
         };
         return response(status, failure.code());

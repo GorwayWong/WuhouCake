@@ -1,6 +1,8 @@
 package org.xaspire.WuhouCake.order.adapter.web;
 
 import java.time.LocalDate;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import java.util.List;
 import java.util.UUID;
 import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_AMOUNT_READ;
@@ -57,6 +59,16 @@ public class OrderQueryController {
         var account = (IdentityFacade.AccountView) authentication.getDetails();
         return ApiResponse.success(OrderViewAccess.paymentOrders(queries.paymentOrders(date, kind, page), account.access()));
     }
+    @GetMapping("/workbench/payment-orders/export")
+    public ResponseEntity<byte[]> exportPaymentOrders(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date, @RequestParam String kind) {
+        var file = queries.exportPaymentOrders(date, kind);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=" + kind + "-" + date + ".xlsx")
+                .header(HttpHeaders.CONTENT_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                .body(file);
+    }
+
     @GetMapping("/workbench/receipt-summary")
     public ApiResponse<OrderQueryViews.ReceiptSummary> receiptSummary(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
         return ApiResponse.success(queries.receiptSummary(date));

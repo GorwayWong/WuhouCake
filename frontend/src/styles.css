@@ -70,7 +70,7 @@
 .management-table th{font-weight:600;white-space:nowrap}
 .management-table small{display:block;margin-top:6px;color:#4a5650}
 .payment-detail-link{display:inline-flex;align-items:center;min-height:44px}
-.payment-detail-link .state-badge{text-decoration:underline;text-underline-offset:3px}
+.payment-detail-link .payment-method,.payment-detail-link .state-badge{text-decoration:underline;text-underline-offset:3px}
 .management-table .badges{gap:6px}
 .report-totals{display:flex;flex-wrap:wrap;gap:24px;margin:0;padding:20px 0;border-bottom:1px solid #e4e7e2}
 .report-totals>div{min-width:0}
