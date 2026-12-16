@@ -1,12 +1,14 @@
 package org.xaspire.WuhouCake.order.adapter.web;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Function;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.slf4j.*;
 import org.springframework.transaction.event.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -61,7 +63,14 @@ public final class OrderStreams implements AutoCloseable {
     public long sendFailureCount() { return sendFailures.sum(); }
     public long overflowCount() { return overflows.sum(); }
 
-    public SseEmitter subscribe(UUID accountId, long credentialVersion, Instant expiresAt, BooleanSupplier authorized) {
+    /**
+     * 注册连接并暂存事件。afterInitialization 接收首帧发送任务，由 MVC 绑定回调后执行一次。
+     * @return 交给 MVC 初始化的事件流
+     * @throws IllegalArgumentException 令牌过期或会话失效
+     * @throws RejectedExecutionException 无可用名额或无法调度连接到期任务
+     */
+    public SseEmitter subscribe(UUID accountId, long credentialVersion, Instant expiresAt, BooleanSupplier authorized,
+            Consumer<Runnable> afterInitialization) {
         var now = clock.instant();
         if (expiresAt == null || !expiresAt.isAfter(now)) throw new IllegalArgumentException("Expired token");
         var deadline = expiresAt.isBefore(now.plus(MAX_LIFETIME)) ? expiresAt : now.plus(MAX_LIFETIME);
@@ -83,19 +92,15 @@ public final class OrderStreams implements AutoCloseable {
             connections.add(connection);
         }
         try {
-            synchronized (connection.delivery) {
-                if (!connection.authorized()) throw new IllegalArgumentException("Inactive session");
-                if (!connection.deliver(SseEmitter.event().name("ready").data(Map.of())))
-                    throw new RejectedExecutionException("Stream closed during registration");
-            }
+            if (!connection.authorized()) throw new IllegalArgumentException("Inactive session");
             long remaining = Math.max(0, Duration.between(clock.instant(), deadline).toNanos());
             connection.expire(scheduler.schedule(() -> { connection.close(true, End.EXPIRED); }, remaining, TimeUnit.NANOSECONDS));
-            connection.startPending();
+            afterInitialization.accept(connection::ready);
         } catch (RejectedExecutionException failure) {
             connection.close(true, End.SHUTDOWN); throw failure;
         } catch (IllegalArgumentException failure) {
             connection.close(true, End.AUTHORIZATION); throw failure;
-        } catch (IOException | RuntimeException failure) {
+        } catch (RuntimeException failure) {
             connection.sendFailed(true);
             LOG.debug("order_stream_open_failed failureType={}", failure.getClass().getSimpleName());
             throw new RejectedExecutionException("Order stream unavailable", failure);
@@ -179,7 +184,22 @@ public final class OrderStreams implements AutoCloseable {
             if (start) dispatch();
         }
 
-        private void startPending() {
+        private void ready() {
+            synchronized (delivery) {
+                if (closed) return;
+                try {
+                    if (!deliver(SseEmitter.event().name("ready").data(Map.of()))) {
+                        close(true, End.EXPIRED);
+                        return;
+                    }
+                } catch (IOException failure) {
+                    sendFailed(false);
+                    throw new UncheckedIOException(failure);
+                } catch (RuntimeException failure) {
+                    sendFailed(true);
+                    throw failure;
+                }
+            }
             synchronized (this) {
                 if (closed || pending.isEmpty()) {
                     sending = false;

@@ -217,7 +217,15 @@ test('前台卡片精简、时间两列、创建高亮、筛选与详情往返�
     await page.getByRole('button', { name: '切换周历工作台' }).click();
     await main.waitFor();
     await page.locator('[data-control-label="订单状态"] .choice-trigger').click(); await page.getByRole('option', { name: '出胚', exact: true }).click();
-    await page.locator('[data-control-label="付款状态"] .choice-trigger').click(); await page.getByRole('option', { name: '未付款', exact: true }).click();
+    await page.locator('[data-control-label="付款状态"] .choice-trigger').click();
+    const filtered = page.waitForResponse(response => {
+      const { pathname, searchParams } = new URL(response.url());
+      return pathname === '/api/orders/workbench/cards' && searchParams.get('date') === date
+        && searchParams.get('status') === 'CAKE_BASE' && searchParams.get('paymentStatus') === 'UNPAID';
+    });
+    await page.getByRole('option', { name: '未付款', exact: true }).click();
+    assert.ok((await filtered).ok());
+    await main.waitFor({ state: 'visible' });
     assert.equal(await page.locator('.order-summary-card:visible').count(), 1);
     const calendarUrl = page.url();
     await main.click(); await page.locator('.front-order-information').waitFor();

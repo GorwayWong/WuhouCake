@@ -1,11 +1,17 @@
 package org.xaspire.WuhouCake.bootstrap.configuration;
 
 import java.time.Clock;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.concurrent.*;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.*;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.web.servlet.AsyncHandlerInterceptor;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+import org.xaspire.WuhouCake.bootstrap.security.ApiErrors;
 import org.xaspire.WuhouCake.order.adapter.web.*;
 import org.xaspire.WuhouCake.order.application.service.OrderService;
 import org.xaspire.WuhouCake.order.application.service.OrderQueryService;
@@ -15,7 +21,20 @@ import org.xaspire.WuhouCake.identity.api.facade.IdentityFacade;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-public class OrderWebComposition {
+public class OrderWebComposition implements WebMvcConfigurer {
+    @Override public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(new AsyncHandlerInterceptor() {
+            @Override public void afterConcurrentHandlingStarted(HttpServletRequest request, HttpServletResponse response, Object handler) {
+                // Spring 先写初始化前缓存的帧，再绑定回调。首帧必须等绑定完成，才能处理立即断开的客户端。
+                if (request.getAttribute(OrderStreamController.READY) instanceof Runnable ready) {
+                    request.removeAttribute(OrderStreamController.READY);
+                    try { ready.run(); }
+                    catch (RuntimeException failure) { ApiErrors.logStreamFailure(request, failure); }
+                }
+            }
+        }).addPathPatterns("/api/orders/stream");
+    }
+
     @Bean OrderPackageController orderPackageController(org.xaspire.WuhouCake.order.application.service.OrderPackageService service) { return new OrderPackageController(service); }
     @Bean org.xaspire.WuhouCake.order.adapter.web.OrderManagementController orderManagementController(org.xaspire.WuhouCake.order.application.service.OrderManagementService service, OrderExportService exports) {
         return new org.xaspire.WuhouCake.order.adapter.web.OrderManagementController(service, exports);

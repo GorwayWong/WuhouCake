@@ -21,6 +21,7 @@ import javax.imageio.ImageIO;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.*;
@@ -29,6 +30,7 @@ import org.springframework.context.annotation.*;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.converter.StringHttpMessageConverter;
 import org.springframework.test.context.*;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -202,6 +204,7 @@ class OrderExportIT {
     @MockitoSpyBean OrderActivities activities;
     @MockitoSpyBean OrderExportFiles files;
     @MockitoSpyBean OrderStreams streams;
+    @MockitoSpyBean StringHttpMessageConverter strings;
     @BeforeEach void clean() {
         reset(images, activities, files, streams); changes.events.clear();
         jdbc.execute("TRUNCATE cake_order_image, cake_order_activity, cake_order_item, cake_order, audit_operation, identity_account_role, identity_account CASCADE");
@@ -930,19 +933,31 @@ class OrderExportIT {
         var response = client.client.send(client.builder("/api/orders/stream", false).GET().build(), HttpResponse.BodyHandlers.ofInputStream());
         assertEquals(200, response.statusCode()); return response.body();
     }
-    @ParameterizedTest @ValueSource(booleans = {false, true})
-    void clientDisconnectCompletesTheSseWithoutErrorLogOrJsonAndOtherClientsKeepWorking(boolean reset) throws Exception {
+    @ParameterizedTest @CsvSource({"false,false", "true,false", "true,true"})
+    void clientDisconnectCompletesTheSseWithoutErrorLogOrJsonAndOtherClientsKeepWorking(
+            boolean reset, boolean pauseAfterFirstLine) throws Exception {
         var staff = staff(); var admin = new Client(); admin.login("0001", PASSWORD);
         var order = data(staff.request("POST", "/api/orders", create("2026-10-16")));
         var completed = new CountDownLatch(1);
         doAnswer(invocation -> {
             var emitter = (org.springframework.web.servlet.mvc.method.annotation.SseEmitter) invocation.callRealMethod();
             emitter.onCompletion(completed::countDown); return emitter;
-        }).when(streams).subscribe(eq(UUID.fromString(staff.accountId)), anyLong(), any(java.time.Instant.class), any(BooleanSupplier.class));
+        }).when(streams).subscribe(eq(UUID.fromString(staff.accountId)), anyLong(), any(java.time.Instant.class), any(BooleanSupplier.class), any());
         var logger = (Logger) LoggerFactory.getLogger(ApiErrors.class); var previous = logger.getLevel(); logger.setLevel(Level.DEBUG);
         var root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME); var logs = new DisconnectLogs(); logs.start(); root.addAppender(logs);
         try (var healthyInput = stream(admin); var healthy = new BufferedReader(new InputStreamReader(healthyInput, StandardCharsets.UTF_8))) {
             assertTrue(nextStreamFrame(healthy).contains("event:ready"));
+            // 在首行已刷出、data 尚未写入时强制断开，覆盖首帧写入期间的回调注册顺序。
+            var firstLine = new CountDownLatch(1);
+            var disconnected = new CountDownLatch(1);
+            if (pauseAfterFirstLine) {
+                doAnswer(call -> {
+                    Object result = call.callRealMethod();
+                    firstLine.countDown();
+                    if (!disconnected.await(5, TimeUnit.SECONDS)) throw new IOException("client did not close");
+                    return result;
+                }).when(strings).write(startsWith("event:ready"), any(), any());
+            }
             String requestId = null;
             try (var socket = new Socket("127.0.0.1", port)) {
                 socket.setSoTimeout(5000); if (reset) socket.setSoLinger(true, 0);
@@ -956,6 +971,9 @@ class OrderExportIT {
                 assertNotNull(requestId); boolean ready = false;
                 for (int i = 0; i < 20; i++) { String line = reader.readLine(); if (line == null) break; if (line.contains("event:ready")) { ready = true; break; } }
                 assertTrue(ready);
+                if (pauseAfterFirstLine) assertTrue(firstLine.await(5, TimeUnit.SECONDS));
+            } finally {
+                disconnected.countDown();
             }
             int notes = 0;
             do {
@@ -963,7 +981,7 @@ class OrderExportIT {
                 assertEquals(201, admin.request("POST", "/api/orders/" + order.path("orderId").asText() + "/notes", Map.of("content", "断开后的正常备注" + notes)).statusCode());
                 assertTrue(nextStreamFrame(healthy).contains("event:order.changed"));
             } while (completed.getCount() != 0 && notes < 3);
-            assertTrue(completed.await(5, TimeUnit.SECONDS));
+            assertTrue(completed.await(5, TimeUnit.SECONDS), "SSE completion missing for " + requestId);
             String streamRequestId = requestId;
             assertTrue(logs.events.stream().anyMatch(event -> event.getLoggerName().equals(ApiErrors.class.getName())
                     && event.getLevel().equals(Level.DEBUG) && event.getFormattedMessage().contains("request_disconnected requestId=" + streamRequestId)));

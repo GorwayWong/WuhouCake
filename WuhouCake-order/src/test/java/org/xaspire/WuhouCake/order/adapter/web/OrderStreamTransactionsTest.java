@@ -67,7 +67,7 @@ class OrderStreamTransactionsTest {
         when(account.access()).thenReturn(EmployeeAccess.of(java.util.EnumSet.allOf(EmployeeAccess.Permission.class)));
         when(identity.me()).thenReturn(account);
         context.registerBean(OrderService.class, () -> new OrderService(orders, activities, UUID::randomUUID, clock, context, identity, new org.xaspire.WuhouCake.shared.json.JsonCodec(new com.fasterxml.jackson.databind.ObjectMapper()), mock(org.xaspire.WuhouCake.order.domain.port.CustomerSubmissions.class)));
-        context.refresh(); streams.subscribe(subscriber, 0, NOW.plusSeconds(60), () -> true);
+        context.refresh(); streams.subscribe(subscriber, 0, NOW.plusSeconds(60), () -> true, Runnable::run);
         order = Order.create(UUID.randomUUID(), "0000001", new CustomerContact(null, "13800000000", null, null),
                 new FulfillmentPlan(FulfillmentType.PICKUP, null, LocalDate.of(2026, 10, 16), NOW.plusSeconds(3600), null),
                 null, List.of(OrderItem.create(UUID.randomUUID(), "蛋糕", null, 1, null, null, Map.of(), NOW)), operator.accountId(), NOW);

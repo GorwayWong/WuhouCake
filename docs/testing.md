@@ -123,9 +123,17 @@ python3 -B docs/dev-ops/compose/test-restore-ip.py --jar WuhouCake-bootstrap/tar
 
 新增回归时，从最轻的可观察边界入手。领域测试断言状态、金额和错误结果。接口测试断言响应以及重新读取的状态，异常写入同时检查版本、记录或审计是否保持原状。数据库约束、真实回滚、并发竞争和旧数据迁移使用集成测试。对于页面用例，优先使用控件标签、可访问名称和用户可见提示来定位。
 
+## 订单实时推送断连
+
+`OrderExportIT.clientDisconnectCompletesTheSseWithoutErrorLogOrJsonAndOtherClientsKeepWorking` 在真实 HTTP 连接上覆盖普通关闭、强制重置和首帧中途重置。最后一种情形让服务器写出 `event:ready` 首行后暂停，等客户端关闭套接字再继续写入。三种情形都要求 5 秒内收到完成回调，另一条连接能收到订单变更，断连只记 DEBUG，真实服务故障仍记 ERROR。
+
+Spring MVC 会先写出初始化前缓存的事件，再绑定完成回调。订单流在 MVC 初始化完成后才发送首帧，随后按顺序发出排队消息。容器还需要处理连接错误导致的异步派发中断，参见 [Tomcat 10.1 变更记录中 70290 的说明](https://tomcat.apache.org/tomcat-10.1-doc/changelog.html)。升级时同时检查完成回调和测试进程正常退出。
+
 ## 浏览器回归
 
 现有 Playwright 用例按需运行，覆盖表单交互、弹窗、布局、本机存储和多标签页等浏览器行为。API 使用合成响应，真实 HTTP 契约由后端集成测试验证。
+
+`calendarCards.browser.mjs` 中的组合筛选测试在选择「未付款」前监听当日「出胚」和「未付款」同时生效的查询。请求成功且目标订单卡片可见后才核对数量，随后打开详情，返回时检查原日期及两项筛选仍保留。
 
 在 `frontend` 启动 `npm run dev -- --host 127.0.0.1 --port 5197`，另开终端在同一目录运行以下命令。需要本机 Chrome 和可用的 Playwright 模块，环境变量及其他用例见 [前端验证说明](../frontend/README.md#草稿回归验证)。
 

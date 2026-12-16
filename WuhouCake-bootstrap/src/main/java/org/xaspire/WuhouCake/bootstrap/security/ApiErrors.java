@@ -142,7 +142,7 @@ public class ApiErrors {
     ResponseEntity<ApiResponse<Void>> unexpected(Exception failure, HttpServletRequest request, HttpServletResponse response) {
         if ((request.isAsyncStarted() || request.getDispatcherType() == DispatcherType.ASYNC || response.isCommitted())
                 && DisconnectedClientHelper.isClientDisconnectedException(failure)) {
-            LOG.debug("request_disconnected requestId={} failureType={}", request.getAttribute("wuhoucake.requestId"), failure.getClass().getSimpleName());
+            logDisconnect(request, failure);
             return null;
         }
         logFailure(request, failure);
@@ -150,6 +150,13 @@ public class ApiErrors {
         if (response.isCommitted()) return null;
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
                 .body(ApiResponse.failure("INTERNAL_ERROR", "INTERNAL_ERROR"));
+    }
+    public static void logStreamFailure(HttpServletRequest request, Exception failure) {
+        if (DisconnectedClientHelper.isClientDisconnectedException(failure)) logDisconnect(request, failure);
+        else logFailure(request, failure);
+    }
+    private static void logDisconnect(HttpServletRequest request, Exception failure) {
+        LOG.debug("request_disconnected requestId={} failureType={}", request.getAttribute("wuhoucake.requestId"), failure.getClass().getSimpleName());
     }
     private static void logFailure(HttpServletRequest request, Exception failure) {
         var causes = new StringBuilder();

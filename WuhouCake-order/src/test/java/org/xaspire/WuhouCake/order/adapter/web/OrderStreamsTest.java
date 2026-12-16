@@ -5,6 +5,7 @@ import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -37,7 +38,10 @@ class OrderStreamsTest {
         });
     }
     private SseEmitter emitter() { var emitter = mock(SseEmitter.class); emitters.add(emitter); return emitter; }
-    private SseEmitter subscribe(Instant expiresAt) { return streams.subscribe(UUID.randomUUID(), 0, expiresAt, () -> true); }
+    private SseEmitter subscribe(UUID account, long version, Instant expiresAt, BooleanSupplier authorized) {
+        return streams.subscribe(account, version, expiresAt, authorized, Runnable::run);
+    }
+    private SseEmitter subscribe(Instant expiresAt) { return subscribe(UUID.randomUUID(), 0, expiresAt, () -> true); }
     private static OrderChanged event(long version) { return new OrderChanged(UUID.randomUUID(), null, OrderChanged.Type.NOTE, version); }
     private static List<Object> data(SseEmitter.SseEventBuilder event) { return event.build().stream().map(value -> value.getData()).toList(); }
     private static String text(SseEmitter.SseEventBuilder event) { return data(event).stream().filter(String.class::isInstance).map(String.class::cast).reduce("", String::concat); }
@@ -48,9 +52,9 @@ class OrderStreamsTest {
         var streams = streams(Runnable::run);
         var account = UUID.randomUUID();
         for (int i = 1; i < 24; i++) emitter();
-        for (int i = 0; i < 6; i++) streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true);
+        for (int i = 0; i < 6; i++) subscribe(account, 0, NOW.plusSeconds(60), () -> true);
         assertThrows(RejectedExecutionException.class,
-                () -> streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true));
+                () -> subscribe(account, 0, NOW.plusSeconds(60), () -> true));
         assertEquals(1, streams.rejectedCount(OrderStreams.Rejection.ACCOUNT_LIMIT));
         for (int i = 6; i < 24; i++) subscribe(NOW.plusSeconds(60));
         assertThrows(RejectedExecutionException.class, () -> subscribe(NOW.plusSeconds(60)));
@@ -58,7 +62,7 @@ class OrderStreamsTest {
         verify(first).onCompletion(completion.capture());
         completion.getValue().run();
         assertEquals(1, streams.endedCount(OrderStreams.End.COMPLETION));
-        assertSame(emitter(), streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true));
+        assertSame(emitter(), subscribe(account, 0, NOW.plusSeconds(60), () -> true));
     }
 
     @Test void readyPrecedesChangesAndLifetimeIsBoundedByJwtAndTenMinutes() throws Exception {
@@ -112,7 +116,7 @@ class OrderStreamsTest {
         var emitter = emitter();
         var streams = streams(Runnable::run);
         var initial = new AtomicBoolean(true);
-        streams.subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), () -> {
+        subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), () -> {
             if (!initial.getAndSet(false)) when(clock.instant()).thenReturn(NOW.plusSeconds(61));
             return true;
         });
@@ -130,19 +134,45 @@ class OrderStreamsTest {
             verify(emitter, never()).complete();
             return null;
         }).when(emitter).send(any(SseEmitter.SseEventBuilder.class));
-        assertThrows(RejectedExecutionException.class, () -> subscribe(NOW.plusSeconds(60)));
+        subscribe(NOW.plusSeconds(60));
         verify(emitter, times(1)).complete();
         assertEquals(0, streams.connectionCount());
         assertEquals(1, streams.endedCount(OrderStreams.End.SHUTDOWN));
     }
+    @Test void mvcInitializationGatesReadyAndQueuedChanges() throws Exception {
+        var emitter = emitter(); var streams = streams(Runnable::run);
+        var pending = new ArrayDeque<Runnable>();
+        streams.subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), () -> true, pending::add);
+        streams.changed(event(1));
+        verify(emitter, never()).send(any(SseEmitter.SseEventBuilder.class));
+        pending.remove().run();
+        var sent = ArgumentCaptor.forClass(SseEmitter.SseEventBuilder.class);
+        verify(emitter, times(2)).send(sent.capture());
+        assertTrue(text(sent.getAllValues().getFirst()).contains("event:ready"));
+        assertTrue(text(sent.getAllValues().getLast()).contains("event:order.changed"));
+    }
+    @Test void revocationBeforeMvcInitializationDropsReadyAndQueuedChanges() throws Exception {
+        var emitter = emitter(); var streams = streams(Runnable::run);
+        var pending = new ArrayDeque<Runnable>(); var account = UUID.randomUUID();
+        streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true, pending::add);
+        streams.changed(event(1));
+        streams.credentialsRevoked(new CredentialsRevoked(account, 1));
+        pending.remove().run();
+        verify(emitter, never()).send(any(SseEmitter.SseEventBuilder.class));
+        verify(emitter).complete();
+        assertEquals(0, streams.connectionCount());
+    }
     @Test void readyFailureDoesNotLeaveARegisteredConnection() throws Exception {
         var emitter = emitter(); doThrow(new IOException()).when(emitter).send(any(SseEmitter.SseEventBuilder.class));
         var streams = streams(Runnable::run);
-        assertThrows(RejectedExecutionException.class, () -> subscribe(NOW.plusSeconds(60)));
+        var pending = new ArrayDeque<Runnable>();
+        streams.subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), () -> true, pending::add);
+        assertThrows(java.io.UncheckedIOException.class, pending.remove()::run);
         assertEquals(0, streams.connectionCount());
+        assertEquals(1, streams.sendFailureCount());
         streams.changed(event(1));
-        verify(emitter).send(any(SseEmitter.SseEventBuilder.class)); verify(emitter).complete();
-        verify(scheduler, never()).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
+        verify(emitter).send(any(SseEmitter.SseEventBuilder.class)); verify(emitter, never()).complete();
+        verify(expiry).cancel(false);
     }
     @Test void queuedEventsUseOneSerialDrainAndOverflowClosesTheConnection() throws Exception {
         var emitter = emitter(); var tasks = new ArrayDeque<Runnable>(); var streams = streams(tasks::addLast);
@@ -189,15 +219,15 @@ class OrderStreamsTest {
         var emitter = emitter(); var streams = streams(Runnable::run);
         doThrow(new RejectedExecutionException()).when(scheduler).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
         assertThrows(RejectedExecutionException.class, () -> subscribe(NOW.plusSeconds(60)));
-        streams.changed(event(1)); verify(emitter).complete(); verify(emitter).send(any(SseEmitter.SseEventBuilder.class));
+        streams.changed(event(1)); verify(emitter).complete(); verify(emitter, never()).send(any(SseEmitter.SseEventBuilder.class));
     }
     @Test void revocationDropsQueuedEventsForEveryOldConnectionButPreservesOtherAccountsAndNewVersions() throws Exception {
         var first = emitter(); var second = emitter(); var current = emitter(); var other = emitter();
         var tasks = new ArrayDeque<Runnable>(); var streams = streams(tasks::addLast); var account = UUID.randomUUID();
-        streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true);
-        streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true);
-        streams.subscribe(account, 1, NOW.plusSeconds(60), () -> true);
-        streams.subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), () -> true);
+        subscribe(account, 0, NOW.plusSeconds(60), () -> true);
+        subscribe(account, 0, NOW.plusSeconds(60), () -> true);
+        subscribe(account, 1, NOW.plusSeconds(60), () -> true);
+        subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), () -> true);
         streams.changed(event(1)); assertEquals(4, tasks.size());
         streams.credentialsRevoked(new CredentialsRevoked(account, 1));
         for (var old : List.of(first, second)) { verify(old).complete(); verify(old).send(any(SseEmitter.SseEventBuilder.class)); }
@@ -210,7 +240,7 @@ class OrderStreamsTest {
     void queuedEventsRecheckAuthenticationAndFailClosedWithoutARevocationNotification(boolean unavailable) throws Exception {
         var emitter = emitter(); var tasks = new ArrayDeque<Runnable>(); var streams = streams(tasks::addLast);
         var active = new AtomicBoolean(true);
-        streams.subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), () -> {
+        subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), () -> {
             if (active.get()) return true;
             if (unavailable) throw new IllegalStateException("authentication unavailable");
             return false;
@@ -221,7 +251,7 @@ class OrderStreamsTest {
     }
     @Test void revocationDuringRegistrationCannotLeaveAnOldConnectionOpen() throws Exception {
         var emitter = emitter(); var streams = streams(Runnable::run); var account = UUID.randomUUID();
-        assertThrows(IllegalArgumentException.class, () -> streams.subscribe(account, 0, NOW.plusSeconds(60), () -> {
+        assertThrows(IllegalArgumentException.class, () -> subscribe(account, 0, NOW.plusSeconds(60), () -> {
             streams.credentialsRevoked(new CredentialsRevoked(account, 1)); return true;
         }));
         verify(emitter).complete(); verify(emitter, never()).send(any(SseEmitter.SseEventBuilder.class));
@@ -229,7 +259,7 @@ class OrderStreamsTest {
     }
     @Test void heartbeatClosesAnInvalidSessionWithoutWaitingForAnOrderEvent() throws Exception {
         var emitter = emitter(); var streams = streams(Runnable::run); var active = new AtomicBoolean(true);
-        streams.subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), active::get);
+        subscribe(UUID.randomUUID(), 0, NOW.plusSeconds(60), active::get);
         var tick = ArgumentCaptor.forClass(Runnable.class);
         verify(scheduler).scheduleWithFixedDelay(tick.capture(), eq(15L), eq(15L), eq(TimeUnit.SECONDS));
         active.set(false); tick.getValue().run();
@@ -239,7 +269,7 @@ class OrderStreamsTest {
         var emitter = emitter(); var sending = new CountDownLatch(1); var release = new CountDownLatch(1); var closing = new CountDownLatch(1);
         try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
             var streams = streams(workers); var account = UUID.randomUUID();
-            streams.subscribe(account, 0, NOW.plusSeconds(60), () -> true);
+            subscribe(account, 0, NOW.plusSeconds(60), () -> true);
             doAnswer(invocation -> { closing.countDown(); return true; }).when(expiry).cancel(false);
             doAnswer(invocation -> { sending.countDown(); assertTrue(release.await(3, TimeUnit.SECONDS)); return null; })
                     .when(emitter).send(any(SseEmitter.SseEventBuilder.class));
