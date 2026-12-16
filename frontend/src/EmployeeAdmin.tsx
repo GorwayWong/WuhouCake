@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from './api';
+import { ApiError, readQuery, writeRequest } from './api';
 import type { EmployeeAccount, Page } from './types';
 import { Empty, ErrorNotice, Loading } from './ui';
 import { newPasswordError } from './passwordForm';
@@ -33,7 +33,7 @@ export function EmployeeAdmin({ accountId, onWritingChange, onDirtyChange }: { a
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => () => { active.current?.abort(); onWritingChange(false); onDirtyChange(false); }, [onWritingChange, onDirtyChange]);
   const params = new URLSearchParams({ page: String(page), size: '20', ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v.trim()).map(([k, v]) => [k, v.trim()])) });
-  const query = useQuery({ queryKey: ['employees', params.toString()], queryFn: ({ signal }) => api<Page<EmployeeAccount>>(`/admin/employees?${params}`, { signal }) });
+  const query = useQuery({ queryKey: ['employees', params.toString()], queryFn: ({ signal }) => readQuery<Page<EmployeeAccount>>(`/admin/employees?${params}`, signal) });
   function edit(employee: EmployeeAccount | 'new') {
     if (dirty && !window.confirm('员工资料尚未保存，是否丢弃输入？')) return;
     const n = employee === 'new' ? '' : employee.employeeNumber, nick = employee === 'new' ? '' : employee.nickname;
@@ -45,7 +45,7 @@ export function EmployeeAdmin({ accountId, onWritingChange, onDirtyChange }: { a
     if (active.current) return;
     const controller = new AbortController(); active.current = controller; setBusy(true); onWritingChange(true); setError(null); setMessage(''); setProvisioned(null);
     try {
-      const result = await api<EmployeeAccount | Provisioned>(`/admin/employees${path}`, { method, body, signal: controller.signal });
+      const result = await writeRequest<EmployeeAccount | Provisioned>(`/admin/employees${path}`, { method, body, signal: controller.signal });
       if (controller.signal.aborted) return;
       if ('temporaryPassword' in result) setProvisioned(result);
       setEditing(null); setPasswordEmployee(null); setNewPassword(''); setConfirmation(''); setShowPassword(false); setPasswordValidation('');

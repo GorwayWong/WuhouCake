@@ -126,18 +126,26 @@ async function decode<T>(response: Response, started?: number, retryAfter?: stri
   if (hasUnsafeMoneyNumber(body.data)) throw new ApiError(502, 'UNSAFE_MONEY_AMOUNT');
   return body.data;
 }
-async function authPost<T>(path: string, body?: unknown): Promise<T> {
+async function authPost<T>(path: string, body?: unknown, sessionId?: string): Promise<T> {
   const started = generation;
-  return withRequestDeadline(new AbortController().signal, 'AUTH_TIMEOUT', async signal => {
+  const post = async (signal: AbortSignal) => {
+    if (started !== generation) throw new ApiError(401, 'AUTHENTICATION_FAILED');
     const csrf = await decode<{ headerName: string }>(await fetch('/api/auth/csrf', { credentials: 'same-origin', cache: 'no-store', signal }), started);
     if (signal.aborted) throw signal.reason;
     const cookie = document.cookie.split('; ').find(value => value.startsWith('XSRF-TOKEN='));
     if (!cookie) throw new ApiError(403, 'CSRF_UNAVAILABLE');
     return decode<T>(await fetch(`/api/auth/${path}`, {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
-      headers: { 'Content-Type': 'application/json', [csrf.headerName]: decodeURIComponent(cookie.slice('XSRF-TOKEN='.length)) },
+      headers: { 'Content-Type': 'application/json', [csrf.headerName]: decodeURIComponent(cookie.slice('XSRF-TOKEN='.length)),
+        ...(sessionId ? { 'X-Wuhou-Session-Id': sessionId } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     }), started);
+  };
+  return withRequestDeadline(new AbortController().signal, 'AUTH_TIMEOUT', async (signal, _progress, aborted) => {
+    // 登录和退出都会写共享 Cookie。等旧响应处理完再发下一次，防止迟到的退出响应清除新凭证。
+    if (path !== 'refresh' && typeof navigator !== 'undefined' && navigator.locks)
+      return navigator.locks.request('wuhou:auth-cookie', { signal }, () => Promise.race([post(signal), aborted]));
+    return post(signal);
   }, 15_000);
 }
 
@@ -208,8 +216,17 @@ export const session = {
     if (started === generation) accept(token);
   },
   async logout() {
+    const current = state.token && sessionClaims(state.token.accessToken);
+    if (!current) return;
     // 保留失败会话，让用户能重试服务端撤销，避免误报已退出。
-    await authPost('logout');
+    try { await authPost('logout', undefined, current.sid); }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === 'SESSION_CHANGED') {
+        forgetSession(error);
+        return;
+      }
+      throw error;
+    }
     forgetSession();
   },
 };
@@ -279,7 +296,8 @@ export function readOrderDetail(id: string, signal: AbortSignal): Promise<OrderD
 export async function writeRequest<T>(path: string, options: { method: string; body?: unknown; signal: AbortSignal; headers?: Record<string, string> }, timeout = 60_000): Promise<T> {
   return withRequestDeadline(options.signal, 'WRITE_TIMEOUT', signal => api<T>(path, { ...options, signal }), timeout);
 }
-async function withRequestDeadline<T>(signal: AbortSignal, code: string, request: (signal: AbortSignal) => Promise<T>, timeout = 30_000): Promise<T> {
+async function withRequestDeadline<T>(signal: AbortSignal, code: string,
+  request: (signal: AbortSignal, progress: () => void, aborted: Promise<never>) => Promise<T>, timeout = 30_000): Promise<T> {
   if (signal.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
   const controller = new AbortController();
   let rejectAbort: (reason: unknown) => void = () => {};
@@ -287,9 +305,15 @@ async function withRequestDeadline<T>(signal: AbortSignal, code: string, request
   const abort = (reason: unknown) => { controller.abort(reason); rejectAbort(controller.signal.reason); };
   const cancel = () => abort(signal.reason ?? new DOMException('Aborted', 'AbortError'));
   signal.addEventListener('abort', cancel, { once: true });
-  const deadline = setTimeout(() => abort(new ApiError(408, code)), timeout);
+  const expire = () => abort(new ApiError(408, code));
+  let deadline = setTimeout(expire, timeout);
+  const progress = () => {
+    if (controller.signal.aborted) return;
+    clearTimeout(deadline);
+    deadline = setTimeout(expire, timeout);
+  };
   try {
-    return await Promise.race([request(controller.signal), aborted]);
+    return await Promise.race([request(controller.signal, progress, aborted), aborted]);
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;
@@ -297,6 +321,36 @@ async function withRequestDeadline<T>(signal: AbortSignal, code: string, request
     clearTimeout(deadline); signal.removeEventListener('abort', cancel);
   }
 }
+
+/** 导出只限制连续无进度的时间，文件传输期间继续核对取消信号和登录会话。 */
+export async function fetchExport(path: string, format: 'xlsx' | 'zip', options: RequestInit & { signal: AbortSignal }) {
+  const started = generation;
+  const type = format === 'zip' ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  return withRequestDeadline(options.signal, 'EXPORT_TIMEOUT', async (signal, progress) => {
+    const response = await authenticatedFetch(path, { ...options, signal });
+    progress();
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new ApiError(response.status, error?.code || `HTTP_${response.status}`);
+    }
+    if (response.headers.get('Content-Type')?.split(';')[0].trim() !== type) throw new ApiError(502, 'INVALID_EXPORT_RESPONSE');
+    const body = response.body;
+    // 直接交给浏览器生成 Blob，避免在脚本中另外持有整份 ZIP。
+    const file = body && typeof TransformStream !== 'undefined'
+      ? new Response(body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          if (chunk.byteLength) progress();
+          controller.enqueue(chunk);
+        },
+      }), { signal }), { headers: response.headers })
+      : response;
+    const blob = await file.blob();
+    if (started !== generation) throw new ApiError(401, 'AUTHENTICATION_FAILED');
+    if (!blob.size) throw new ApiError(502, 'INVALID_EXPORT_RESPONSE');
+    return { blob, disposition: response.headers.get('Content-Disposition') };
+  }, 120_000);
+}
+
 const IMAGE_READ_LIMIT = 2;
 const IMAGE_READ_WAITING_LIMIT = 32;
 const imageReadsWaiting = new Set<() => void>();

@@ -73,8 +73,10 @@ Application 检测到 wuhoucake.identity.command 参数时自动使用非 Web �
 1. 请求 GET /api/auth/csrf，接收 XSRF-TOKEN Cookie。认证 POST 的 X-XSRF-TOKEN 头须携带该 Cookie 的解码值。
 2. POST /api/auth/login 提交 employeeNumber、password。data 返回 accessToken、tokenType、expiresIn、passwordChangeRequired；刷新凭证只通过 Cookie 传输，不在 JSON 中返回。
 3. Cookie 名为 wuhoucake_refresh，HttpOnly、SameSite=Lax、路径 /api/auth，dev 关闭 Secure、prod 启用。业务请求通过 Authorization: Bearer 携带 RS256 JWT；HTTP session 无状态。
-4. login/logout 会清除 CSRF Cookie，后续认证 POST 前重新取得 CSRF。refresh 依赖刷新 Cookie 和 CSRF，不依赖已到期 Bearer。
+4. login/logout 成功时会清除 CSRF Cookie，后续认证 POST 前重新取得 CSRF。refresh 依赖刷新 Cookie 和 CSRF，不依赖已到期 Bearer。
 5. 前端 access token 仅驻留内存，多个 401 共用一次刷新。已打开的员工页面按 JWT 的账号、会话 ID 和凭证版本核对刷新的令牌。共享 Cookie 切到其他会话时，旧页面清除本页会话和查询，关闭订单通知，并要求重新登录。原请求不会用另一会话重发。共享 Cookie 和原账号已保存的录单草稿仍可使用。已打开的页面需要刷新以加载这一行为。
+6. 点击退出时，工作台把本页令牌的 `sid` 放在 `X-Wuhou-Session-Id` 中。服务端先校验刷新凭证，再核对会话。若其他标签页已经换班，旧页只清除本页状态并提示重新登录。仅凭会话 ID 无法注销任何人的服务端会话。网络错误或服务不可用时仍保留退出重试入口。
+7. 在支持 Web Locks 的浏览器中，同源工作台按顺序处理会改写刷新 Cookie 的登录和退出请求，防止先前的退出响应晚于新登录到达。等待锁也计入 15 秒认证期限。旧页面或不支持该能力的浏览器无法协调响应先后，换班时请等退出完成再登录。
 
 同一工号的失败次数与正在校验的登录尝试合计最多 5 次，准入通过 Redis 原子占用；超过时返回 LOGIN_THROTTLED。失败转为计数，累计第 5 次失败后锁定 10 分钟；成功清除失败次数但保留其他在途占用，基础设施异常仅释放本次占用。未完成的占用最长保留 10 分钟，避免进程中断后永久占用配额。
 
@@ -101,7 +103,7 @@ Application 检测到 wuhoucake.identity.command 参数时自动使用非 Web �
 | GET /api/auth/csrf | 无 | 匿名，设置 CSRF Cookie，data.headerName |
 | POST /api/auth/login | employeeNumber、password | CSRF；返回令牌视图并设置刷新 Cookie |
 | POST /api/auth/refresh | 刷新 Cookie，无 JSON 必填字段 | CSRF；绝对会话到期不延长 |
-| POST /api/auth/logout | 刷新 Cookie | CSRF；撤销该 session，清除刷新/CSRF Cookie |
+| POST /api/auth/logout | 刷新 Cookie，可选请求头 `X-Wuhou-Session-Id` | CSRF。头部与有效刷新会话不符时返回 409 `SESSION_CHANGED`，保留共享 Cookie 和新会话。匹配或未传时按刷新凭证退出 |
 | GET /api/me | Bearer | 当前账号及 access 权限/UI 能力，可在首次改密前调用；改密前 access 为空集合 |
 | PATCH /api/me/nickname | nickname | 改名，不改变固定工号 |
 | POST /api/me/password | currentPassword、newPassword | 改密、清除刷新 Cookie，旧凭证失效 |

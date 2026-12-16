@@ -14,7 +14,8 @@ import org.xaspire.WuhouCake.shared.response.ApiResponse;
 
 /** 限制文件读取和生成，配额保留到响应写出或请求失败。 */
 final class FileDownloadAdmissionFilter extends OncePerRequestFilter {
-    private static final Pattern IMAGE = Pattern.compile("/api/(?:orders/[^/]+/images/[^/]+|order-packages/[^/]+/items/[^/]+/images/[^/]+)");
+    private static final Pattern IMAGE = Pattern.compile(
+            "/api/(?:orders/[^/]+|(?:order-packages|customer-submissions|public/order-entries)/[^/]+/items/[^/]+)/images/[^/]+");
     private static final Pattern ORDER_EXPORT = Pattern.compile("/api/orders/(?:[^/]+/exports/xlsx|exports/zip)");
     private final Semaphore images = new Semaphore(2);
     private final Semaphore exports = new Semaphore(1);

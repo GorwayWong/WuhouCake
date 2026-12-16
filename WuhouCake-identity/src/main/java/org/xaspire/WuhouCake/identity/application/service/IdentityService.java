@@ -127,11 +127,14 @@ public class IdentityService implements IdentityFacade {
         var account = validAccount(session.accountId(), session.credentialVersion());
         return response(account, session, credential);
     }
-    @Override public void logout(String credential, String requestId) {
+    @Override public void logout(String credential, String expectedSessionId, String requestId) {
         if (credential == null || credential.isBlank()) return;
         LoginSession session;
         try { session = refreshSession(credential); }
         catch (IdentityFailure failure) { return; }
+        // 同一浏览器的多个标签页共用刷新 Cookie，不能让旧页面注销换班后的新会话。
+        if (expectedSessionId != null && !session.id().toString().equals(expectedSessionId))
+            throw new IdentityFailure("SESSION_CHANGED");
         sessions.remove(session.id());
         EmployeeAccount account = null;
         try { account = accounts.find(session.accountId()).orElse(null); }

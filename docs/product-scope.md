@@ -70,6 +70,8 @@
 
 制作岗位在日历顶部可展开「今日出品」和「逾期未完成」，按计划出品时刻查看订单卡片，列表每页 20 单并每分钟刷新。待制作且超过出品时刻的订单进入逾期，当天尚未到时的订单进入今日出品。师傅也可从日历工作台旁打开「待制作查询」。默认查询北京时间今天起 7 天，可切换未来 30 天或选择最长 42 天的区间。按计划出品日统计出胚、夹层、抹面和装饰阶段的订单，一单计一笔，可按工序筛选。未排期订单在「出品待定」单列，区间合计只包含已排期的订单。点击日期或「出品待定」可查看明细，进入订单详情后可返回原查询。
 
-`GET /api/orders/workbench/production-reminders` 返回北京时间当天日期与两组计数，`GET /api/orders/workbench/production-reminder-orders?group=today|overdue&page=1` 返回对应订单卡片明细。两个接口要求 `ORDER_READ`，明细应用工作台的客户和金额权限。
+`GET /api/orders/workbench/production-reminders` 返回北京时间当天日期与两组计数，`GET /api/orders/workbench/production-reminder-orders?group=today|overdue&page=1` 返回对应订单明细。两个接口要求 `ORDER_READ`，明细应用工作台的客户和金额权限。
+
+工作台在提醒明细请求中带上 `view=summary`。每页先按出品时间、订单号、订单 ID 选出 20 单，再取有效商品项数、总件数、首项制作规格和最近一条有效备注。跨日订单保留各自取货日期。摘要使用日历卡片的长度限制，单个预览值超过 4096 字节时提示打开订单查看全文。摘要不提供客户电话、地址和商品价格，付款状态仍要求金额读取权限。不带 `view` 的调用方仍可按原契约读取完整商品与近期备注。
 
 `GET /api/orders/workbench/production-summary` 接收 `from`、`to`（右开）和可选 `stage`，返回 `total`、`unscheduled` 和包含零单日的 `days`。`GET /api/orders/workbench/production-orders` 接收 `date` 或 `unscheduled=true`，支持按工序筛选和每页 20 条的分页。两条接口要求 `ORDER_READ`，明细仅返回订单号、订单 ID、首个有效商品名称、工序、计划出品时间及取货日期和时刻。

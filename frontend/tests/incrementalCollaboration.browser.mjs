@@ -24,13 +24,16 @@ for (const kind of ['submissions', 'payment', 'production', 'reminders']) test(`
     const prefix = kind === 'submissions' ? '/api/customer-submissions' : '/api/orders/workbench/' +
       ({ payment: 'payment-orders', production: 'production-orders', reminders: 'production-reminder-orders' })[kind];
     await context.route(`**${prefix}?*`, async route => {
+      if (kind === 'reminders') assert.equal(new URL(route.request().url()).searchParams.get('view'), 'summary');
       const requested = Number(new URL(route.request().url()).searchParams.get('page') || 1);
       const current = Math.min(requested, Math.max(1, Math.ceil(total / size))), count = total;
       const rows = Array.from({ length: Math.min(size, count - (current - 1) * size) }, (_, i) => ({
         orderId: `id-${current}-${i}`, orderNo: `PAGE-${current}-${i}`, itemName: '蛋糕', status: 'CAKE_BASE', currentStageCode: null,
         calendarDate: '2026-11-13', fulfillmentType: 'PICKUP', paymentStatus: 'UNPAID', amountCents: '10000',
         plannedFinishAt: '2026-11-13T08:00:00Z', plannedHandoffAt: '2026-11-13T09:00:00Z', pickupDate: '2026-11-13',
-        customer: null, items: [{ itemId: 'item', name: '蛋糕', quantity: 1, productType: 'CAKE', attributes: {}, recentNotes: [] }],
+        ...(kind === 'reminders' ? { itemCount: 2, quantity: 7, latestNote: '整单最新备注',
+          firstItem: { itemId: 'item', name: '蛋糕', productType: 'CAKE', attributes: { size: '8', base: '原味' } } }
+          : { customer: null, items: [{ itemId: 'item', name: '蛋糕', quantity: 1, productType: 'CAKE', attributes: {}, recentNotes: [] }] }),
       }));
       const items = rows.map(row => ({ submission: { id: row.orderId, status: 'PENDING', ownerName: '客服', createdAt: '2026-11-13T01:00:00Z',
         original: { phone: '13800000000', fulfillmentType: 'PICKUP', requestedReceiveAt: '2026-11-14T10:00:00Z', items: [] } }, duplicates: [] }));
@@ -46,7 +49,14 @@ for (const kind of ['submissions', 'payment', 'production', 'reminders']) test(`
       production: '#/production-query?from=2026-11-13&through=2026-11-19&bucket=unscheduled&page=1', reminders: '#/?date=2026-11-13' }[kind];
     await page.clock.install();
     await page.goto(base + '/' + href); await page.reload();
-    if (kind === 'reminders') await page.getByRole('button', { name: /今日出品/ }).click();
+    if (kind === 'reminders') {
+      await page.getByRole('button', { name: /今日出品/ }).click();
+      const card = page.locator('.reminder-orders .order-summary-card').first();
+      await card.getByText('整单最新备注').waitFor();
+      assert.match(await card.innerText(), /2 项 · 7 件/);
+      assert.match(await card.innerText(), /原味/);
+      assert.match(await card.innerText(), /出品/);
+    }
     const paging = kind === 'reminders' ? page.locator('.reminder-pages') : page.locator('.pagination');
     const next = paging.getByRole(kind === 'submissions' || kind === 'reminders' ? 'button' : 'link', { name: '下一页', exact: true });
     const refreshPage = () => kind === 'submissions'

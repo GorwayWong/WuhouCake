@@ -411,6 +411,27 @@ class IdentityIT {
         assertTrue(lifetime > 604790 && lifetime <= 604800);
         assertFalse(login.body.toString().contains("refreshCredential"));
     }
+    @Test void staleTabLogoutCannotRevokeOrClearTheReplacementSession() throws Exception {
+        Browser browser = administrator();
+        String oldId = browser.cookie("wuhoucake_refresh").substring(0, 36);
+        browser.login("0001", PASSWORD);
+        String current = browser.cookie("wuhoucake_refresh");
+        assertFalse(current.startsWith(oldId + "."));
+
+        browser.logoutSession = oldId;
+        var stale = browser.request("POST", "/api/auth/logout", null);
+        assertEquals(409, stale.status);
+        assertEquals("SESSION_CHANGED", stale.body.path("code").asText());
+        assertTrue(stale.headers.allValues("Set-Cookie").isEmpty());
+        assertEquals(current, browser.cookie("wuhoucake_refresh"));
+        assertEquals(200, browser.request("POST", "/api/auth/refresh", null).status);
+        assertEquals(200, browser.request("GET", "/api/me", null).status);
+
+        browser.logoutSession = current.substring(0, 36);
+        assertEquals(200, browser.request("POST", "/api/auth/logout", null).status);
+        assertEquals(401, browser.request("GET", "/api/me", null).status);
+        assertEquals(401, browser.request("POST", "/api/auth/refresh", null).status);
+    }
     @Test void refreshIsConcurrentAndDoesNotExtendAbsoluteExpiry() throws Exception {
         Browser admin = administrator();
         String credential = admin.cookie("wuhoucake_refresh");
@@ -775,6 +796,7 @@ class IdentityIT {
         final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
         final HttpClient client = HttpClient.newBuilder().cookieHandler(cookies).build();
         String token;
+        String logoutSession;
         String cookie(String name) { return cookies.getCookieStore().getCookies().stream().filter(cookie -> cookie.getName().equals(name)).map(HttpCookie::getValue).findFirst().orElse(null); }
         void csrf() throws Exception { raw("GET", "/api/auth/csrf", null, false); }
         void login(String number, String password) throws Exception {
@@ -792,6 +814,7 @@ class IdentityIT {
             var builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).header("Content-Type", "application/json");
             if (method.equals("POST") && path.equals("/api/orders")) builder.header("X-Wuhou-Order-Submission", "3");
             if (token != null && !path.startsWith("/api/auth/")) builder.header("Authorization", "Bearer " + token);
+            if (logoutSession != null && path.equals("/api/auth/logout")) builder.header("X-Wuhou-Session-Id", logoutSession);
             if (useCsrf && path.startsWith("/api/auth/") && cookie("XSRF-TOKEN") != null) builder.header("X-XSRF-TOKEN", cookie("XSRF-TOKEN"));
             builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
             var response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString());

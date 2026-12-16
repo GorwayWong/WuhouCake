@@ -3,7 +3,7 @@ import { VersionNotice } from './VersionNotice';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, CalendarBlank, LockKey, SignOut, UserCircle } from '@phosphor-icons/react';
-import { api, ApiError, creationResultUnknown, forgetSession, refresh, session, readQuery, writeRequest } from './api';
+import { ApiError, creationResultUnknown, forgetSession, refresh, session, readQuery, writeRequest } from './api';
 import type { Account, CreateOrderRequest, Detail } from './types';
 import { connectOrders, discardOrderReads, synchronize } from './realtime';
 import type { Connection } from './realtime';
@@ -74,7 +74,7 @@ function Login({ changePassword = false, onAccount, onLogout }: { changePassword
     const timer = setTimeout(() => setNow(Date.now()), 1000);
     return () => clearTimeout(timer);
   }, [remaining]);
-  const profile = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => api<Account>('/me', { signal }), enabled: changePassword });
+  const profile = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => readQuery<Account>('/me', signal), enabled: changePassword });
   useEffect(() => { if (changePassword && profile.data) onAccount(profile.data.accountId); }, [changePassword, profile.data, onAccount]);
   return <main className="login-layout"><section className="login-story"><img className="login-logo" src="/brand.jpg" alt="午逅 Story" /><h1>午逅工作台</h1></section><section className="login-form-wrap"><form className="login-form" onSubmit={async event => {
     event.preventDefault();
@@ -86,7 +86,7 @@ function Login({ changePassword = false, onAccount, onLogout }: { changePassword
     setBusy(true);
     try {
       if (changePassword) {
-        await api('/me/password', { method: 'POST', body: { currentPassword: password, newPassword } });
+        await writeRequest('/me/password', { method: 'POST', body: { currentPassword: password, newPassword }, signal: new AbortController().signal });
         setEmployee(profile.data?.employeeNumber || employee.trim());
         setPassword(''); setNewPassword(''); setConfirmation(''); setShowPassword(false); setMessage('密码已更新，请使用新密码重新登录。'); forgetSession();
       } else { await session.login(employee.trim(), password); setPassword(''); }
@@ -144,7 +144,7 @@ function Workspace({ refreshBlocked, hash, calendarView, onCalendarChange, draft
   const managementView = useRef<ManagementView | null>(null);
   const [queryOrderId, setQueryOrderId] = useState<string | null>(null);
   const saveManagementView = useCallback((view: ManagementView) => { managementView.current = view; }, []);
-  const me = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => api<Account>('/me', { signal }) });
+  const me = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => readQuery<Account>('/me', signal) });
   const canSeeServerStatus = me.data?.systemRole === 'SUPER_ADMIN';
   const serverStatus = useServerStatus(canSeeServerStatus ? me.data?.accountId : undefined);
   const showServerAlert = serverStatus.isError || serverStatus.data?.state === 'UNKNOWN'

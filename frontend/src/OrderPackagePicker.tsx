@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { isCancelledError, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError, errorText, readQuery, writeRequest } from './api';
+import { ApiError, errorText, readQuery, writeRequest } from './api';
 import { Select } from './Select';
 import { isEmptyPackageDraft, packageSummary, previewPackage, samePackageContent } from './orderPackages';
 import type { OrderPackage } from './orderPackages';
@@ -21,7 +21,7 @@ export function OrderPackagePicker({ updatesLive, draftId, draft, getDraft, onCh
   const contentId = useId();
   const [keyword, setKeyword] = useState(''), [search, setSearch] = useState(''), [page, setPage] = useState(1);
   const params = new URLSearchParams({ keyword: search, page: String(page), size: '20' });
-  const query = useQuery({ queryKey: ['order-packages', params.toString()], queryFn: ({ signal }) => api<Page<OrderPackage>>(`/order-packages?${params}`, { signal }), refetchOnMount: 'always', enabled: expanded });
+  const query = useQuery({ queryKey: ['order-packages', params.toString()], queryFn: ({ signal }) => readQuery<Page<OrderPackage>>(`/order-packages?${params}`, signal), refetchOnMount: 'always', enabled: expanded });
   const [selected, setSelected] = useState('');
   const imports = draft.packageImports ?? [];
   const pendingImport = draft.pendingPackageImport;

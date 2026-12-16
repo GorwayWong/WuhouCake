@@ -38,7 +38,7 @@ public interface IdentityFacade {
     }
     Login login(String employeeNumber, String password, String requestId, LoginOrigin origin);
     Login refresh(String refreshCredential);
-    void logout(String refreshCredential, String requestId);
+    void logout(String refreshCredential, String expectedSessionId, String requestId);
     AccountView authenticate(UUID accountId, UUID sessionId, long credentialVersion);
     AccountView me();
     /** Returns the current account under a shared row lock in the caller's transaction. */

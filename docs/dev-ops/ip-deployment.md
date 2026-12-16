@@ -59,6 +59,16 @@ docker compose exec -T -u postgres postgres psql -XAt -U wuhou -d wuhou \
 
 正式发布前，将候选镜像加载到本机，把候选静态产物放在新的绝对发布目录下的 `dist/`。保留当前运行版的 `.env`、镜像和发布目录。脚本先核对当前容器及数据库，探测当前 HTTPS 产物，再生成已验证的发布前备份。随后先切换应用和图片端并验证应用 readiness，再切换网关，验证 HTTPS 首页、入口脚本和样式的内容。检查使用公网 IP 的 HTTPS 证书和宿主机信任链。通过后原子登记候选镜像 ID 和目录，结果写入 `maintenance/release-last.json`。
 
+### 客户填单来源限流
+
+[IP Compose](compose/docker-compose-ip.yml) 的 `entry` 网络只连接网关和应用。网关固定在 `192.168.245.2`，应用只信任该地址转发的客户来源。宿主机桥接地址为 `192.168.245.1`，动态分配范围为 `192.168.245.8/29`。数据库、Redis 和图片端仍在原默认网络，应用通过该网络访问它们。不要把整个容器网段加入可信代理。
+
+首次采用该网络时单独维护 Compose 配置。先确认主机、容器和内网路由不占用 `192.168.245.0/28`。有冲突时须一并调整子网、动态地址池、桥接地址和网关固定地址。配置中的 YAML 锚点让可信地址与网关地址保持一致。
+
+1. 在无在途写请求的维护窗口验证 `./deploy-ip.sh --check` 和备份，保留旧的 `compose.yml`。使用现有镜像和前端目录，先运行 `docker compose -f docker-compose-ip.yml config --quiet` 检查候选文件，保留已启用的覆盖文件。
+2. 换入新 `compose.yml`，执行 `docker compose up -d --no-deps --pull never --wait --wait-timeout 180 app`，确认应用就绪，再以同样命令启动 `gateway`。这两步只重建应用和网关。检查 `docker compose ps`、HTTPS 首页、`/api/auth/csrf`、应用就绪和 `./deploy-ip.sh --check`。确认网关在 `entry` 上的地址与应用的 `CUSTOMER_ENTRY_TRUSTED_PROXIES` 一致。
+3. 维护失败时恢复旧 `compose.yml`，用相同命令依次恢复应用和网关并复检。不要删除数据库、缓存或卷。维护成功且运行容器配置与 Compose 一致后，按常规流程发布应用版本。
+
 ### V48 提醒清理索引
 
 首次从 V47 升级时，Flyway 在 `order_inbox` 上创建 [按写入时间排序的索引](../../WuhouCake-order/src/main/resources/db/migration/V48__order_inbox_expiry.sql)。建索引期间该表的写入会等待，安排在低峰期发布，先确认发布前备份成功。新旧镜像的迁移文件不同，`--rollback-safe` 不能自动回退到 V47。若发布失败，保留发布记录，按下文的失败恢复流程处理，优先使用包含 V48 的修复镜像前滚。

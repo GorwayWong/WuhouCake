@@ -1,7 +1,7 @@
 import { Bell } from '@phosphor-icons/react';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from './api';
+import { readQuery, writeRequest } from './api';
 import { changeLabels, refreshInbox } from './realtime';
 import { ErrorNotice } from './ui';
 
@@ -20,11 +20,11 @@ export function OrderUpdates({ accountId, currentOrderId, canReadDeleted, live }
   const query = useQuery<Inbox>({ queryKey: ['order-inbox', accountId, category, page],
     placeholderData: previous => previous,
     refetchInterval: live ? false : 30000,
-    queryFn: ({ signal }) => api<Inbox>(`/order-updates?category=${category}&page=${page}`, { signal }) });
+    queryFn: ({ signal }) => readQuery<Inbox>(`/order-updates?category=${category}&page=${page}`, signal) });
   const { mutate, isPending, error } = useMutation({
-    mutationFn: (input: { category: Category; entry?: Entry; snapshot?: string }) => api(
+    mutationFn: (input: { category: Category; entry?: Entry; snapshot?: string }) => writeRequest(
       input.entry ? '/order-updates/read' : '/order-updates/read-category',
-      { method: 'POST', body: input.entry ? { category: input.category, orderId: input.entry.orderId, version: input.entry.version }
+      { method: 'POST', signal: new AbortController().signal, body: input.entry ? { category: input.category, orderId: input.entry.orderId, version: input.entry.version }
         : { category: input.category, snapshot: input.snapshot } }),
     onSuccess: () => refreshInbox(client),
   });

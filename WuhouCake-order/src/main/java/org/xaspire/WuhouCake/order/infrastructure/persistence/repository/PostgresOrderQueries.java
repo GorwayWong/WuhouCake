@@ -52,12 +52,19 @@ public final class PostgresOrderQueries implements OrderQueries {
     }
 
     @Override public List<Card> cards(CardFilter filter, CardPosition after, UUID onlyOrder, int limit) {
-        return mapper.cards(filter, after, onlyOrder == null ? null : onlyOrder.toString(), limit).stream().map(row -> new Card(
-                UUID.fromString(row.orderId()), row.orderNo(), row.status(), row.paymentStatus(), row.fulfillmentType(),
+        return mapper.cards(filter, after, onlyOrder == null ? null : onlyOrder.toString(), limit).stream().map(this::card).toList();
+    }
+
+    @Override public List<Card> scheduledProductionCards(Instant from, Instant to, Set<String> stages, int limit, long offset) {
+        return mapper.scheduledProductionCards(from, to, stages, limit, offset).stream().map(this::card).toList();
+    }
+
+    private Card card(OrderQueryMapper.CardRow row) {
+        return new Card(UUID.fromString(row.orderId()), row.orderNo(), row.calendarDate(), row.status(), row.paymentStatus(), row.fulfillmentType(),
                 row.pickupAt(), row.plannedFinishAt(), row.itemCount(), row.quantity(),
                 row.firstItemId() == null ? null : UUID.fromString(row.firstItemId()), row.firstItemName(), row.firstProductType(),
                 CakeSpecifications.effective(row.firstProductType(), JsonSnapshot.object(json.read(row.firstAttributes(), Map.class))),
-                row.latestNote(), row.customerPhone(), row.deliveryAddressPreview(), row.sortGroup())).toList();
+                row.latestNote(), row.customerPhone(), row.deliveryAddressPreview(), row.sortGroup());
     }
 
     @Override public long countScheduledProduction(Instant from, Instant to, Set<String> stages) {

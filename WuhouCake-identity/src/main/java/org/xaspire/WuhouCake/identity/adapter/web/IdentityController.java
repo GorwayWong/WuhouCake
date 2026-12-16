@@ -60,8 +60,9 @@ public class IdentityController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(tokenView(identity.refresh(credential))));
     }
     @PostMapping("/api/auth/logout")
-    public ResponseEntity<ApiResponse<Void>> logout(@CookieValue(name = REFRESH_COOKIE, required = false) String credential, HttpServletRequest request) {
-        identity.logout(credential, requestId(request));
+    public ResponseEntity<ApiResponse<Void>> logout(@CookieValue(name = REFRESH_COOKIE, required = false) String credential,
+            @RequestHeader(name = "X-Wuhou-Session-Id", required = false) String expectedSessionId, HttpServletRequest request) {
+        identity.logout(credential, expectedSessionId, requestId(request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header(HttpHeaders.SET_COOKIE, cookie("", 0), clearCsrf()).body(ApiResponse.success(null));
     }
     @GetMapping("/api/me") public ApiResponse<IdentityFacade.AccountView> me() { return ApiResponse.success(identity.me()); }

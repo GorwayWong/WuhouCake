@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
-import { api } from './api';
+import { readQuery } from './api';
 import type { EmployeeOption } from './types';
 import { ErrorNotice } from './ui';
 import { Select } from './Select';
 
 export function useEmployeeOptions(includeArchived = false, enabled = true) {
   return useQuery({ queryKey: ['employee-options', includeArchived], enabled,
-    queryFn: ({ signal }) => api<EmployeeOption[]>(`/employees/options?includeArchived=${includeArchived}`, { signal }) });
+    queryFn: ({ signal }) => readQuery<EmployeeOption[]>(`/employees/options?includeArchived=${includeArchived}`, signal) });
 }
 
 export function EmployeeSelect({ value, onChange, includeArchived = false, emptyLabel = '请选择业绩归属员工', label = '业绩归属员工', saved, disabled = false, id, name }: {

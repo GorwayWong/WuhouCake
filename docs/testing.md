@@ -131,6 +131,10 @@ Spring MVC 会先写出初始化前缓存的事件，再绑定完成回调。订
 
 ## 浏览器回归
 
+`accessRevocation.browser.mjs` 覆盖换班退出、离线录单及付款、二维码重置响应丢失和导出无响应。测试用浏览器时钟推进超时，检查导航锁释放、旧码停止展示、重连不重复提交以及撤权后不保存文件。`exports.test.ts` 另用分块文件流验证连续慢传和主动取消。`incrementalCollaboration.browser.mjs` 检查制作提醒摘要、翻页和缩页恢复。
+
+`IdentityIT` 用真实 Cookie 验证旧会话标识不能注销替换后的会话。`OrderIT.productionRemindersFollowFinishTimeAcrossPickupDays` 对照摘要和原明细，验证跨日取货、长规格和备注。`FileDownloadAdmissionTest` 覆盖订单、套餐及两种填单预览共享名额和断开归还。`test-resource-config.py` 核对 IP Compose 的可信代理和动态地址池。
+
 现有 Playwright 用例按需运行，覆盖表单交互、弹窗、布局、本机存储和多标签页等浏览器行为。API 使用合成响应，真实 HTTP 契约由后端集成测试验证。
 
 `calendarCards.browser.mjs` 中的组合筛选测试在选择「未付款」前监听当日「出胚」和「未付款」同时生效的查询。请求成功且目标订单卡片可见后才核对数量，随后打开详情，返回时检查原日期及两项筛选仍保留。

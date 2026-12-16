@@ -2,13 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { MouseEvent } from 'react';
 import { ArrowRight } from '@phosphor-icons/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, authenticatedFetch, readQueryWithDenial } from './api';
-import { orderAccess } from './access';
+import { ApiError, fetchExport, readQueryWithDenial } from './api';
 import { businessDate, today, shiftDate } from './dates';
 import { calendarStatusOptions, calendarStatusCriteria } from './calendarFilters';
 import { OrderingMethodInput } from './OrderingMethodInput';
 import { paymentMethods, paymentMethodLabel } from './orderPayment';
-import { exportOptions, saveExportFile, exportFilename } from './exportFiles';
+import { canSaveExport, exportOptions, saveExportFile, exportFilename } from './exportFiles';
 import { defaultManagementDraft, exactYuan, managementQuery, orderPageSize, orderPagination } from './management';
 import { DateInput } from './DateInput';
 import { Select } from './Select';
@@ -186,23 +185,25 @@ export function AdminOrders({ canReview, canExport, canReadDeleted, profileUpdat
   };
   async function download(kind: 'summary' | 'zip') {
     if (active.current) return;
+    const accountId = client.getQueryData<Account>(['me'])?.accountId;
+    if (!accountId) return;
     const controller = new AbortController(); active.current = { controller, deleted };
     setBusy(true); onWritingChange(true); setDownloadError(null); setNotice('');
     try {
       const zip = kind === 'zip';
       const filters = Object.fromEntries([...new URLSearchParams(params)].map(([key, value]) => [key, ['unassigned', 'includeCancelled', 'allUnpaid', 'deleted', 'hasWorkNotes'].includes(key) ? value === 'true' : value]));
-      const response = await authenticatedFetch(zip ? '/admin/orders/exports/zip' : `/admin/orders/export?${params}`, {
+      const { blob, disposition } = await fetchExport(zip ? '/admin/orders/exports/zip' : `/admin/orders/export?${params}`, zip ? 'zip' : 'xlsx', {
         signal: controller.signal, ...(zip ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(filters) } : {}),
       });
-      if (!response.ok) { const body = await response.json().catch(() => null); throw new ApiError(response.status, body?.code || `HTTP_${response.status}`); }
-      if (response.headers.get('Content-Type')?.split(';')[0].trim() !== (zip ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')) throw new ApiError(502, 'INVALID_EXPORT_RESPONSE');
-      const blob = await response.blob(); if (!blob.size) throw new ApiError(502, 'INVALID_EXPORT_RESPONSE');
       const fallback = zip ? `${applied.deleted ? '已删除' : ''}订单-${applied.from}-${applied.through}.zip` : applied.allUnpaid ? '所有历史未付款订单.xlsx' : `订单经营明细-${applied.from}-${applied.through}.xlsx`;
-      const access = orderAccess(client.getQueryData<Account>(['me']));
-      if (controller.signal.aborted || !access.managementExport || (deleted && !access.deleted)) return;
-      saveExportFile({ blob, filename: exportFilename(response.headers.get('Content-Disposition'), fallback) });
+      if (controller.signal.aborted || !canSaveExport(client, accountId, deleted ? 'deleted' : 'management')) return;
+      saveExportFile({ blob, filename: exportFilename(disposition, fallback) });
       setNotice('文件已交给浏览器下载，请在下载记录中确认保存。');
-    } catch (error) { if (!controller.signal.aborted) setDownloadError(error); }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setDownloadError(error);
+      if (error instanceof ApiError && error.status === 403) void client.invalidateQueries({ queryKey: ['me'], exact: true });
+    }
     finally { if (active.current?.controller === controller) { active.current = null; setBusy(false); onWritingChange(false); } }
   }
   return <div className="management-page"><div className="page-heading"><div><h1>订单查询与统计</h1></div></div>

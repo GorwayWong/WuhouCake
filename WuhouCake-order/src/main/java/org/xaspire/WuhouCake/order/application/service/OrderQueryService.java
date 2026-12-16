@@ -67,7 +67,27 @@ public class OrderQueryService {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public OrderQueryViews.ProductionReminderOrders productionReminderOrders(String group, int page) {
+    public OrderQueryViews.ProductionReminderOrders<OrderQueryViews.PendingOrder> productionReminderOrders(String group, int page) {
+        var range = reminderRange(group, page);
+        var rows = range.total() == 0 ? List.<OrderQueries.PendingOrder>of()
+                : queries.scheduledProduction(range.from(), range.to(), PRODUCTION_STATUSES, PRODUCTION_PAGE_SIZE, range.offset());
+        return new OrderQueryViews.ProductionReminderOrders<>(range.date(), range.page(), range.total(), pendingViews(rows));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public OrderQueryViews.ProductionReminderOrders<OrderQueryViews.Card> productionReminderCards(String group, int page, boolean showPayment) {
+        var range = reminderRange(group, page);
+        var cards = range.total() == 0 ? List.<OrderQueryViews.Card>of()
+                : queries.scheduledProductionCards(range.from(), range.to(), PRODUCTION_STATUSES, PRODUCTION_PAGE_SIZE, range.offset())
+                        .stream().map(row -> card(row, showPayment, false)).toList();
+        return new OrderQueryViews.ProductionReminderOrders<>(range.date(), range.page(), range.total(), cards);
+    }
+
+    private record ReminderRange(LocalDate date, Instant from, Instant to, int page, long total) {
+        long offset() { return (page - 1L) * PRODUCTION_PAGE_SIZE; }
+    }
+
+    private ReminderRange reminderRange(String group, int page) {
         if (page < 1 || !Set.of("today", "overdue").contains(group)) throw invalid();
         var now = clock.instant();
         var date = now.atZone(STORE_ZONE).toLocalDate();
@@ -76,9 +96,7 @@ public class OrderQueryService {
         var to = overdue ? now : storeDayStart(date.plusDays(1));
         long total = queries.countScheduledProduction(from, to, PRODUCTION_STATUSES);
         int current = (int) Math.min(page, total == 0 ? 1 : 1 + (total - 1) / PRODUCTION_PAGE_SIZE);
-        var rows = total == 0 ? List.<OrderQueries.PendingOrder>of()
-                : queries.scheduledProduction(from, to, PRODUCTION_STATUSES, PRODUCTION_PAGE_SIZE, (current - 1L) * PRODUCTION_PAGE_SIZE);
-        return new OrderQueryViews.ProductionReminderOrders(date, current, total, pendingViews(rows));
+        return new ReminderRange(date, from, to, current, total);
     }
 
     private static Set<String> productionStages(String stage) {
@@ -189,10 +207,10 @@ public class OrderQueryService {
 
         var filter = new OrderQueries.CardFilter(date, status, paymentStatus, fulfillmentType, view, showAddress);
         var rows = queries.cards(filter, cardPosition(filter, cursor), null, CARD_PAGE_SIZE + 1);
-        var visible = rows.stream().limit(CARD_PAGE_SIZE).map(row -> card(row, date, showPayment, showPhone)).toList();
+        var visible = rows.stream().limit(CARD_PAGE_SIZE).map(row -> card(row, showPayment, showPhone)).toList();
         var focus = focusOrderId == null || cursor != null || visible.stream().anyMatch(row -> row.orderId().equals(focusOrderId))
                 ? null : queries.cards(filter, null, focusOrderId, 1).stream().findFirst()
-                        .map(row -> card(row, date, showPayment, showPhone)).orElse(null);
+                        .map(row -> card(row, showPayment, showPhone)).orElse(null);
         var counts = queries.cardCounts(filter);
         var groups = Map.of("pending", counts.pending(), "completed", counts.completed(),
                 "cancelled", counts.cancelled(), "unknown", counts.unknown());
@@ -202,10 +220,10 @@ public class OrderQueryService {
                 new OrderQueryViews.OperationalCounts(counts.totalOrderCount(), counts.waitingDeliveryOrderCount()));
     }
 
-    private static OrderQueryViews.Card card(OrderQueries.Card row, LocalDate date, boolean showPayment, boolean showPhone) {
+    private static OrderQueryViews.Card card(OrderQueries.Card row, boolean showPayment, boolean showPhone) {
         var first = row.firstItemId() == null ? null : new OrderQueryViews.CardItem(row.firstItemId(), row.firstItemName(),
                 row.firstProductType(), row.firstAttributes());
-        return new OrderQueryViews.Card(row.orderId(), row.orderNo(), date, row.status(), showPayment ? row.paymentStatus() : null,
+        return new OrderQueryViews.Card(row.orderId(), row.orderNo(), row.calendarDate(), row.status(), showPayment ? row.paymentStatus() : null,
                 row.fulfillmentType(), row.pickupAt(), row.plannedFinishAt(), row.itemCount(), row.quantity(), first, row.latestNote(), showPhone ? row.customerPhone() : null,
                 row.deliveryAddressPreview());
     }

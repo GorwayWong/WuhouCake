@@ -130,7 +130,7 @@ public interface OrderQueryMapper {
     record WorkbenchBudgetRow(long orders, long bytes) { }
     record CardCountsRow(long pending, long completed, long cancelled, long unknown,
             long totalOrderCount, long waitingDeliveryOrderCount) { }
-    record CardRow(String orderId, String orderNo, String status, String paymentStatus, String fulfillmentType,
+    record CardRow(String orderId, String orderNo, LocalDate calendarDate, String status, String paymentStatus, String fulfillmentType,
             Instant pickupAt, Instant plannedFinishAt, long itemCount, long quantity, String firstItemId, String firstItemName,
             String firstProductType, String firstAttributes, String latestNote, String customerPhone, String deliveryAddressPreview, int sortGroup) { }
 
@@ -171,14 +171,7 @@ public interface OrderQueryMapper {
     String CARD_SORT_AT = "COALESCE(<choose><when test='filter.view == \"production\"'>o.planned_finish_at</when>"
             + "<otherwise>" + ORDER_PICKUP_AT + "</otherwise></choose>, 'infinity'::timestamptz)";
     String CARD_SORT = "<if test='filter.view != null'>sort_group,</if>sort_at,order_no,id";
-    @Select("<script>WITH daily AS (SELECT o.id,o.order_no,o.status,o.payment_status,o.fulfillment_type,o.customer_phone,"
-            + " CASE WHEN #{filter.showAddress} AND o.fulfillment_type='DELIVERY' THEN left(o.delivery_address,120) END AS delivery_address_preview,"
-            + ORDER_PICKUP_AT + " AS pickup_at,o.planned_finish_at," + CARD_SORT_GROUP + " AS sort_group," + CARD_SORT_AT + " AS sort_at"
-            + CARD_DAY + " AND " + CARD_MATCH + "<if test='onlyOrder != null'> AND o.id=CAST(#{onlyOrder} AS uuid)</if>), selected AS MATERIALIZED (SELECT * FROM daily"
-            + "<if test='after != null'> WHERE (" + CARD_SORT + ") &gt; (<if test='filter.view != null'>#{after.sortGroup},</if>"
-            + " COALESCE(CAST(#{after.sortAt} AS timestamptz),'infinity'::timestamptz),#{after.orderNo},CAST(#{after.orderId} AS uuid))</if>"
-            + " ORDER BY " + CARD_SORT + " LIMIT #{limit})"
-            + " SELECT o.id::text AS order_id,o.order_no,o.status,o.payment_status,o.fulfillment_type,o.pickup_at,o.planned_finish_at,"
+    String CARD_DETAILS = " SELECT o.id::text AS order_id,o.order_no,o.calendar_date,o.status,o.payment_status,o.fulfillment_type,o.pickup_at,o.planned_finish_at,"
             + " counts.item_count,counts.quantity,first_item.id::text AS first_item_id,first_item.name AS first_item_name,"
             + " first_item.product_type AS first_product_type,COALESCE(preview.attributes,'{}'::jsonb)::text AS first_attributes,"
             + " CASE WHEN note.content IS NULL OR octet_length(note.content)&lt;=4096 THEN note.content ELSE '打开订单查看全文' END AS latest_note,o.customer_phone,o.delivery_address_preview,o.sort_group"
@@ -194,7 +187,22 @@ public interface OrderQueryMapper {
             + " LEFT JOIN LATERAL (SELECT a.content FROM cake_order_activity a"
             + " LEFT JOIN cake_order_item i ON i.id=a.item_id AND i.order_id=a.order_id"
             + " WHERE a.order_id=o.id AND a.type='NOTE' AND (a.item_id IS NULL OR NOT i.is_removed)"
-            + " ORDER BY a.created_at DESC,a.id DESC LIMIT 1) note ON true"
+            + " ORDER BY a.created_at DESC,a.id DESC LIMIT 1) note ON true";
+
+    @Select("<script>WITH selected AS MATERIALIZED (SELECT id,order_no," + PICKUP_DATE + " AS calendar_date,status,payment_status,fulfillment_type,"
+            + PICKUP_AT + " AS pickup_at,planned_finish_at,NULL::text AS customer_phone,NULL::text AS delivery_address_preview,0 AS sort_group"
+            + SCHEDULED_PRODUCTION + " ORDER BY planned_finish_at,order_no,id LIMIT #{limit} OFFSET #{offset})"
+            + CARD_DETAILS + " ORDER BY o.planned_finish_at,o.order_no,o.id</script>")
+    List<CardRow> scheduledProductionCards(@Param("from") Instant from, @Param("to") Instant to,
+            @Param("stages") Set<String> stages, @Param("limit") int limit, @Param("offset") long offset);
+
+    @Select("<script>WITH daily AS (SELECT o.id,o.order_no,CAST(#{filter.date} AS date) AS calendar_date,o.status,o.payment_status,o.fulfillment_type,o.customer_phone,"
+            + " CASE WHEN #{filter.showAddress} AND o.fulfillment_type='DELIVERY' THEN left(o.delivery_address,120) END AS delivery_address_preview,"
+            + ORDER_PICKUP_AT + " AS pickup_at,o.planned_finish_at," + CARD_SORT_GROUP + " AS sort_group," + CARD_SORT_AT + " AS sort_at"
+            + CARD_DAY + " AND " + CARD_MATCH + "<if test='onlyOrder != null'> AND o.id=CAST(#{onlyOrder} AS uuid)</if>), selected AS MATERIALIZED (SELECT * FROM daily"
+            + "<if test='after != null'> WHERE (" + CARD_SORT + ") &gt; (<if test='filter.view != null'>#{after.sortGroup},</if>"
+            + " COALESCE(CAST(#{after.sortAt} AS timestamptz),'infinity'::timestamptz),#{after.orderNo},CAST(#{after.orderId} AS uuid))</if>"
+            + " ORDER BY " + CARD_SORT + " LIMIT #{limit})" + CARD_DETAILS
             + " ORDER BY <if test='filter.view != null'>o.sort_group,</if>o.sort_at,o.order_no,o.id</script>")
     List<CardRow> cards(@Param("filter") CardFilter filter,
             @Param("after") CardPosition after,

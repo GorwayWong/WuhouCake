@@ -13,8 +13,8 @@ import { orderAccess } from './access';
 import { productionCardFields } from './productionFields';
 import { ProductionThumbnail } from './ProductionView';
 
-export function OrderSummaryCard({ order, view, account, newlyCreated = false, showFinishTime = false, readyForDelivery = false, onCreatedOrderVisible }: {
-  order: PendingOrder | WorkbenchCard; view: CalendarView; account: Account; newlyCreated?: boolean; showFinishTime?: boolean; readyForDelivery?: boolean;
+export function OrderSummaryCard({ order, view, account, newlyCreated = false, reminder = false, readyForDelivery = false, onCreatedOrderVisible }: {
+  order: PendingOrder | WorkbenchCard; view: CalendarView; account: Account; newlyCreated?: boolean; reminder?: boolean; readyForDelivery?: boolean;
   onCreatedOrderVisible?: (element: HTMLAnchorElement) => void;
 }) {
   const access = orderAccess(account);
@@ -25,8 +25,8 @@ export function OrderSummaryCard({ order, view, account, newlyCreated = false, s
   const quantity = 'quantity' in order ? order.quantity : order.items.reduce((sum, item) => sum + item.quantity, 0);
   const note = 'firstItem' in order ? order.latestNote : latestOrderNote(order)?.content;
 
-  const phone = access.phone && 'firstItem' in order ? order.customerPhone?.trim() : null;
-  const calendarCard = 'firstItem' in order;
+  const calendarCard = !reminder && 'firstItem' in order;
+  const phone = access.phone && calendarCard ? order.customerPhone?.trim() : null;
   const showAddress = calendarCard && access.customer && order.fulfillmentType === 'DELIVERY';
   const pickup = calendarCard ? order.plannedHandoffAt : pickupInstant(order);
   return <a ref={card} data-order-id={order.orderId} className={`order-summary-card compact-order-card ${access.productionView ? 'production-card' : ''}${newlyCreated ? ' is-new-order' : ''}${readyForDelivery ? ' is-ready-for-delivery' : ''}`} data-order-tone={readyForDelivery ? orderStatusTone(order.status, order.fulfillmentType) : undefined} href={calendarOrderHref(view, order.orderId)}>
@@ -37,7 +37,7 @@ export function OrderSummaryCard({ order, view, account, newlyCreated = false, s
     {access.productionView ? <>
       <dl className="production-card-specifications">{productionCardFields(first ?? undefined).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       <div className="order-summary-meta"><span className="order-summary-number">#{order.orderNo}</span>
-        {showFinishTime && <span>出品 {businessTime(order.plannedFinishAt)}</span>}
+        {reminder && <span>出品 {businessTime(order.plannedFinishAt)}</span>}
       </div>
     </> : <dl className="front-card-times">
       <div><dt>{pickupTimeLabel(order.fulfillmentType)}</dt><dd>{calendarCard ? calendarCardTime(pickup, view.date) : pickup ? businessTime(pickup) : `${businessDate(order.calendarDate)} · 时刻待定`}</dd></div>

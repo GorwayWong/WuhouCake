@@ -78,6 +78,120 @@ test('共享 Cookie 换员工后旧标签页不重发订单修改且必须重新
   } finally { await closeTestContext(context); }
 });
 
+test('旧标签页退出携带本页会话，遇到换班只清本页并保留新员工的 Cookie', async t => {
+  const { context, page, errors } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  await page.goto(base + '/?case=stale-logout#/');
+  await page.getByText('alice', { exact: true }).waitFor();
+  await context.addCookies([{ name: 'wuhoucake_refresh', value: 'bob', domain: new URL(base).hostname, path: '/api/auth', httpOnly: true }]);
+  let session;
+  await context.route('**/api/auth/logout', async route => {
+    session = route.request().headers()['x-wuhou-session-id'];
+    return fail(route, 409, 'SESSION_CHANGED');
+  });
+  const response = page.waitForResponse(r => r.url().endsWith('/auth/logout'));
+  await page.getByRole('button', { name: '退出登录' }).click();
+  await response;
+  assert.equal(session, 'session');
+  await page.getByRole('heading', { name: '员工登录' }).waitFor();
+  await page.getByText('当前标签页的登录会话已变更，请重新登录。').waitFor();
+  assert.equal((await context.cookies()).find(c => c.name === 'wuhoucake_refresh')?.value, 'bob');
+  assert.deepEqual(errors, []);
+});
+
+test('退出请求已发出但清理 Cookie 的响应迟到时，另一页登录仍保留新会话', async t => {
+  const { context, page, errors } = await createOrderFixture(browser, base);
+  const release = Promise.withResolvers();
+  t.after(async () => { release.resolve(); await closeTestContext(context); });
+  await page.goto(base + '/?case=delayed-logout#/');
+  await page.getByText('alice', { exact: true }).waitFor();
+  const next = await context.newPage();
+  await context.route('**/api/auth/refresh', route => fail(route, 401, 'AUTHENTICATION_FAILED'));
+  await next.goto(base + '/?case=next-login#/');
+  await next.getByLabel('员工工号').fill('BOB');
+  await next.getByLabel('登录密码').fill('test-password');
+  const cookies = value => ({ 'set-cookie': 'wuhoucake_refresh=' + value + '; Path=/api/auth; HttpOnly' });
+  await context.route('**/api/auth/logout', async route => {
+    await release.promise;
+    await route.fulfill({ headers: cookies('; Max-Age=0'), json: { success: true, data: null } });
+  });
+  await context.route('**/api/auth/login', route => route.fulfill({ headers: cookies('new'),
+    json: { success: true, data: { accessToken: testJwt('new', { sid: 'next' }), expiresIn: 3600 } } }));
+  const sent = page.waitForRequest(r => r.url().endsWith('/auth/logout'));
+  await page.getByRole('button', { name: '退出登录' }).click();
+  await sent;
+  await next.getByRole('button', { name: '登录工作台' }).click();
+  // 等待登录已排队或已经完成，再交付旧页面的清理响应。
+  await next.waitForFunction(async () => !!document.querySelector('button[aria-label="退出登录"]')
+    || (await navigator.locks.query()).pending.some(lock => lock.name === 'wuhou:auth-cookie'));
+  release.resolve();
+  await page.getByRole('heading', { name: '员工登录' }).waitFor();
+  await next.getByRole('button', { name: '退出登录' }).waitFor();
+  assert.equal((await context.cookies()).find(c => c.name === 'wuhoucake_refresh')?.value, 'new');
+  assert.deepEqual(errors, []);
+});
+
+test('退出响应体不响应取消时释放会话锁，保留原账号并允许再次退出', async t => {
+  const { context, page, errors } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  await page.clock.install();
+  await page.goto(base + '/?case=logout-timeout#/');
+  await page.getByText('alice', { exact: true }).waitFor();
+  await context.route('**/api/auth/logout', route => ok(route, null));
+  await page.evaluate(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = function () {
+      if (this.url.endsWith('/auth/logout') && !window.logoutStalled) {
+        window.logoutStalled = true;
+        return new Promise(() => {});
+      }
+      return json.call(this);
+    };
+  });
+  const button = page.getByRole('button', { name: '退出登录' });
+  await button.click();
+  await page.waitForFunction(() => window.logoutStalled);
+  await page.clock.fastForward(15_001);
+  await page.getByText(/连接登录服务超时/).waitFor();
+  await page.getByText('alice', { exact: true }).waitFor();
+  await button.click();
+  await page.getByRole('heading', { name: '员工登录' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+for (const payment of [false, true]) {
+  test(`离线${payment ? '登记付款' : '创建订单'}立即结束本次请求，重连不自动写入`, async t => {
+    const { context, page, model, complete, errors } = await createOrderFixture(browser, base);
+    t.after(() => closeTestContext(context));
+    await complete();
+    const create = page.getByRole('button', { name: '创建订单', exact: true });
+    if (payment) {
+      await create.click();
+      await page.waitForURL('**/#/?date=*');
+      model.permissions.push('ORDER_PAYMENT_UPDATE');
+      model.order.totalAmountCents = 12800;
+      await page.goto(base + '/?case=offline-payment#/orders/' + orderId);
+      await page.getByRole('checkbox', { name: '现金', exact: true }).click();
+    }
+    let attempts = 0;
+    const path = payment ? `**/api/orders/${orderId}/payment-status` : '**/api/orders';
+    await context.route(path, route => { attempts++; return route.abort('internetdisconnected'); });
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    const failed = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === path.slice(2));
+    await (payment ? page.getByRole('button', { name: '确认已付款', exact: true }) : create).click();
+    await failed;
+    await page.waitForFunction(() => !document.querySelector('button[aria-label="退出登录"]')?.disabled);
+    assert.equal(attempts, 1);
+    const read = page.waitForResponse(r => r.url().endsWith('/api/me'));
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await read;
+    assert.equal(attempts, 1);
+    assert.equal(model.order?.paymentStatus ?? 'UNPAID', 'UNPAID');
+    assert.equal(model.createCalls.length, payment ? 1 : 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
 const submissionId = '20000000-0000-4000-8000-000000000001';
 const ownerId = '30000000-0000-4000-8000-000000000001';
 const phone = '13700008888';
@@ -119,6 +233,51 @@ async function submissionFixture(t) {
   await page.clock.install();
   return fixture;
 }
+
+test('重置二维码写入后响应丢失，补读失败释放导航且不可重复重置，补读成功只显示新码', async t => {
+  const { context, page, model, errors } = await submissionFixture(t);
+  model.permissions.push('CUSTOMER_ENTRY_MANAGE');
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const writes = [];
+  let unavailable = false;
+  const url = code => base + '/#/fill/' + code;
+  await context.route('**/api/customer-submissions?*', route => ok(route, { items: [], total: 0, page: 1, size: 20 }));
+  await context.route('**/api/customer-submissions/entry?*', async route => {
+    if (route.request().method() === 'POST') {
+      writes.push(route.request().postDataJSON().action);
+      unavailable = true;
+      await release.promise;
+      return route.abort().catch(() => {});
+    }
+    if (unavailable) return fail(route, 503, 'SERVICE_UNAVAILABLE');
+    return ok(route, { ownerId: model.account, ownerName: '客服甲', enabled: true, ownerEligible: true, url: url(writes.length ? 'new' : 'old') });
+  });
+  await page.goto(base + '/?case=qr-reset#/customer-submissions');
+  await page.getByText('填单二维码管理', { exact: true }).click();
+  const open = page.getByRole('link', { name: '打开客户填写页面' });
+  const download = page.getByRole('link', { name: '下载二维码' });
+  await download.waitFor();
+  assert.equal(await open.getAttribute('href'), url('old'));
+  const reset = page.getByRole('button', { name: '重置二维码' });
+  page.once('dialog', dialog => dialog.accept());
+  const started = page.waitForRequest(r => r.url().includes('/entry?') && r.method() === 'POST');
+  await reset.click();
+  await started;
+  assert.equal(await download.count(), 0);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await page.clock.fastForward(60_001);
+  await page.getByRole('heading', { name: '客服甲 · 状态待确认', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '退出登录' }).isEnabled(), true);
+  assert.equal(await reset.isDisabled(), true);
+  assert.equal(await open.count(), 0);
+  unavailable = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await download.waitFor();
+  assert.equal(await open.getAttribute('href'), url('new'));
+  assert.deepEqual(writes, ['RESET']);
+  assert.deepEqual(errors, []);
+});
 
 async function openSubmission(page, errors) {
   await page.goto(`${base}/?case=submission#/customer-submissions/${submissionId}`);
@@ -448,7 +607,7 @@ for (const source of ['账号撤回导出权限', '明细返回 403']) {
     await context.route('**/workbench/payment-orders?**', route => revoked && denyList
       ? fail(route, 403, 'FORBIDDEN') : ok(route, paymentPage('A001', 1)));
     await context.route('**/workbench/payment-orders/export?**', route => route.fulfill({
-      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'synthetic download',
+      headers: { 'X-Test-Export': 'payment' }, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'synthetic download',
     }));
     await page.addInitScript(denyList => {
       const blob = Response.prototype.blob, json = Response.prototype.json;
@@ -456,7 +615,7 @@ for (const source of ['账号撤回导出权限', '明细返回 403']) {
       document.addEventListener('click', e => { if (e.target.download) window.paymentDownloads++; }, true);
       Response.prototype.blob = async function () {
         const file = await blob.call(this);
-        if (this.url.includes('/payment-orders/export?')) {
+        if (this.headers.get('X-Test-Export') === 'payment') {
           await new Promise(resolve => { window.releasePaymentFile = resolve; });
           window.paymentFileReleased = true;
         }
@@ -736,6 +895,35 @@ test('已删除读取 403 且权限补读失败时仍可重试查权，重新获
   assert.deepEqual(errors, []);
 });
 
+test('经营报表长时间收不到响应时释放导航并忽略迟到文件', async t => {
+  const { context, page, model, errors } = await createOrderFixture(browser, base);
+  const release = Promise.withResolvers();
+  t.after(async () => { release.resolve(); await closeTestContext(context); });
+  model.permissions.push('ORDER_MANAGEMENT_READ', 'ORDER_EXPORT');
+  const downloads = [];
+  page.on('download', file => downloads.push(file));
+  await page.clock.install();
+  await context.route(`**${reportPath}?**`, route => ok(route, reportPage('REPORT', 1)));
+  await context.route(`**${reportPath}/export?**`, async route => {
+    await release.promise;
+    await route.fulfill({ contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'late download' }).catch(() => {});
+  });
+  await page.goto(base + '/?case=report-timeout#/admin/orders');
+  const started = page.waitForRequest(r => new URL(r.url()).pathname === reportPath + '/export');
+  await page.getByRole('button', { name: '导出统计汇总 Excel', exact: true }).click();
+  await started;
+  const logout = page.getByRole('button', { name: '退出登录' });
+  assert.equal(await logout.isDisabled(), true);
+  await page.clock.fastForward(120_001);
+  await page.getByText(/导出超时/).waitFor();
+  assert.equal(await logout.isDisabled(), false);
+  release.resolve();
+  await page.getByRole('link', { name: '日历工作台' }).click();
+  await page.waitForURL(url => url.hash.startsWith('#/?date='));
+  assert.equal(downloads.length, 0);
+  assert.deepEqual(errors, []);
+});
+
 test('报表只在下载仍获授权时保存迟到的文件', async t => {
   for (const scenario of [
     { name: '普通经营读取 403 取消汇总 XLSX', denial: 'FORBIDDEN', message: '当前账号不能执行此操作。' },
@@ -763,6 +951,7 @@ test('报表只在下载仍获授权时保存迟到的文件', async t => {
       });
       const exportPath = `${reportPath}/${scenario.zip ? 'exports/zip' : 'export'}`;
       await context.route(url => url.pathname === exportPath, route => route.fulfill({
+        headers: { 'X-Test-Export': exportPath },
         contentType: scenario.zip ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         body: 'synthetic download',
       }));
@@ -771,7 +960,7 @@ test('报表只在下载仍获授权时保存迟到的文件', async t => {
         Response.prototype.blob = async function () {
           const file = await blob.call(this);
           // 在文件字节已读入后暂停，模拟取消信号无法阻止的迟到完成。
-          if (this.url && new URL(this.url).pathname === path) await new Promise(resolve => { window.finishReportExport = resolve; });
+          if (this.headers.get('X-Test-Export') === path) await new Promise(resolve => { window.finishReportExport = resolve; });
           return file;
         };
       }, exportPath);

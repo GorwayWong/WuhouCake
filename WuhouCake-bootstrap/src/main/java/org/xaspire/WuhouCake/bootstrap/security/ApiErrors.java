@@ -110,12 +110,13 @@ public class ApiErrors {
             case "AUTHENTICATION_FAILED" -> 401;
             case "FORBIDDEN", "SELF_ARCHIVE_FORBIDDEN", "PASSWORD_CHANGE_REQUIRED" -> 403;
             case "NOT_FOUND" -> 404;
-            case "EMPLOYEE_NUMBER_CONFLICT", "LAST_ADMINISTRATOR", "CONCURRENT_MODIFICATION", "ADMINISTRATOR_ALREADY_INITIALIZED", "ACCOUNT_ARCHIVED" -> 409;
+            case "EMPLOYEE_NUMBER_CONFLICT", "LAST_ADMINISTRATOR", "CONCURRENT_MODIFICATION", "ADMINISTRATOR_ALREADY_INITIALIZED", "ACCOUNT_ARCHIVED", "SESSION_CHANGED" -> 409;
             default -> 400;
         };
         return response(status, failure.code());
     }
     @ExceptionHandler({IllegalArgumentException.class, MethodArgumentNotValidException.class, HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
+            org.springframework.web.bind.UnsatisfiedServletRequestParameterException.class,
             org.springframework.web.multipart.support.MissingServletRequestPartException.class,
             org.springframework.web.bind.MissingServletRequestParameterException.class, org.springframework.web.bind.MissingRequestHeaderException.class})
     ResponseEntity<ApiResponse<Void>> validation(Exception failure) { return response(400, "VALIDATION_FAILED"); }

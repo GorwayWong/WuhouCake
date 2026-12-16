@@ -2,7 +2,7 @@ import { useEmployeeOptions } from './EmployeeSelect';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, DownloadSimple, QrCode } from '@phosphor-icons/react';
-import { api, ApiError, creationResultUnknown, readQuery, writeRequest } from './api';
+import { ApiError, creationResultUnknown, readQuery, writeRequest } from './api';
 import { Empty, ErrorNotice, Loading, money, Status, statusNames } from './ui';
 import { EmployeeSelect } from './EmployeeSelect';
 import { Select } from './Select';
@@ -72,8 +72,12 @@ function EntryManager({ account, expanded, onWritingChange }: { account: Account
   const client = useQueryClient(); const [owner, setOwner] = useState(account.accountId);
   const [busy, setBusy] = useState(false); const [error, setError] = useState<unknown>(null); const [qrImage, setQrImage] = useState<{ url: string; owner: string; data: string } | null>(null);
   const [qrError, setQrError] = useState<unknown>(null); const [qrAttempt, setQrAttempt] = useState(0);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    if (active.current) { active.current.abort(); active.current = null; onWritingChange(false); }
+  }, [onWritingChange]);
   const entry = useQuery({ queryKey: ['customer-entry', owner], queryFn: ({ signal }) => readQuery<EntryLink | null>(`/customer-submissions/entry?ownerId=${owner}`, signal),
-    staleTime: 0, enabled: expanded });
+    staleTime: 0, gcTime: 0, enabled: expanded, networkMode: 'always', retry: false, refetchOnReconnect: true });
   const ownerEligible = entry.data?.ownerEligible;
   const statusKnown = !entry.isError && typeof ownerEligible === 'boolean';
   const usableUrl = statusKnown && entry.data?.enabled && ownerEligible ? entry.data.url : undefined;
@@ -83,28 +87,36 @@ function EntryManager({ account, expanded, onWritingChange }: { account: Account
       .catch(failure => { if (alive) setQrError(failure); });
     return () => { alive = false; };
   }, [usableUrl, owner, qrAttempt]);
-  const canIssue = !busy && !entry.isFetching && !entry.isError && Boolean(usableUrl);
+  const canChange = !busy && entry.isSuccess && !entry.isFetching;
+  const canIssue = canChange && Boolean(usableUrl);
   const image = canIssue && qrImage?.owner === owner && qrImage.url === usableUrl ? qrImage.data : '';
   const change = async (action: string) => {
-    if (busy) return;
+    if (!canChange || active.current) return;
     if (action === 'RESET' && !window.confirm('重置二维码？已发出的二维码将失效。')) return;
+    const controller = new AbortController(); active.current = controller;
     setBusy(true); onWritingChange(true); setError(null);
-    if (action === 'RESET') setQrImage(null);
     try {
-      const result = await api<EntryLink>(`/customer-submissions/entry?ownerId=${owner}`, { method: 'POST', body: { action } });
+      const result = await writeRequest<EntryLink>(`/customer-submissions/entry?ownerId=${owner}`, { method: 'POST', body: { action }, signal: controller.signal });
+      if (controller.signal.aborted) return;
       await client.cancelQueries({ queryKey: ['customer-entry', owner], exact: true });
-      client.setQueryData(['customer-entry', owner], result);
+      if (!controller.signal.aborted) client.setQueryData(['customer-entry', owner], result);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      // 响应丢失时只补读当前码，不能再次提交重置。补读不占用工作台导航锁。
+      setError(failure);
+      void entry.refetch();
+    } finally {
+      if (active.current === controller) { active.current = null; setBusy(false); onWritingChange(false); }
     }
-    catch (failure) { setError(failure); await entry.refetch(); } finally { setBusy(false); onWritingChange(false); }
   };
   return <section className="panel entry-manager"><div className="section-heading"><h2><QrCode />填单二维码</h2></div>
     {hasPermissions(account, 'CUSTOMER_ENTRY_MANAGE_ALL') && <label>管理员工二维码<EmployeeSelect disabled={busy} value={owner} emptyLabel="请选择员工" onChange={value => { if (value) { setOwner(value); setError(null); } }} /></label>}
-    <ErrorNotice error={entry.error || error} retry={() => { void entry.refetch(); setQrAttempt(value => value + 1); }} />
+    <ErrorNotice error={entry.error || error} retry={() => { setError(null); void entry.refetch(); setQrAttempt(value => value + 1); }} />
     {Boolean(qrError) && <p className="notice" role="alert">二维码生成失败。<button className="text-button" onClick={() => setQrAttempt(value => value + 1)}>重新生成图片</button></p>}
     {entry.isPending ? <Loading /> : entry.data ? <div className="entry-content"><div>{image && <img className="entry-qr" src={image} alt={`${entry.data.ownerName}的客户填单二维码`} width={240} height={240} />}</div><div><h3>{entry.data.ownerName} · {!statusKnown ? '状态待确认' : usableUrl ? '接收填单中' : entry.data.enabled ? '已启用' : '已停用'}{statusKnown && !ownerEligible && ' · 发码员工暂无接单资格'}</h3>{canIssue && <a className="entry-url" href={usableUrl} target="_blank" rel="noreferrer">打开客户填写页面<ArrowRight /></a>}<div className="actions">
       {image && <a className="secondary" href={image} download={`午逅填单-${entry.data.ownerName}.png`}><DownloadSimple />下载二维码</a>}
-      <button className="secondary" type="button" disabled={busy} onClick={() => void change(entry.data!.enabled ? 'DISABLE' : 'ENABLE')}>{entry.data.enabled ? '停用' : '重新启用'}</button><button className="text-button danger" type="button" disabled={busy} onClick={() => void change('RESET')}>重置二维码</button>
-    </div></div></div> : <>{owner === account.accountId ? <button className="secondary" disabled={busy} onClick={() => void change('CREATE')}>{busy ? '正在生成…' : '生成我的二维码'}</button> : <p className="muted">该员工尚未生成二维码，请由本人先生成。</p>}</>}
+      <button className="secondary" type="button" disabled={!canChange} onClick={() => void change(entry.data!.enabled ? 'DISABLE' : 'ENABLE')}>{entry.data.enabled ? '停用' : '重新启用'}</button><button className="text-button danger" type="button" disabled={!canChange} onClick={() => void change('RESET')}>重置二维码</button>
+    </div></div></div> : entry.isSuccess && <>{owner === account.accountId ? <button className="secondary" disabled={!canChange} onClick={() => void change('CREATE')}>{busy ? '正在生成…' : '生成我的二维码'}</button> : <p className="muted">该员工尚未生成二维码，请由本人先生成。</p>}</>}
   </section>;
 }
 type SubmissionListRow = Pick<SubmissionDetail, 'submission'> &
@@ -410,7 +422,7 @@ function SubmissionEditor({ initial, latest, recovered, writer, accountName, can
 }
 export function CustomerOrderOrigin({ orderId }: { orderId: string }) {
   const origin = useQuery({ queryKey: ['customer-origin', orderId], queryFn: ({ signal }) => readQuery<SubmissionOrigin | null>(`/orders/${orderId}/customer-origin`, signal) });
-  const me = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => api<Account>('/me', { signal }) });
+  const me = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => readQuery<Account>('/me', signal) });
   if (origin.error) return <ErrorNotice error={origin.error} retry={() => void origin.refetch()} />;
   return origin.data ? <div className="notice customer-origin"><span>来源：用户填写 · 发码客服 {origin.data.entryOwnerName}</span>{canHandleSubmissions(me.data) && <a className="text-button" href={`#/customer-submissions/${origin.data.submissionId}`}>查看原始填写与处理记录<ArrowRight /></a>}</div> : null;
 }

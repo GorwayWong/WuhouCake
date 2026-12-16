@@ -1,10 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft } from '@phosphor-icons/react';
-import { ApiError, authenticatedFetch, readQueryWithDenial } from './api';
-import { hasPermissions, orderAccess } from './access';
+import { ApiError, fetchExport, readQueryWithDenial } from './api';
 import type { Account } from './types';
-import { saveExportFile } from './exportFiles';
+import { canSaveExport, saveExportFile } from './exportFiles';
 import { channelLabels, paymentMethodLabel } from './orderPayment';
 import { ErrorNotice, Loading, Payment, Status } from './ui';
 import { exactYuan } from './management';
@@ -34,20 +33,8 @@ function PaymentExport({ date, kind, canStart, active, setError }: Pick<PaymentL
     active.current = controller;
     setBusy(true); setError(null); setSaved(false);
     try {
-      const response = await authenticatedFetch(`/orders/workbench/payment-orders/export?date=${date}&kind=${kind}`, { signal: controller.signal });
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new ApiError(response.status, body?.code || `HTTP_${response.status}`);
-      }
-      if (response.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        throw new ApiError(502, 'INVALID_EXPORT_RESPONSE');
-      const blob = await response.blob();
-      if (!blob.size) throw new ApiError(502, 'INVALID_EXPORT_RESPONSE');
-      // 查询缓存先于 React 卸载更新，文件交给浏览器前必须按最新账号和权限复核。
-      const profile = client.getQueryState<Account>(['me']);
-      if (controller.signal.aborted || profile?.data?.accountId !== accountId ||
-          !hasPermissions(profile.data, 'ORDER_READ') || !orderAccess(profile.data).managementExport) return;
-      if (profile.status !== 'success') throw profile.error;
+      const { blob } = await fetchExport(`/orders/workbench/payment-orders/export?date=${date}&kind=${kind}`, 'xlsx', { signal: controller.signal });
+      if (controller.signal.aborted || !canSaveExport(client, accountId, 'payment')) return;
       saveExportFile({ blob, filename: `${paymentKinds[kind]}-${date}.xlsx` });
       setSaved(true);
     } catch (failure) {

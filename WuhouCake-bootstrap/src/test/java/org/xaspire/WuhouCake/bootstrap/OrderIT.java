@@ -246,9 +246,39 @@ class OrderIT {
         assertEquals(1, summary.path("overdue").asLong());
         assertEquals(List.of(overdue), orderIds(query(staff, base + "-orders?group=overdue").path("orders")));
         assertEquals(List.of(today), orderIds(query(staff, base + "-orders?group=today").path("orders")));
+        assertEquals(201, staff.request("POST", "/api/orders/" + today + "/notes", Map.of("content", "保留整单备注")).status);
+        jdbc.update("UPDATE cake_order_item SET attributes=attributes || jsonb_build_object('requirements',repeat('x',900000))"
+                + " WHERE order_id=?::uuid", today);
+        var compact = query(staff, base + "-orders?group=today&view=summary&page=4");
+        assertEquals(1, compact.path("page").asInt());
+        assertEquals(1, compact.path("total").asLong());
+        var card = compact.at("/orders/0");
+        assertEquals(today, card.path("orderId").asText());
+        assertEquals(nextPickup, card.path("calendarDate").asText());
+        assertEquals("蛋糕", card.at("/firstItem/name").asText());
+        assertEquals("8", card.at("/firstItem/attributes/size").asText());
+        assertEquals(2, card.path("itemCount").asInt());
+        assertEquals(7, card.path("quantity").asInt());
+        assertEquals("保留整单备注", card.path("latestNote").asText());
+        assertEquals("UNPAID", card.path("paymentStatus").asText());
+        assertFalse(card.has("items"));
+        assertTrue(card.path("customerPhone").isNull());
+        assertTrue(card.path("deliveryAddressPreview").isNull());
+        assertTrue(compact.toString().length() < 2048);
+        assertEquals(900000, query(staff, base + "-orders?group=today").at("/orders/0/items/0/attributes/requirements").asText().length());
         jdbc.update("UPDATE cake_order SET planned_finish_at=?::timestamptz WHERE id=?::uuid", now.plusSeconds(30).toString(), today);
         doReturn(now.plusSeconds(31)).when(clock).instant();
         assertEquals(List.of(overdue, today), orderIds(query(staff, base + "-orders?group=overdue").path("orders")));
+        assertEquals(List.of(overdue, today), orderIds(query(staff, base + "-orders?group=overdue&view=summary").path("orders")));
+        assertTrue(query(staff, base + "-orders?group=today&view=summary").path("orders").isEmpty());
+        assertEquals(400, staff.request("GET", base + "-orders?group=today&view=invalid", null).status);
+        assertEquals(400, staff.request("GET", base + "-orders?group=today&view=summary&page=0", null).status);
+        assertEquals(1, jdbc.update("DELETE FROM identity_account_role WHERE account_id=?::uuid AND role='FRONT_DESK'", staff.accountId));
+        var production = query(staff, base + "-orders?group=overdue&view=summary");
+        assertEquals(List.of(overdue, today), orderIds(production.path("orders")));
+        assertTrue(production.at("/orders/1/paymentStatus").isNull());
+        assertTrue(production.at("/orders/1/customerPhone").isNull());
+        assertEquals("保留整单备注", production.at("/orders/1/latestNote").asText());
     }
 
     @Test void orderingMethodPersistsClearsAndUsesOptimisticConcurrency() throws Exception {

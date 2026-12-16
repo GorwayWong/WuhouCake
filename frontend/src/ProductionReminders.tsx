@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { CaretDown, CaretUp } from '@phosphor-icons/react';
 import { readQuery } from './api';
 import type { CalendarView } from './calendarView';
-import type { Account, PendingOrder } from './types';
+import type { Account, WorkbenchCard } from './types';
 import { OrderSummaryCard } from './OrderTimeline';
 import { Empty, ErrorNotice, Loading } from './ui';
 
@@ -11,7 +11,7 @@ const groups = [['today', '今日出品'], ['overdue', '逾期未完成']] as co
 type Group = (typeof groups)[number][0];
 type OpenGroups = Partial<Record<Group, number>>;
 interface Counts { date: string; today: number; overdue: number }
-interface ReminderPage { date: string; page: number; total: number; orders: PendingOrder[] }
+interface ReminderPage { date: string; page: number; total: number; orders: WorkbenchCard[] }
 const remembered = new Map<string, OpenGroups>();
 const refreshInterval = 60_000;
 const pageSize = 20;
@@ -21,7 +21,7 @@ function ReminderOrders({ group, page, account, view, onPage }: {
 }) {
   const query = useQuery({
     queryKey: ['workbench', 'production-reminder-orders', account.accountId, group, page], gcTime: 0, staleTime: 0,
-    queryFn: ({ signal }) => readQuery<ReminderPage>(`/orders/workbench/production-reminder-orders?group=${group}&page=${page}`, signal),
+    queryFn: ({ signal }) => readQuery<ReminderPage>(`/orders/workbench/production-reminder-orders?group=${group}&page=${page}&view=summary`, signal),
     refetchInterval: refreshInterval,
   });
   const actualPage = query.data?.page;
@@ -35,7 +35,7 @@ function ReminderOrders({ group, page, account, view, onPage }: {
     <ErrorNotice error={query.error} retry={() => void query.refetch()} />
     {(query.isPending || (!result && !query.isError)) && <Loading />}
     {result && (result.orders.length ? result.orders.map(order =>
-      <OrderSummaryCard key={order.orderId} order={order} view={view} account={account} showFinishTime />)
+      <OrderSummaryCard key={order.orderId} order={order} view={view} account={account} reminder />)
       : <Empty>{group === 'today' ? '今天没有待出品的订单。' : '暂无逾期订单。'}</Empty>)}
     {result && lastPage > 1 && <div className="actions reminder-pages" aria-label="制作提醒分页">
       <button type="button" className="secondary compact" disabled={query.isFetching || result.page === 1} onClick={() => onPage(result.page - 1)}>上一页</button>

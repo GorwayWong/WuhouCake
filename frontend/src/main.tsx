@@ -7,10 +7,11 @@ import { PublicOrderEntry } from './PublicOrderEntry';
 import { ApiError, refresh, session } from './api';
 import './styles.css';
 
+// 写操作立即进入有期限的请求流程，离线时也不排队到下次联网自动提交。
 const client = new QueryClient({ defaultOptions: { queries: {
   staleTime: 15000, refetchOnWindowFocus: 'always', refetchOnReconnect: 'always',
   retry: (count, error) => !(error instanceof ApiError && error.status < 500 && !(error.status === 408 && error.code === 'READ_TIMEOUT')) && count < 2,
-}, mutations: { retry: false } } });
+}, mutations: { retry: false, networkMode: 'always' } } });
 for (const prefix of ['calendar', 'workbench', 'management-orders', 'order']) {
   client.setQueryDefaults([prefix], { refetchInterval: 30_000, refetchIntervalInBackground: false });
 }

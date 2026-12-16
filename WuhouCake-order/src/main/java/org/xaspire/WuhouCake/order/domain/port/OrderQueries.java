@@ -27,11 +27,12 @@ public interface OrderQueries {
     record CardFilter(LocalDate date, String status, String paymentStatus, String fulfillmentType, String view, boolean showAddress) { }
     record CardPosition(Instant sortAt, String orderNo, UUID orderId, int sortGroup) { }
     record CardCounts(long pending, long completed, long cancelled, long unknown, long totalOrderCount, long waitingDeliveryOrderCount) { }
-    record Card(UUID orderId, String orderNo, String status, String paymentStatus, String fulfillmentType,
+    record Card(UUID orderId, String orderNo, LocalDate calendarDate, String status, String paymentStatus, String fulfillmentType,
             Instant pickupAt, Instant plannedFinishAt, long itemCount, long quantity, UUID firstItemId, String firstItemName,
             String firstProductType, Map<String, Object> firstAttributes, String latestNote, String customerPhone, String deliveryAddressPreview, int sortGroup) { }
     long countScheduledProduction(Instant from, Instant to, Set<String> stages);
     List<PendingOrder> scheduledProduction(Instant from, Instant to, Set<String> stages, int limit, long offset);
+    List<Card> scheduledProductionCards(Instant from, Instant to, Set<String> stages, int limit, long offset);
     List<Item> items(List<UUID> orderIds);
     /** 按商品独立取三条 NOTE，以 createdAt、id 倒序返回，不含订单级备注。 */
     List<Note> recentNotes(List<UUID> orderIds, List<UUID> itemIds);

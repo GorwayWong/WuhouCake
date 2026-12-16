@@ -1,6 +1,9 @@
-import { ApiError, authenticatedFetch, creationResultUnknown, errorText } from './api.ts';
+import { ApiError, fetchExport, creationResultUnknown, errorText } from './api.ts';
+import type { OrderDetailRead } from './api.ts';
+import type { QueryClient } from '@tanstack/react-query';
+import { hasPermissions, orderAccess } from './access.ts';
 import { shiftDate, workbenchDate } from './dates.ts';
-import type { ExportFilters } from './types.ts';
+import type { Account, ExportFilters } from './types.ts';
 import { historicalStatusNames, orderStatusNames } from './orderStates.ts';
 
 export const exportOptions: Record<'status' | 'fulfillmentType' | 'paymentStatus', Record<string, string>> = {
@@ -35,21 +38,30 @@ export function exportFilename(disposition: string | null, fallback: string): st
 
 export async function fetchOrderExport(request: ExportRequest, signal: AbortSignal): Promise<{ blob: Blob; filename: string }> {
   const single = 'orderId' in request;
-  const response = await authenticatedFetch(single ? `/orders/${request.orderId}/exports/xlsx` : '/orders/exports/zip', {
+  const { blob, disposition } = await fetchExport(single ? `/orders/${request.orderId}/exports/xlsx` : '/orders/exports/zip', single ? 'xlsx' : 'zip', {
     method: 'POST', signal,
     headers: single ? undefined : { 'Content-Type': 'application/json' },
     body: single ? undefined : JSON.stringify(request.filters),
   });
-  if (!response.ok) {
-    const error = await response.json().catch(() => null);
-    throw new ApiError(response.status, error?.code || `HTTP_${response.status}`);
-  }
-  const expected = single ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/zip';
-  if (response.headers.get('Content-Type')?.split(';')[0].trim() !== expected) throw new ApiError(502, 'INVALID_EXPORT_RESPONSE');
-  const blob = await response.blob();
-  if (!blob.size) throw new ApiError(502, 'INVALID_EXPORT_RESPONSE');
   const fallback = single ? `订单-${request.orderNo}.xlsx` : `orders-${request.filters.from.replaceAll('-', '')}-${shiftDate(request.filters.to, -1).replaceAll('-', '')}.zip`;
-  return { blob, filename: exportFilename(response.headers.get('Content-Disposition'), fallback) };
+  return { blob, filename: exportFilename(disposition, fallback) };
+}
+
+// 查询缓存先于组件卸载更新，交给浏览器前同步核对本次下载的账号、权限与订单可见性。
+export function canSaveExport(client: QueryClient, accountId: string,
+  scope: 'payment' | 'management' | 'deleted' | { orderId: string }): boolean {
+  const profile = client.getQueryState<Account>(['me']);
+  const account = profile?.data;
+  if (!account || account.accountId !== accountId) return false;
+  if (profile.status !== 'success' || profile.fetchStatus === 'paused' || profile.fetchFailureCount)
+    throw profile.error ?? profile.fetchFailureReason ?? new ApiError(503, 'SERVICE_UNAVAILABLE');
+  const access = orderAccess(account);
+  if (scope === 'management' || scope === 'deleted') return access.managementExport && (scope !== 'deleted' || access.deleted);
+  if (!hasPermissions(account, 'ORDER_READ')) return false;
+  if (scope === 'payment') return access.managementExport;
+  const order = client.getQueryData<OrderDetailRead>(['order', scope.orderId, 'detail']);
+  return access.export && account.jobRoles.includes('STORE_MANAGER') && !!order && !('denied' in order)
+    && (!(order.deleted || order.deletion) || access.deleted);
 }
 
 export function saveExportFile(file: { blob: Blob; filename: string }) {

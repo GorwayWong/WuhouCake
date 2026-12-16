@@ -57,6 +57,7 @@ services:
       IDENTITY_PRIVATE_KEY: /run/identity/private.pem
       IDENTITY_PUBLIC_KEY: /run/identity/public.pem
       CUSTOMER_ENTRY_PUBLIC_ORIGIN: https://${PUBLIC_IP:?required}
+      CUSTOMER_ENTRY_TRUSTED_PROXIES: &gateway-ip 192.168.245.2
       WUHOU_SERVER_STATUS_FILE: /run/wuhou-server-status/status.json
       DB_POOL_MAX_SIZE: 5
       IMAGE_WORKER_URL: http://image-worker:8091/process
@@ -77,6 +78,7 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:8080:8080"
+    networks: [default, entry]
     init: true
     mem_limit: 640m
     cpus: 1.5
@@ -105,6 +107,9 @@ services:
     logging: *logging
   gateway:
     image: ${GATEWAY_IMAGE:-caddy:2.10.2-alpine}
+    networks:
+      entry:
+        ipv4_address: *gateway-ip
     environment:
       PUBLIC_IP: ${PUBLIC_IP:?required}
     ports:
@@ -126,6 +131,15 @@ services:
       - ./letsencrypt:/etc/letsencrypt
     mem_limit: 192m
     logging: *logging
+
+networks:
+  entry:
+    ipam:
+      config:
+        # 网关地址必须在动态分配范围之外，重建期间也不借给其他容器。
+        - subnet: 192.168.245.0/28
+          gateway: 192.168.245.1
+          ip_range: 192.168.245.8/29
 
 volumes:
   postgres-data:

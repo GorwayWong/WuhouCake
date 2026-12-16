@@ -57,6 +57,29 @@ class FileDownloadAdmissionTest {
         }
     }
 
+    @Test void submissionPreviewsShareImageSlotsWithoutBlockingWritesAndReleaseOnDisconnect() throws Exception {
+        var filter = new FileDownloadAdmissionFilter(new ObjectMapper(), metrics);
+        String customer = "/api/public/order-entries/token/items/item/images/image";
+        String staff = "/api/customer-submissions/submission/items/item/images/image";
+        assertThrows(IOException.class, () -> filter.doFilter(new MockHttpServletRequest("GET", customer),
+                new MockHttpServletResponse(), (r, s) -> filter.doFilter(new MockHttpServletRequest("GET", staff),
+                        new MockHttpServletResponse(), (request, response) -> {
+                            for (String path : java.util.List.of(customer, staff, "/api/orders/order/images/image")) {
+                                var busy = new MockHttpServletResponse();
+                                filter.doFilter(new MockHttpServletRequest("GET", path), busy,
+                                        (q, p) -> fail("third preview admitted"));
+                                assertEquals(503, busy.getStatus());
+                                assertEquals("2", busy.getHeader("Retry-After"));
+                                assertTrue(busy.getContentAsString().contains("IMAGE_DOWNLOAD_BUSY"));
+                            }
+                            var upload = new MockHttpServletResponse();
+                            filter.doFilter(new MockHttpServletRequest("POST", customer), upload, (q, p) -> p.getWriter().write("upload"));
+                            assertEquals("upload", upload.getContentAsString());
+                            throw new IOException("client disconnected");
+                        })));
+        assertEquals(0, metrics.get("wuhou.files.active").tag("kind", "image").gauge().value());
+    }
+
     @Test void orderAndPackageImageDownloadsShareTwoSlots() throws Exception {
         var filter = new FileDownloadAdmissionFilter(new ObjectMapper(), metrics);
         filter.doFilter(new MockHttpServletRequest("GET", "/api/orders/order/images/first"), new MockHttpServletResponse(),

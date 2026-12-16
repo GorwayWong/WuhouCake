@@ -1,4 +1,5 @@
 """Validate resolved Compose resource contracts with synthetic configuration."""
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -23,7 +24,7 @@ FIXTURE = {
 MIB = 1024**2
 
 
-def resolve(*files, development=False):
+def resolve_config(*files, development=False):
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "compose.env"
         values = {}
@@ -41,10 +42,28 @@ def resolve(*files, development=False):
             command += ["-f", str(COMPOSE / f"docker-compose-{file}.yml")]
         subprocess.run(command + ["config", "--quiet"], env=env, check=True)
         config = subprocess.check_output(command + ["config", "--format", "json"], env=env)
-        return json.loads(config)["services"]
+        return json.loads(config)
+
+
+def resolve(*files, development=False):
+    return resolve_config(*files, development=development)["services"]
 
 
 class ResourceContract(unittest.TestCase):
+    def test_only_the_gateway_can_hold_the_trusted_entry_address(self):
+        config = resolve_config("ip")
+        services = config["services"]
+        gateway = services["gateway"]["networks"]
+        self.assertEqual({"entry"}, set(gateway))
+        self.assertEqual({"app", "gateway"}, {name for name, service in services.items() if "entry" in service["networks"]})
+        self.assertIn("default", services["app"]["networks"])
+        address = gateway["entry"]["ipv4_address"]
+        self.assertEqual(address, services["app"]["environment"]["CUSTOMER_ENTRY_TRUSTED_PROXIES"])
+        pool, = config["networks"]["entry"]["ipam"]["config"]
+        self.assertNotEqual(pool["gateway"], address)
+        self.assertIn(ipaddress.ip_address(address), ipaddress.ip_network(pool["subnet"]))
+        self.assertNotIn(ipaddress.ip_address(address), ipaddress.ip_network(pool["ip_range"]))
+
     def test_renew_retries_pending_reload_outside_serving_container(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)

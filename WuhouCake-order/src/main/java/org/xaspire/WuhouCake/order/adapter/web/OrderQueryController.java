@@ -43,12 +43,19 @@ public class OrderQueryController {
         return ApiResponse.success(queries.productionReminders());
     }
 
-    @GetMapping("/workbench/production-reminder-orders")
-    public ApiResponse<OrderQueryViews.ProductionReminderOrders> productionReminderOrders(
+    @GetMapping(value = "/workbench/production-reminder-orders", params = "view=summary")
+    public ApiResponse<OrderQueryViews.ProductionReminderOrders<OrderQueryViews.Card>> productionReminderCards(
+            @RequestParam String group, @RequestParam(defaultValue = "1") int page, Authentication authentication) {
+        var account = (IdentityFacade.AccountView) authentication.getDetails();
+        return ApiResponse.success(queries.productionReminderCards(group, page, account.access().allows(ORDER_AMOUNT_READ)));
+    }
+
+    @GetMapping(value = "/workbench/production-reminder-orders", params = "!view")
+    public ApiResponse<OrderQueryViews.ProductionReminderOrders<OrderQueryViews.PendingOrder>> productionReminderOrders(
             @RequestParam String group, @RequestParam(defaultValue = "1") int page, Authentication authentication) {
         var account = (IdentityFacade.AccountView) authentication.getDetails();
         var result = queries.productionReminderOrders(group, page);
-        return ApiResponse.success(new OrderQueryViews.ProductionReminderOrders(result.date(), result.page(), result.total(),
+        return ApiResponse.success(new OrderQueryViews.ProductionReminderOrders<>(result.date(), result.page(), result.total(),
                 OrderViewAccess.pending(result.orders(), account.access())));
     }
 

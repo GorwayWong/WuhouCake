@@ -1,8 +1,9 @@
 import { testJwt } from './testJwt.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiError, forgetSession, session } from '../src/api.ts';
-import { exportActivitySummary, exportFailureText, exportFilename, exportFilters, fetchOrderExport, saveExportFile } from '../src/exportFiles.ts';
+import { QueryClient } from '@tanstack/react-query';
+import { ApiError, fetchExport, forgetSession, session } from '../src/api.ts';
+import { canSaveExport, exportActivitySummary, exportFailureText, exportFilename, exportFilters, fetchOrderExport, saveExportFile } from '../src/exportFiles.ts';
 
 test('结束日期包含当天；跨年、闰月和 42 天边界转换为后端 [from,to)，空筛选不提交', () => {
   const draft = { from: '2026-12-31', through: '2027-01-01', status: '', fulfillmentType: '', paymentStatus: '' };
@@ -57,6 +58,65 @@ test('导出携带 Bearer 并复用 401 刷新，区分单单 XLSX 和筛选 ZIP
     assert.match(exportFailureText(new ApiError(502, 'INVALID_EXPORT_RESPONSE')), /核对浏览器下载记录/);
     assert.match(exportFailureText(new TypeError('lost')), /核对浏览器下载记录/);
   } finally { forgetSession(); globalThis.fetch = original; }
+});
+
+test('单笔导出在下载前重新核对会话、岗位、删除可见性与订单拒绝结果', () => {
+  const client = new QueryClient();
+  const profile = { accountId: 'a', jobRoles: ['STORE_MANAGER'], access: {
+    permissions: ['ORDER_READ', 'ORDER_EXPORT', 'ORDER_CUSTOMER_READ', 'ORDER_AMOUNT_READ', 'ORDER_BUSINESS_DETAILS_READ'],
+  } };
+  const scope = { orderId: 'test' }, key = ['order', scope.orderId, 'detail'];
+  client.setQueryData(['me'], profile);
+  client.setQueryData(key, scope);
+  assert.equal(canSaveExport(client, 'a', scope), true);
+  assert.equal(canSaveExport(client, 'b', scope), false);
+  client.setQueryData(['me'], { ...profile, jobRoles: ['FRONT_DESK'] });
+  assert.equal(canSaveExport(client, 'a', scope), false);
+  client.setQueryData(['me'], profile);
+  client.setQueryData(key, { ...scope, deleted: true });
+  assert.equal(canSaveExport(client, 'a', scope), false);
+  client.setQueryData(key, { denied: new ApiError(403, 'FORBIDDEN') });
+  assert.equal(canSaveExport(client, 'a', scope), false);
+  client.clear();
+});
+
+test('导出等待响应头、文件体或错误体时会超时并取消，慢速持续传输与主动取消各自独立', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  Object.defineProperty(globalThis, 'document', { value: { cookie: 'XSRF-TOKEN=test' }, configurable: true });
+  t.after(() => { forgetSession(); Reflect.deleteProperty(globalThis, 'document'); });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  let signal: AbortSignal, stream: ReadableStreamDefaultController<Uint8Array>;
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path.endsWith('/csrf')) return Response.json({ success: true, data: { headerName: 'X-XSRF-TOKEN' } });
+    if (path.endsWith('/login')) return Response.json({ success: true, data: { accessToken: testJwt(), expiresIn: 3600 } });
+    signal = init.signal!;
+    if (path.endsWith('/headers')) return new Promise(() => {});
+    const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
+    return new Response(body, { status: path.endsWith('/error') ? 503 : 200, headers: { 'Content-Type': 'application/zip' } });
+  });
+  await session.login('employee', 'password');
+  for (const path of ['/headers', '/body', '/error']) {
+    const pending = fetchExport(path, 'zip', { signal: new AbortController().signal });
+    await flush();
+    t.mock.timers.tick(120_000);
+    await assert.rejects(pending, { code: 'EXPORT_TIMEOUT' });
+    assert.equal(signal!.aborted, true);
+  }
+  const slow = fetchExport('/slow', 'zip', { signal: new AbortController().signal });
+  await flush();
+  for (const value of [1, 2, 3]) {
+    t.mock.timers.tick(90_000);
+    stream!.enqueue(Uint8Array.of(value));
+    await flush();
+  }
+  stream!.close();
+  assert.deepEqual([...await (await slow).blob.bytes()], [1, 2, 3]);
+  const cancel = new AbortController();
+  const active = fetchExport('/cancel', 'zip', { signal: cancel.signal });
+  await flush();
+  cancel.abort();
+  await assert.rejects(active, { name: 'AbortError' });
+  assert.equal(signal!.aborted, true);
 });
 
 test('下载采用服务端中文文件名与安全回退，临时链接移除且 Blob URL 延后释放', () => {
