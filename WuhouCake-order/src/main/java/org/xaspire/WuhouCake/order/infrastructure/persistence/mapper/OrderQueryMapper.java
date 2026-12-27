@@ -41,7 +41,7 @@ public interface OrderQueryMapper {
             Instant paidAt, String amountCents, String paymentStatus, String status, String currentStageCode, String fulfillmentType, String orderName,
             String memberPhone, String channels) { }
     String PAYMENT_WHERE = " FROM cake_order WHERE deleted_at IS NULL AND <choose><when test=\"kind == 'RECEIPT'\">"
-            + "payment_status='PAID' AND paid_at &gt;= #{from} AND paid_at &lt; #{to}"
+            + "status&lt;&gt;'CANCELLED' AND payment_status='PAID' AND paid_at &gt;= #{from} AND paid_at &lt; #{to}"
             + "</when><otherwise>" + PICKUP_DATE + "=#{date} AND status&lt;&gt;'CANCELLED'"
             + " AND fulfillment_type IN ('PICKUP','DELIVERY') AND payment_status="
             + "<choose><when test=\"kind == 'SHIPPING_PAID'\">'PAID'</when><otherwise>'UNPAID'</otherwise></choose>"
@@ -182,7 +182,7 @@ public interface OrderQueryMapper {
             + " WHERE order_id=o.id AND NOT is_removed ORDER BY position NULLS LAST,created_at,id LIMIT 1) first_item ON true"
             + " LEFT JOIN LATERAL (SELECT jsonb_object_agg(k, CASE WHEN octet_length((first_item.attributes-&gt;k)::text)&lt;=4096"
             + " THEN first_item.attributes-&gt;k ELSE to_jsonb('打开订单查看全文'::text) END) AS attributes"
-            + " FROM unnest(CASE WHEN upper(btrim(first_item.product_type))='CAKE' THEN ARRAY['size','base','cakeBase']"
+            + " FROM unnest(CASE WHEN upper(btrim(first_item.product_type))='CAKE' THEN ARRAY['size','base','cakeBase','flavor','filling']"
             + " ELSE ARRAY['specification'] END) AS keys(k) WHERE jsonb_exists(first_item.attributes,k)) preview ON true"
             + " LEFT JOIN LATERAL (SELECT a.content FROM cake_order_activity a"
             + " LEFT JOIN cake_order_item i ON i.id=a.item_id AND i.order_id=a.order_id"
@@ -247,7 +247,7 @@ public interface OrderQueryMapper {
 
     @Select("SELECT count(*) AS order_count, COALESCE(sum(total_amount_cents),0)::text AS amount_cents,"
             + " count(*) FILTER (WHERE total_amount_cents IS NULL) AS missing_amount_order_count"
-            + " FROM cake_order WHERE deleted_at IS NULL AND payment_status='PAID' AND paid_at>=#{from} AND paid_at<#{to}")
+            + " FROM cake_order WHERE deleted_at IS NULL AND status<>'CANCELLED' AND payment_status='PAID' AND paid_at>=#{from} AND paid_at<#{to}")
     ReceiptSummaryRow receiptSummary(@Param("from") Instant from, @Param("to") Instant to);
 
     @Select("SELECT cake_size_text(i.attributes) AS size,"

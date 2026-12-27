@@ -140,7 +140,7 @@ test('制作日历准确时间、首项规格、缩略图归属、统计及权�
     let roles = ['BAKER'];
     await context.route('**/api/me', route => route.fulfill({ json: { success: true, data: { accountId: model.account, nickname: '测试师傅', jobRoles: roles, access: { permissions: model.permissions, uiCapabilities: [] } } } }));
     const firstId = crypto.randomUUID(), secondId = crypto.randomUUID();
-    const item = { itemId: firstId, name: '草莓蛋糕', productType: 'CAKE', quantity: 2, attributes: { size: '6', base: '原味' }, recentNotes: [] };
+    const item = { itemId: firstId, name: '草莓蛋糕', productType: 'CAKE', quantity: 2, attributes: { size: '6', base: '原味', flavor: '冰淇淋', filling: '草莓' }, recentNotes: [] };
     const order = (orderNo, finish, patch = {}) => ({ orderId: crypto.randomUUID(), orderNo, calendarDate: date, status: 'CAKE_BASE', currentStageCode: null, paymentStatus: null,
       fulfillmentType: 'PICKUP', plannedHandoffAt: date + 'T18:00:00+08:00', requestedReceiveAt: date + 'T18:00:00+08:00', plannedFinishAt: finish,
       customer: null, address: null, items: [{ ...item }], latestNote: null, ...patch });
@@ -173,7 +173,7 @@ test('制作日历准确时间、首项规格、缩略图归属、统计及权�
     const lastCardView = () => new URL(requests.filter(url => url.includes('/workbench/cards?')).at(-1)).searchParams.get('view');
     assert.equal(lastCardView(), 'production');
     assert.deepEqual(imageRequests, [firstImage]);
-    assert.deepEqual(await card.locator('.production-card-specifications dd').allTextContents(), ['6', '原味']);
+    assert.deepEqual(await card.locator('.production-card-specifications dd').allTextContents(), ['6', '原味', '冰淇淋', '草莓']);
     assert.match(await card.locator('.order-summary-caption > span').innerText(), /2 项 · 3 件 · 另有 1 项/);
     assert.equal((await card.innerText()).includes('第二个蛋糕'), false);
     assert.equal(await card.locator('.order-summary-receive-time').count(), 0);
@@ -209,6 +209,7 @@ test('制作日历准确时间、首项规格、缩略图归属、统计及权�
       await page.setViewportSize({ width, height: 1000 });
       const positions = await card.locator('.production-card-specifications > div').evaluateAll(nodes => nodes.map(node => ({ x: node.getBoundingClientRect().x, y: node.getBoundingClientRect().y })));
       assert.equal(positions[0].y, positions[1].y); assert.ok(positions[1].x > positions[0].x);
+      assert.equal(positions[2].y, positions[3].y); assert.ok(positions[2].y > positions[0].y);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}: 无横向溢出`);
       if (process.env.PRODUCTION_SCREENSHOT_DIR) { await card.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${process.env.PRODUCTION_SCREENSHOT_DIR}/production-calendar-${width}.png`, fullPage: true }); }
     }
@@ -267,8 +268,8 @@ test('制作日历准确时间、首项规格、缩略图归属、统计及权�
   } catch (error) { console.log('制作回归失败页面', page.url(), (await page.locator('body').innerText()).slice(0, 1800)); throw error; } finally { await context.close(); }
 });
 
-test('手机与桌面详情共用六节点，师傅切换商品可核对规格、要求和对应图片', async () => {
-  const { context, page, model, select, errors } = await createOrderFixture(browser, base);
+test('手机与桌面详情共用六节点，师傅纵向浏览商品可核对规格、要求和对应图片', async () => {
+  const { context, page, model, select, png, errors } = await createOrderFixture(browser, base);
   try {
     const originalPermissions = model.permissions;
     let roles = ['DECORATOR'];
@@ -332,7 +333,9 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       assert.equal(await contacts.locator('a[href="tel:13800000000"]').count(), 1);
       assert.ok(await contacts.evaluate(section => section === section.parentElement.lastElementChild));
     };
-    const products = page.getByRole('region', { name: '商品资料' });
+    const panels = page.getByRole('region', { name: '商品资料' });
+    const products = panels.first();
+    const second = panels.nth(1);
     const images = products.getByRole('region', { name: '图片', exact: true });
     const addImage = images.getByRole('button', { name: '添加图片', exact: true });
     const uploadHelp = images.getByText(/每商品最多 5 张，JPG/);
@@ -366,7 +369,8 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       await open();
       await checkProgress();
       assert.equal(await page.locator('[aria-current="step"] .progress-label').textContent(), '装饰');
-      await checkContacts(['下单客户', '下单方式', '交接方式', '客户手机号']);
+      await checkContacts(['下单客户', '下单方式', '交接方式', '客户手机号', '下单时间']);
+      assert.match(await contacts.locator('dd').last().innerText(), /16:00/);
       await contacts.getByText('测试订购人', { exact: true }).waitFor();
       assert.equal(await page.getByText('合成取货地址', { exact: false }).count(), 0);
       await checkProductFields(false);
@@ -379,7 +383,7 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       assert.equal(await uploadHelp.count(), 0);
       assert.equal(await removeSavedImage.count(), 0);
       assert.equal(await currentImageTile.locator('.image-caption').count(), 0);
-      assert.deepEqual(await images.locator('.historical-images .image-scope').allTextContents(), ['整单历史图片', '已移除商品']);
+      assert.deepEqual(await page.locator('.historical-images .image-scope').allTextContents(), ['整单历史图片', '已移除商品']);
       assert.equal(await images.locator('.image-filename').count(), 0);
       assert.equal(await images.getByText(/\/ 5 张/).count(), 0);
       assert.equal(await products.getByText('原单价', { exact: true }).count(), 0);
@@ -390,14 +394,15 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       if (process.env.PRODUCTION_SCREENSHOT_DIR) {
         await page.screenshot({ path: `${process.env.PRODUCTION_SCREENSHOT_DIR}/production-detail-${width}.png`, fullPage: true });
       }
-      await page.getByRole('button', { name: '下一个商品' }).click();
-      await products.getByText('每盒六片', { exact: true }).waitFor();
-      await currentImageTile.scrollIntoViewIfNeeded();
-      await products.getByRole('button', { name: '查看大图：手工饼干.png' }).waitFor();
-      assert.equal(await products.getByRole('button', { name: '查看大图：草莓蛋糕.png' }).count(), 0);
-      const sequence = page.getByRole('textbox', { name: '商品序号（1–2）' });
-      await sequence.fill('1');
-      await sequence.press('Enter');
+      assert.equal(await panels.count(), 2);
+      assert.equal(await page.getByRole('button', { name: '下一个商品' }).count(), 0);
+      assert.equal(await page.getByRole('textbox', { name: /商品序号/ }).count(), 0);
+      assert.ok((await second.boundingBox()).y > (await products.boundingBox()).y);
+      await second.getByText('每盒六片', { exact: true }).waitFor();
+      await second.locator('.reference-image').first().scrollIntoViewIfNeeded();
+      await second.getByRole('button', { name: '查看大图：手工饼干.png' }).waitFor();
+      assert.equal(await second.getByRole('button', { name: '查看大图：草莓蛋糕.png' }).count(), 0);
+      assert.equal(await products.getByRole('button', { name: '查看大图：手工饼干.png' }).count(), 0);
       await products.locator('.section-heading').getByRole('checkbox', { name: '草莓蛋糕制作完成' }).waitFor();
       await page.getByRole('button', { name: '完成装饰' }).click();
       const unfinished = page.getByRole('dialog', { name: '还有 1 项商品未完成' });
@@ -408,6 +413,16 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       await page.locator('.note-panel summary').click();
       await page.getByRole('button', { name: '发布备注', exact: true }).waitFor();
     }
+    await context.route(`**/api/orders/${orderId}/items/*/production-status`, route => {
+      assert.ok(route.request().url().endsWith(`/items/${cookies.itemId}/production-status`));
+      assert.deepEqual(route.request().postDataJSON(), { expectedVersion: 4, completed: true });
+      cookies.productionStatus = 'COMPLETED';
+      model.order.version++;
+      return route.fulfill({ json: { success: true, data: model.order } });
+    });
+    await second.getByRole('checkbox', { name: '手工饼干制作完成' }).click();
+    await second.getByText('已完成', { exact: true }).waitFor();
+    assert.ok(await products.getByRole('checkbox', { name: '草莓蛋糕制作完成' }).isChecked());
     model.order.status = 'WAITING_DELIVERY';
     model.permissions = [...decoratorPermissions, 'ORDER_EDIT'];
     for (const role of ['PASTRY_SUPERVISOR', 'BAKER', 'PASTRY_CHEF']) {
@@ -419,6 +434,10 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       await page.getByRole('button', { name: '确认自提', exact: true }).waitFor();
       assert.equal(await payment.count(), 0);
     }
+    await second.locator('input[type=file]').setInputFiles({ name: 'cookies.png', mimeType: 'image/png', buffer: png });
+    await second.getByText('图片已上传。', { exact: true }).waitFor();
+    assert.equal(model.uploads.at(-1).itemId, cookies.itemId);
+    assert.equal(await products.getByText('图片已上传。', { exact: true }).count(), 0);
     const paymentWrites = [];
     page.on('request', request => { if (request.url().endsWith('/payment-status')) paymentWrites.push(request.method()); });
     model.permissions = [...originalPermissions, ...decoratorPermissions, 'ORDER_PAYMENT_UPDATE'];
@@ -453,7 +472,7 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
       else assert.equal(await downloadOrder.count(), 0);
       await products.getByText('原单价', { exact: true }).waitFor();
       assert.equal(await uploadHelp.count(), 0);
-      await images.getByRole('button', { name: '移除图片：历史款式.png' }).waitFor();
+      await second.getByRole('button', { name: '移除图片：历史款式.png' }).waitFor();
       for (const button of await removeSavedImage.all()) assert.ok(await button.isEnabled());
       await addImage.waitFor();
     }
@@ -517,6 +536,194 @@ test('手机与桌面详情共用六节点，师傅切换商品可核对规格�
   } finally {
     await context.close();
   }
+});
+
+async function openProductionOrder(fixture, count, withPhotos = false) {
+  const { context, page, model } = fixture;
+  await context.route('**/api/me', route => route.fulfill({ json: { success: true, data: {
+    accountId: model.account, nickname: '兼岗师傅', jobRoles: model.jobRoles ?? ['BAKER', 'FRONT_DESK_CLERK'],
+    access: { permissions: [...model.permissions, 'ORDER_PRODUCTION_UPDATE'], uiCapabilities: [] },
+  } } }));
+  await context.route('**/customer-origin', route => route.fulfill({ json: { success: true, data: null } }));
+  const items = Array.from({ length: count }, (_, i) => ({
+    itemId: crypto.randomUUID(), name: '蛋糕' + i, productType: 'CAKE', quantity: 1, attributes: { size: '8' },
+    productionStatus: 'IN_PROGRESS', recentNotes: [],
+  }));
+  model.order = { orderId, orderNo: 'MULTI', version: 1, status: 'CAKE_BASE', paymentStatus: 'UNPAID',
+    createdAt: date + 'T08:00:00Z', customer: { phone: '13800000000' }, fulfillment: { type: 'PICKUP', requestedReceiveDate: date },
+    items, pricingMode: 'MANUAL', totalAmountCents: 10000 };
+  if (withPhotos) model.images = items.flatMap((item, i) => Array.from({ length: 3 }, (_, j) => ({
+    orderId, itemId: item.itemId, imageId: crypto.randomUUID(), filename: `image-${i}-${j}.png`,
+    contentType: 'image/png', uploadedAt: model.order.createdAt, ...(j ? { width: 10, height: 10 } : {}),
+  })));
+  await page.goto('about:blank');
+  await page.goto(base + '/#/orders/' + orderId);
+  const compact = model.jobRoles?.includes('BAKER') ?? true;
+  await page.locator('.order-products').nth(compact ? count - 1 : 0).waitFor();
+}
+
+async function disableItemDraftStorage(page) {
+  await page.evaluate(() => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (name, ...args) {
+      if (name === 'wuhou-order-edits') throw new Error('storage unavailable');
+      return open.call(this, name, ...args);
+    };
+  });
+}
+
+for (const [add, compact] of [[true, false], [false, false], [true, true], [false, true]]) test(
+  `商品${add ? '新增' : '编辑'}期间${compact ? '取消' : '增加'}制作兼岗，保留输入并立即应用权限变更`, async () => {
+  const fixture = await createOrderFixture(browser, base);
+  const { context, page, model, errors } = fixture;
+  try {
+    const front = ['FRONT_DESK_CLERK'], combined = [...front, 'BAKER'];
+    model.jobRoles = compact ? combined : front;
+    await openProductionOrder(fixture, 2);
+    await disableItemDraftStorage(page);
+    const panels = page.locator('.order-products');
+    if (add) await page.getByRole('button', { name: '添加商品', exact: true }).click();
+    else await panels.last().getByRole('button', { name: '编辑', exact: true }).click();
+    const name = page.locator('#item-name');
+    await name.fill('本次商品输入');
+    await page.getByText('无法读写本机草稿，请保留当前页面。').waitFor();
+    const upload = page.getByRole('button', { name: '添加图片', exact: true }).first();
+    await upload.waitFor();
+    model.jobRoles = compact ? front : combined;
+    model.permissions = model.permissions.filter(permission => permission !== 'ORDER_IMAGE_UPLOAD');
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await upload.waitFor({ state: 'detached' });
+    assert.equal(await panels.count(), compact ? 2 : 1);
+    assert.equal(await name.inputValue(), '本次商品输入');
+    await page.locator('.item-form').getByRole('button', { name: '取消', exact: true }).click();
+    if (compact) await page.getByRole('button', { name: '下一个商品' }).waitFor();
+    else await panels.nth(1).waitFor();
+    assert.equal(await panels.count(), compact ? 1 : 2);
+
+    await panels.first().getByRole('button', { name: '编辑', exact: true }).click();
+    await name.waitFor();
+    model.permissions = model.permissions.filter(permission => permission !== 'ORDER_EDIT');
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await page.getByText(/当前岗位无法修改商品资料/).waitFor();
+    assert.equal(await page.locator('.item-form').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('跨商品删除图片时，第二次失败只显示本次错误，重试成功清除错误', async () => {
+  const fixture = await createOrderFixture(browser, base);
+  const { context, page, model, errors } = fixture;
+  try {
+    await openProductionOrder(fixture, 2, true);
+    const second = model.images.find(image => image.filename === 'image-1-0.png');
+    let fail = true;
+    await context.route(`**/api/orders/${orderId}/images/${second.imageId}`, route => {
+      if (route.request().method() !== 'DELETE' || !fail) return route.fallback();
+      return route.fulfill({ status: 503, json: { success: false, code: 'SERVICE_UNAVAILABLE' } });
+    });
+    page.on('dialog', dialog => dialog.accept());
+    const panels = page.locator('.order-products');
+    const success = page.getByText('参考图片已移除。', { exact: true });
+    await panels.first().getByRole('button', { name: '移除图片：image-0-0.png' }).click();
+    await success.waitFor();
+    const remove = panels.nth(1).getByRole('button', { name: '移除图片：image-1-0.png' });
+    await remove.click();
+    const alert = panels.nth(1).locator('.reference-images [role=alert]');
+    await alert.waitFor();
+    assert.equal(await success.count(), 0);
+    assert.ok(model.images.includes(second));
+    fail = false;
+    await remove.click();
+    await panels.nth(1).getByText('参考图片已移除。', { exact: true }).waitFor();
+    assert.equal(await alert.count(), 0);
+    assert.ok(!model.images.includes(second));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('制作详情新增商品时同事移除首件，本机草稿不可用仍保留当前输入', async () => {
+  const fixture = await createOrderFixture(browser, base);
+  const { context, page, model, errors } = fixture;
+  try {
+    await openProductionOrder(fixture, 2);
+    await disableItemDraftStorage(page);
+    await page.getByRole('button', { name: '添加商品', exact: true }).click();
+    await page.locator('#item-name').fill('待添加的蛋糕');
+    await page.getByText('无法读写本机草稿，请保留当前页面。').waitFor();
+    model.order.items.shift();
+    model.order.version++;
+    await recoverNetwork(page);
+    await page.getByText('订单已更新，输入已保留。核对最新内容后再保存。').waitFor();
+    assert.equal(await page.locator('#item-name').inputValue(), '待添加的蛋糕');
+    assert.equal(await page.locator('.order-products').count(), 1);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('制作详情编辑对象被移除后，可单独清理暂存图片并保留文字', async () => {
+  const fixture = await createOrderFixture(browser, base);
+  const { context, page, model, png, errors } = fixture;
+  try {
+    await openProductionOrder(fixture, 2);
+    const first = page.locator('.order-products').first();
+    await first.getByRole('button', { name: '编辑', exact: true }).click();
+    await page.locator('#item-name').fill('临时输入');
+    await first.locator('input[type=file]').setInputFiles({ name: 'staged.png', mimeType: 'image/png', buffer: png });
+    await page.getByText('保存修改后上传图片。').waitFor();
+    model.order.items.shift();
+    model.order.version++;
+    await recoverNetwork(page);
+    const warning = page.getByText('暂存图片对应的商品已移除，请移除这张本机图片。');
+    await warning.waitFor();
+    assert.ok(await first.getByRole('button', { name: '添加图片' }).isDisabled());
+    await page.getByRole('button', { name: '移除暂存图片' }).click();
+    await warning.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('#item-name').inputValue(), '临时输入');
+    assert.deepEqual(model.uploads, []);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('制作详情滚动长单释放远处图片，保留占位和打开的大图，滑回重新加载', async () => {
+  const fixture = await createOrderFixture(browser, base);
+  const { context, page, errors } = fixture;
+  try {
+    await page.addInitScript(() => {
+      const revoke = URL.revokeObjectURL;
+      window.revoked = new Set();
+      URL.revokeObjectURL = url => { window.revoked.add(url); revoke.call(URL, url); };
+    });
+    await openProductionOrder(fixture, 10, true);
+    const tiles = page.locator('.order-products .reference-image');
+    const first = tiles.first();
+    await first.scrollIntoViewIfNeeded();
+    const thumb = first.locator('.image-thumbnail');
+    await thumb.waitFor();
+    await thumb.locator('img').evaluate(img => img.decode());
+    const height = (await first.boundingBox()).height;
+    const url = await thumb.locator('img').getAttribute('src');
+    await thumb.click();
+    const preview = page.getByRole('dialog', { name: '参考图片：image-0-0.png' });
+    await preview.waitFor();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await tiles.last().locator('.image-thumbnail').waitFor();
+    assert.equal(await preview.locator('img').getAttribute('src'), url);
+    await preview.getByRole('button', { name: '关闭大图' }).click();
+    await tiles.last().scrollIntoViewIfNeeded();
+    await page.waitForFunction(value => window.revoked.has(value), url);
+    await first.locator('.sized-placeholder').waitFor();
+    assert.ok(Math.abs((await first.boundingBox()).height - height) < 2);
+    for (const tile of await tiles.all()) {
+      await tile.scrollIntoViewIfNeeded();
+      await tile.locator('.image-thumbnail').waitFor();
+    }
+    await first.scrollIntoViewIfNeeded();
+    await thumb.waitFor();
+    assert.notEqual(await thumb.locator('img').getAttribute('src'), url);
+    await tiles.last().locator('.sized-placeholder').waitFor();
+    assert.ok(await tiles.locator('.image-thumbnail').count() < 10);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
 });
 
 test('前厅改价期间兼任制作岗位，原编辑器继续显示，取消后应用折叠布局', async () => {

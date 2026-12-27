@@ -93,7 +93,7 @@ export function PaymentOrders({ route, canExport, profileReady, canReadCustomer 
   return <section className="panel">
     <a className="back-link" href={from}><ArrowLeft />返回工作台</a>
     <h1>{businessDate(date)} {paymentKinds[kind]}</h1>
-    <p className="form-help">{kind === 'RECEIPT' ? '按付款时间，不限取货日期，含已取消订单。' : '按取货日期，不含已取消订单。'}金额为订单总额。</p>
+    <p className="form-help">{kind === 'RECEIPT' ? '按付款时间，不限取货日期，不含已取消订单。' : '按取货日期，不含已取消订单。'}金额为订单总额。</p>
     <ErrorNotice error={query.error ?? denied} retry={() => void query.refetch()} />
     <div className="actions">
       {result && <p>共 {result.total} 笔订单</p>}

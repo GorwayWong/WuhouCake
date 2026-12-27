@@ -36,7 +36,7 @@ public final class OrderViewAccess {
                 fulfillment.requestedReceiveDate(), fulfillment.plannedHandoffAt(), fulfillment.plannedFinishAt(), fulfillment.requestedReceiveAt());
         return new OrderViews.Detail(source.orderId(), source.orderNo(), source.version(), source.status(),
                 amount ? source.paymentStatus() : null, source.currentStageCode(), contact,
-                fulfillment, amount ? source.totalAmountCents() : null, business ? source.createdBy() : null, business ? source.createdAt() : null, business ? source.confirmedAt() : null,
+                fulfillment, amount ? source.totalAmountCents() : null, business ? source.createdBy() : null, business || ordering ? source.createdAt() : null, business ? source.confirmedAt() : null,
                 source.updatedAt(), source.items().stream().map(item -> new OrderViews.Item(item.itemId(), item.name(), item.productType(),
                         item.quantity(), amount ? item.unitPriceCents() : null, amount ? item.memberPriceCents() : null,
                         item.attributes(), item.productionStatus(), item.currentStageCode(), business ? item.createdAt() : null, item.updatedAt(), item.recentNotes())).toList(),

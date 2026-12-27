@@ -109,6 +109,15 @@ test('客户按标签填写必填尺寸与选填祝福语，手机排布与提�
     assert.equal(await page.locator('.create-item-heading [id="items.0.productType"]').count(), 1);
     assert.equal(await page.locator('[id="items.0.name"]').count(), 0);
     assert.equal(await page.getByRole('heading', { name: '订购需知' }).count(), 1);
+    const deliveryHelp = page.getByText(/^运费说明：/);
+    assert.match(await deliveryHelp.innerText(), /未满58元请咨询客服.*暴雨.*自提/);
+    assert.equal(await page.getByText(/节假日运费可能调整/).count(), 2);
+    await page.getByRole('button', { name: /收货方式/ }).click();
+    await page.getByRole('option', { name: '门店自提' }).click();
+    assert.equal(await deliveryHelp.count(), 0);
+    await page.getByRole('button', { name: /收货方式/ }).click();
+    await page.getByRole('option', { name: '配送上门' }).click();
+    await deliveryHelp.waitFor();
     await page.getByRole('button', { name: '提交预订', exact: true }).click();
     assert.equal(await page.locator('#phone').getAttribute('aria-invalid'), 'true');
     await page.locator('#phone').fill('13800000000');

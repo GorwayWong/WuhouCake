@@ -15,6 +15,8 @@ import { SubmissionItemImages } from './SubmissionItemImages';
 import type { SubmissionImageScope } from './SubmissionItemImages';
 import type { SubmissionContent, SubmissionItemDraft } from './customerSubmission';
 
+export const deliveryNotice = '3公里以内满58元免运费，未满58元收6元。超过3公里至7公里，满120元免运费，满58元不足120元收6元，未满58元请咨询客服。超过7公里运费另算。节假日运费可能调整，节假日高峰或暴雨天气配送可能延误，建议自提。';
+
 const ignoreImagePending = () => {};
 
 export function SubmissionFields({ draft, onChange, errors, busy, staff = false, confirmerName, imageScope, original, markImagePending = ignoreImagePending }: {
@@ -38,6 +40,7 @@ export function SubmissionFields({ draft, onChange, errors, busy, staff = false,
       <label>收货方式<Select {...props('fulfillmentType')} label="收货方式" value={draft.fulfillmentType} disabled={busy} onChange={value => onChange({ ...draft, fulfillmentType: value as SubmissionDraft['fulfillmentType'] })}><option value="DELIVERY">配送上门</option><option value="PICKUP">门店自提</option></Select></label>
       <label>{pickupTimeLabel(draft.fulfillmentType)}（北京时间） *<DateInput {...props('requestedReceiveAt')} type="datetime-local" label={pickupTimeLabel(draft.fulfillmentType)} value={draft.requestedReceiveAt} required disabled={busy} onChange={value => onChange(changePickupTime(draft, value))} />{issue('requestedReceiveAt')}{!staff && draft.fulfillmentType === 'DELIVERY' && <span className="form-help">请填写配送员到门店取货的时间。不确定时，请先联系门店客服。</span>}</label>
       <label className="form-wide">{draft.fulfillmentType === 'DELIVERY' ? '配送地址 *' : '地址（选填）'}<textarea {...props('address')} autoComplete="street-address" rows={2} value={draft.address} maxLength={2000} required={draft.fulfillmentType === 'DELIVERY'} onChange={e => onChange({ ...draft, address: e.target.value })} />{issue('address')}</label>
+      {!staff && draft.fulfillmentType === 'DELIVERY' && <p className="form-wide form-help">运费说明：{deliveryNotice}</p>}
     </div></section>
     <section className="panel create-group"><div className="section-heading"><h2>商品信息</h2><span className="muted">{draft.items.length} 项商品</span></div>
       {draft.items.map((item, index) => <div className="create-item" key={item.key}>

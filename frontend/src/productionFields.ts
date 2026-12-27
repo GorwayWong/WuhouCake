@@ -35,5 +35,7 @@ export function productionCardFields(item: Pick<Item, 'attributes' | 'productTyp
   if (item.productType && !isCake(item.productType)) return [['规格', display(attributes.specification, '规格待确认')]];
   const size = display(attributes.size, '尺寸待确认');
   return [['尺寸', size],
-    ['蛋糕胚', display(attributes.base ?? attributes.cakeBase, '蛋糕胚待确认')]];
+    ['蛋糕胚', display(attributes.base ?? attributes.cakeBase, '蛋糕胚待确认')],
+    ['奶油', display(attributes.flavor, '奶油待确认')],
+    ['夹心', display(attributes.filling, '夹心待确认')]];
 }

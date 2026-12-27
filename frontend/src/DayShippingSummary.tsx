@@ -20,7 +20,7 @@ export function DayShippingSummary({ date, canReadAmounts, operationalCounts }: 
   ] as const;
   return <section className="panel shipping-summary" aria-label={`${date} 订单汇总`} aria-busy={canReadAmounts && (query.isFetching || receipts.isFetching)}>
     <div className="section-heading"><h2>订单汇总</h2></div>
-    <p className="form-help">{businessDate(date)} · 已付款按付款登记日统计，未付款按所选日期出货且当前仍未付的订单统计。</p>
+    <p className="form-help">{businessDate(date)} · 已付款按付款登记日统计，不含已取消订单。未付款按所选日期出货且当前仍未付的订单统计。</p>
     <dl className="shipping-counts"><div><dt>当日出货</dt><dd>{counts?.totalOrderCount ?? '—'} <span>笔</span></dd></div><div><dt><Status order={{ status: 'WAITING_DELIVERY', fulfillmentType: 'DELIVERY' }} /></dt><dd>{counts?.waitingDeliveryOrderCount ?? '—'} <span>笔</span></dd></div></dl>
     {canReadAmounts && <table className="payment-summary-table"><caption className="sr-only">所选日期的付款和出货未付款汇总</caption>
       <thead><tr><th scope="col">统计口径</th><th scope="col">订单数</th><th scope="col">订单金额</th></tr></thead>

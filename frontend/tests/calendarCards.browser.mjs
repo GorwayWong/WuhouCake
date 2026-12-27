@@ -468,7 +468,7 @@ test('周历提前付款归付款日，未付款归出货日，两个明细跟�
       await row('当日已付款').getByText(paid, { exact: true }).waitFor();
       await row('当日未付款').getByText(unpaid, { exact: true }).waitFor();
       assert.equal(await page.locator('.shipping-summary tbody tr').count(), 2);
-      await page.getByText(/已付款按付款登记日统计，未付款按所选日期出货且当前仍未付的订单统计/).waitFor();
+      await page.getByText(/已付款按付款登记日统计，不含已取消订单。未付款按所选日期出货且当前仍未付的订单统计/).waitFor();
       if (date === paidDay) await page.getByText('当天暂无出货订单。').waitFor();
       const request = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/workbench/payment-orders'));
       await row(label).getByRole('link').click();
@@ -476,6 +476,7 @@ test('周历提前付款归付款日，未付款归出货日，两个明细跟�
       assert.equal(params.get('date'), date);
       assert.equal(params.get('kind'), kind);
       await page.getByRole('columnheader', { name: '订单名称' }).waitFor();
+      if (kind === 'RECEIPT') await page.getByText(/按付款时间，不限取货日期，不含已取消订单/).waitFor();
       const cells = page.locator('.management-table tbody tr').first().locator('td');
       assert.equal(await cells.nth(0).innerText(), date === paidDay ? 'A001' : 'A002');
       assert.equal(await cells.nth(1).innerText(), date === paidDay ? '草莓蛋糕' : '黄油饼干');

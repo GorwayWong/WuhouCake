@@ -7,11 +7,13 @@ import org.xaspire.WuhouCake.order.api.command.OrderCommands;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OrderCreationCompatibilityTest {
-    @Test void orderingMethodIsOnlyReturnedWithBusinessDetailsPermission() {
+    @Test void orderingDetailsRequireOrderingOrBusinessPermission() {
         var source = new org.xaspire.WuhouCake.order.api.dto.OrderViews.Detail(UUID.randomUUID(), "0000001", 0, "CAKE_BASE", "UNPAID", null,
-                null, null, null, null, null, null, null, List.of(), null, null, null, "微信");
+                null, null, null, null, java.time.Instant.EPOCH, null, null, List.of(), null, null, null, "微信");
         var production = org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.of(Set.of(org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_READ));
-        assertNull(org.xaspire.WuhouCake.order.application.service.OrderViewAccess.detail(source, production).orderingMethod());
+        var restricted = org.xaspire.WuhouCake.order.application.service.OrderViewAccess.detail(source, production);
+        assertNull(restricted.orderingMethod());
+        assertNull(restricted.createdAt());
         var business = org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.of(Set.of(org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_BUSINESS_DETAILS_READ));
         assertEquals("微信", org.xaspire.WuhouCake.order.application.service.OrderViewAccess.detail(source, business).orderingMethod());
     }

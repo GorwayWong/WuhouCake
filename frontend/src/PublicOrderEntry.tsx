@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, CheckCircle } from '@phosphor-icons/react';
 import { ApiError, missingPublicImages, readPublicOrderEntry, submitPublicOrder } from './api';
 import { ErrorNotice, Loading } from './ui';
-import { SubmissionFields } from './SubmissionFields';
+import { deliveryNotice, SubmissionFields } from './SubmissionFields';
 import { copyLegacyDraftImages, publicDraftImages, replaceDraftImageIds, stagePublicDraftImages } from './publicDraftImages';
 import { draftFromSubmissionContent, newSubmissionDraft, submissionRequest, submissionDirty } from './customerSubmission';
 import { clearPendingSubmission, readPendingSubmission, storePendingSubmission } from './publicSubmissionStorage';
@@ -582,7 +582,7 @@ export function PublicOrderEntry({ token, onLeaveGuard }: { token: string; onLea
         <section className="panel create-group customer-order-notice" aria-labelledby="order-notice-title">
           <h2 id="order-notice-title">订购需知</h2>
           <p>❣️1.下单以付款支付为准。</p>
-          <p>❣️2.运费：3公里内满58元免运费，不满58元运费6元，3-7公里满120免运费，不满120满58运费6元，超出7公里运费另算。</p>
+          <p>❣️2.运费：{deliveryNotice}</p>
           <p>❣️3.夹层默认芒果，可以换火龙果，草莓，奥利奥碎，黄油脆片，脆啵啵，马蹄爆爆珠也可以混搭（三种）</p>
           <p>❣️4.【配套餐具&amp;配件说明】</p>
           <p>每个蛋糕标配：1盒蜡烛（8根）、1盒火柴、一把蛋糕刀、1个生日帽；蛋糕叉碟根据蛋糕尺寸匹配：</p>

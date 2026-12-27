@@ -8,7 +8,7 @@ import { channelLabels, selectedMethods, paymentMethods, paymentMethodLabel } fr
 import { pickupInstant, pickupDate, pickupTimeLabel } from './orderTimes';
 import { orderHref } from './routes';
 import { readCalendarView } from './calendarView';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, CaretDown, Check, CheckCircle, Clock, NotePencil, ListBullets, Plus, Trash, XCircle } from '@phosphor-icons/react';
 import { ApiError, creationResultUnknown, readOrderDetail, isReadDenied, readQuery, writeRequest } from './api';
@@ -280,7 +280,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const detailKey = ['order', id, 'detail'] as const;
   const needsFreshDetail = typeof readsBeforeUnknownWrite === 'number';
   const detailReads = client.getQueryState(detailKey)?.dataUpdateCount ?? 0;
-  const [editing, setEditing] = useState<{ kind: 'information' | 'item' | 'amount'; order: Detail; itemId?: string; reopened?: Detail; compactPayment?: boolean } | null>(null);
+  const [editing, setEditing] = useState<{ kind: 'information' | 'item' | 'amount'; order: Detail; itemId?: string; reopened?: Detail; compactPayment?: boolean; compactProducts?: boolean } | null>(null);
   const imageActions = useRef<EditImageActions | null>(null);
   const { session: imageSession, ready: imageSessionReady } = useEditImageSession(account?.accountId || '', id);
   const [discardingImages, setDiscardingImages] = useState(false);
@@ -458,7 +458,8 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   if (!account || detail.isPending) return <Loading />;
   if (!detail.data) return <>{returnHref && <a className="back-link" href={returnHref}><ArrowLeft />{returnLabel}</a>}<ErrorNotice error={detail.error} retry={() => void detail.refetch()} /></>;
   const order = detail.data;
-  const compactProduction = account.jobRoles.some(role => productionJobRoles.has(role));
+  // 编辑中切换商品布局会重建表单。只保留布局，操作权限仍按当前账号校验。
+  const compactProduction = editing?.compactProducts ?? account.jobRoles.some(role => productionJobRoles.has(role));
   const titleProductName = order.items[0]?.name.trim();
   const otherOnly = managesOtherOnly(account, order);
   const ordinaryItemEdit = hasPermissions(account, 'ORDER_EDIT') || hasPermissions(account, 'ORDER_ITEM_EDIT');
@@ -474,9 +475,8 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const removedDraft = editing?.kind === 'item' && editing.itemId && !order.items.some(item => item.itemId === editing.itemId) ? editing.order.items.find(item => item.itemId === editing.itemId) : undefined;
   const visibleItems = removedDraft ? [...order.items, removedDraft] : order.items;
   const displayedProductId = editing?.kind === 'item' && editing.itemId ? editing.itemId : selectedProductId;
-  const productIndex = Math.max(0, visibleItems.findIndex(item => item.itemId === displayedProductId));
-  const currentProduct = visibleItems[productIndex];
-  const requirement = currentProduct && itemRequirement(currentProduct.attributes);
+  const selectedIndex = Math.max(0, visibleItems.findIndex(item => item.itemId === displayedProductId));
+  const stacked = compactProduction && visibleItems.length > 1;
   const switchingProductsBlocked = mutation.isPending || Boolean(editing) || imageDraft || imageWriting || exportWriting;
   const selectProduct = (index: number) => {
     const product = visibleItems[index];
@@ -576,55 +576,12 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     </>}
     {handoffField}
     {access.phone && <div><dt>客户手机号</dt><dd>{order.customer?.phone ? <a href={`tel:${order.customer.phone}`}>{order.customer.phone}</a> : '未填写'}</dd></div>}
+    {access.ordering && orderCreatedField}
   </>;
   const orderCreatedTime = frontDeskView && <dl className="front-order-created">{orderCreatedField}</dl>;
   const structuredProduct = frontDeskView || compactProduction;
   const productionPermission = hasPermissions(account, 'ORDER_PRODUCTION_UPDATE');
   const canUpdateProduction = productionPermission || (hasPermissions(account, 'ORDER_READ') && hasOnlyOtherItems(order));
-  const currentComplete = currentProduct?.productionStatus === 'COMPLETED';
-  const currentRemoved = Boolean(removedDraft && currentProduct?.itemId === removedDraft.itemId);
-  const currentHighlighted = currentProduct && !currentRemoved && !currentComplete && highlightedItems.includes(currentProduct.itemId);
-  const productNavigationView = currentProduct && (
-    <div className="panel detail-product-selector" data-item-tone={productIndex % 10} role="group" aria-label="商品切换">
-      <div className={`item-card-navigation detail-item-navigation ${visibleItems.length === 1 ? 'single-product' : ''}`}>
-        {visibleItems.length > 1 && (
-          <button type="button" className="secondary icon-button" aria-label="上一个商品"
-            disabled={switchingProductsBlocked} aria-disabled={productIndex === 0} onClick={() => selectProduct(productIndex - 1)}>
-            <ArrowLeft />
-          </button>
-        )}
-        <div className="item-card-caption">
-          {(!compactProduction || visibleItems.length > 1) && <ItemPageNumber current={productIndex + 1} total={visibleItems.length}
-            disabled={switchingProductsBlocked} onJump={selectProduct} />}
-          {currentRemoved && <span>已移除</span>}
-          <strong title={currentProduct.name}>{currentProduct.name}</strong>
-          {compactProduction && !frontDeskView && !access.productionView && <span>{productTypeLabel(currentProduct.productType || 'CAKE')}</span>}
-        </div>
-        {visibleItems.length > 1 && (
-          <button type="button" className="secondary icon-button" aria-label="下一个商品"
-            disabled={switchingProductsBlocked} aria-disabled={productIndex === visibleItems.length - 1} onClick={() => selectProduct(productIndex + 1)}>
-            <ArrowRight />
-          </button>
-        )}
-      </div>
-    </div>
-  );
-  const completion = currentProduct && !currentRemoved && (
-    <label className={`detail-product-completion${currentHighlighted ? ' is-incomplete' : ''}${currentComplete ? ' is-complete' : ''}`}>
-      {canUpdateProduction && (
-        <input ref={completionInput} type="checkbox" aria-label={`${currentProduct.name}制作完成`}
-          aria-invalid={currentHighlighted || undefined} checked={currentComplete}
-          disabled={blocked || !productionStatuses.includes(order.status)}
-          onChange={event => mutation.mutate({
-            path: `items/${currentProduct.itemId}/production-status`,
-            method: 'PATCH',
-            body: { expectedVersion: order.version, completed: event.target.checked },
-          })} />
-      )}
-      <span>{currentComplete ? '已完成' : '未完成'}</span>
-    </label>
-  );
-  const images = <OrderImages key={id} order={order} itemId={currentProduct?.itemId} accountId={account?.accountId || ''} canUpload={hasPermissions(account, 'ORDER_IMAGE_UPLOAD')} canDelete={hasPermissions(account, 'ORDER_IMAGE_DELETE')} productionView={access.productionView} hideImageManagement={isSingleJobDecorator} compact ownerSession={imageSessionReady ? imageSession.current : undefined} editSession={editing ? imageSession.current : undefined} editActions={imageActions} recover={!readOnly && canEditInformation ? session => { imageSession.current = session; setEditing({ kind: 'information', order }); mutation.reset(); } : undefined} blocked={needsFreshDetail || mutation.isPending || discardingImages || Boolean(editing?.kind === 'item' && !editing.itemId) || exportWriting || readOnly || informationEditRevoked} onDraftChange={imageDraftChange} onWritingChange={imageWritingChange} />;
   const paid = order.paymentStatus === 'PAID';
   const canRecordPayment = hasPermissions(account, 'ORDER_AMOUNT_READ', 'ORDER_PAYMENT_UPDATE');
   const editingManualAmount = order.pricingMode !== 'ITEM_SUM' && canEditAmount && informationEditing;
@@ -680,26 +637,115 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     <button type="button" className="secondary compact" disabled={blocked} onClick={() => {
       mutation.reset();
       setMessage('');
-      setEditing({ kind: 'item', order });
+      setEditing({ kind: 'item', order, compactProducts: compactProduction });
     }}><Plus />添加商品</button>
   );
-  const productActions = currentProduct && canEditProducts && canEditItems(order) && editing?.itemId !== currentProduct.itemId && (
-    <div className="product-actions">
-      <button type="button" className="text-button" disabled={blocked} onClick={() => {
-        mutation.reset();
-        setMessage('');
-        setEditing({ kind: 'item', order, itemId: currentProduct.itemId });
-      }}>编辑</button>
-      <button type="button" className="text-button danger" disabled={blocked || !canRemoveItem(order, currentProduct.itemId)}
-        title={order.items.length === 1 ? '至少保留一件有效商品' : undefined}
-        onClick={() => {
-          const notice = order.status === 'WAITING_DELIVERY' ? '移除后将通知制作同事重新核对。' : '';
-          if (canRemoveItem(order, currentProduct.itemId) && window.confirm(`移除「${currentProduct.name}」？${notice}`)) {
-            mutation.mutate({ path: `items/${currentProduct.itemId}/remove`, body: { expectedVersion: order.version } });
-          }
-        }}><Trash />移除</button>
-    </div>
-  );
+  const addingItem = editing?.kind === 'item' && !editing.itemId;
+  const renderProduct = (productIndex: number, images: ReactNode) => {
+    const currentProduct = visibleItems[productIndex];
+    const requirement = currentProduct && itemRequirement(currentProduct.attributes);
+    const firstPanel = !stacked || productIndex === 0;
+    const addHere = firstPanel && addProduct;
+    const suffix = stacked ? `-${currentProduct.itemId}` : '';
+    const currentComplete = currentProduct?.productionStatus === 'COMPLETED';
+    const currentRemoved = Boolean(removedDraft && currentProduct?.itemId === removedDraft.itemId);
+    const currentHighlighted = currentProduct && !currentRemoved && !currentComplete && highlightedItems.includes(currentProduct.itemId);
+    const productNavigationView = currentProduct && (
+      <div className="panel detail-product-selector" data-item-tone={productIndex % 10} role="group" aria-label={stacked ? `商品 ${productIndex + 1}` : '商品切换'}>
+        <div className={`item-card-navigation detail-item-navigation ${compactProduction || visibleItems.length === 1 ? 'single-product' : ''}`}>
+          {!compactProduction && visibleItems.length > 1 && (
+            <button type="button" className="secondary icon-button" aria-label="上一个商品"
+              disabled={switchingProductsBlocked} aria-disabled={productIndex === 0} onClick={() => selectProduct(productIndex - 1)}>
+              <ArrowLeft />
+            </button>
+          )}
+          <div className="item-card-caption">
+            {stacked && <span>商品 {productIndex + 1} / {visibleItems.length}</span>}
+            {!compactProduction && <ItemPageNumber current={productIndex + 1} total={visibleItems.length}
+              disabled={switchingProductsBlocked} onJump={selectProduct} />}
+            {currentRemoved && <span>已移除</span>}
+            <strong title={currentProduct.name}>{currentProduct.name}</strong>
+            {compactProduction && !frontDeskView && !access.productionView && <span>{productTypeLabel(currentProduct.productType || 'CAKE')}</span>}
+          </div>
+          {!compactProduction && visibleItems.length > 1 && (
+            <button type="button" className="secondary icon-button" aria-label="下一个商品"
+              disabled={switchingProductsBlocked} aria-disabled={productIndex === visibleItems.length - 1} onClick={() => selectProduct(productIndex + 1)}>
+              <ArrowRight />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+    const completion = currentProduct && !currentRemoved && (
+      <label className={`detail-product-completion${currentHighlighted ? ' is-incomplete' : ''}${currentComplete ? ' is-complete' : ''}`}>
+        {canUpdateProduction && (
+          <input ref={productIndex === selectedIndex ? completionInput : undefined} type="checkbox" aria-label={`${currentProduct.name}制作完成`}
+            aria-invalid={currentHighlighted || undefined} checked={currentComplete}
+            disabled={blocked || !productionStatuses.includes(order.status)}
+            onChange={event => mutation.mutate({
+              path: `items/${currentProduct.itemId}/production-status`,
+              method: 'PATCH',
+              body: { expectedVersion: order.version, completed: event.target.checked },
+            })} />
+        )}
+        <span>{currentComplete ? '已完成' : '未完成'}</span>
+      </label>
+    );
+    const productActions = currentProduct && canEditProducts && canEditItems(order) && editing?.itemId !== currentProduct.itemId && (
+      <div className="product-actions">
+        <button type="button" className="text-button" disabled={blocked} onClick={() => {
+          mutation.reset();
+          setMessage('');
+          setEditing({ kind: 'item', order, itemId: currentProduct.itemId, compactProducts: compactProduction });
+        }}>编辑</button>
+        <button type="button" className="text-button danger" disabled={blocked || !canRemoveItem(order, currentProduct.itemId)}
+          title={order.items.length === 1 ? '至少保留一件有效商品' : undefined}
+          onClick={() => {
+            const notice = order.status === 'WAITING_DELIVERY' ? '移除后将通知制作同事重新核对。' : '';
+            if (canRemoveItem(order, currentProduct.itemId) && window.confirm(`移除「${currentProduct.name}」？${notice}`)) {
+              mutation.mutate({ path: `items/${currentProduct.itemId}/remove`, body: { expectedVersion: order.version } });
+            }
+          }}><Trash />移除</button>
+      </div>
+    );
+    return <Fragment key={compactProduction ? currentProduct?.itemId : undefined}>
+      {productNavigationView}
+      <section className="panel order-products" data-item-tone={currentProduct ? productIndex % 10 : undefined} aria-labelledby={`order-products-title${suffix}`}>
+        <div className="section-heading">
+          <h2 id={`order-products-title${suffix}`}>商品资料</h2>
+          {(compactProduction || frontDeskView) && completion}{!compactProduction && addHere}
+        </div>
+        {currentProduct && (
+          <div className="products detail-products detail-product-card">
+            {compactProduction && (addHere || productActions) && <div className="detail-product-management">{productActions}{addHere}</div>}
+            {access.productionView ? <ProductionProductFields item={currentProduct} completion={completion} compact={compactProduction} /> : structuredProduct ? (
+              <FrontProductDetails itemSum={order.pricingMode === 'ITEM_SUM'}
+                item={currentProduct} prices={access.amounts} actions={compactProduction ? undefined : productActions}>
+                {editing?.kind === 'item' && editing.itemId === currentProduct.itemId ? itemEditor : null}
+              </FrontProductDetails>
+            ) : (
+              <Product completion={completion} itemSum={order.pricingMode === 'ITEM_SUM'} item={currentProduct} prices={access.amounts} actions={productActions}>
+                {editing?.kind === 'item' && editing.itemId === currentProduct.itemId ? itemEditor : null}
+              </Product>
+            )}
+            {access.productionView && editing?.kind === 'item' && editing.itemId === currentProduct.itemId && itemEditor}
+            {access.productionView && !compactProduction && productActions}
+            {(structuredProduct || access.productionView) && <ProductAdditionalFields item={currentProduct} />}
+            {(structuredProduct || access.productionView) && (
+              <section className="front-order-requirements" aria-labelledby={`front-requirements-title${suffix}`}>
+                <h3 id={`front-requirements-title${suffix}`}>特殊要求</h3>
+                <p className={requirement ? 'has-requirement' : undefined}>{requirement || '无'}</p>
+              </section>
+            )}
+          </div>
+        )}
+        {!currentProduct && compactProduction && addHere}
+        {!compactProduction && addingItem && <div className="item-add"><h3>添加商品</h3>{itemEditor}</div>}
+        {images}
+        {currentProduct && (structuredProduct || access.productionView) && <RecentProductNotes item={currentProduct} />}
+      </section>
+    </Fragment>;
+  };
   return <div className={`detail-page${access.productionView ? ' production-detail' : ''}${compactProduction ? ' compact-production-detail' : ''}`}>
     {returnHref && <a className="back-link" href={returnHref} aria-disabled={mutation.isPending || imageWriting || exportWriting} onClick={event => { if (mutation.isPending || imageWriting || exportWriting) event.preventDefault(); }}><ArrowLeft />{returnLabel}</a>}
     <div className="page-heading">
@@ -791,41 +837,12 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
         {!isDecorator && orderContactFields}
       </dl>}
     </section>}
-    {productNavigationView}
-    <section className="panel order-products" data-item-tone={currentProduct ? productIndex % 10 : undefined} aria-labelledby="order-products-title">
-      <div className="section-heading">
-        <h2 id="order-products-title">商品资料</h2>
-        {(compactProduction || frontDeskView) && completion}{!compactProduction && addProduct}
-      </div>
-      {currentProduct && (
-        <div className="products detail-products detail-product-card">
-          {compactProduction && (addProduct || productActions) && <div className="detail-product-management">{productActions}{addProduct}</div>}
-          {access.productionView ? <ProductionProductFields item={currentProduct} completion={completion} compact={compactProduction} /> : structuredProduct ? (
-            <FrontProductDetails itemSum={order.pricingMode === 'ITEM_SUM'}
-              item={currentProduct} prices={access.amounts} actions={compactProduction ? undefined : productActions}>
-              {editing?.kind === 'item' && editing.itemId === currentProduct.itemId ? itemEditor : null}
-            </FrontProductDetails>
-          ) : (
-            <Product completion={completion} itemSum={order.pricingMode === 'ITEM_SUM'} item={currentProduct} prices={access.amounts} actions={productActions}>
-              {editing?.kind === 'item' && editing.itemId === currentProduct.itemId ? itemEditor : null}
-            </Product>
-          )}
-          {access.productionView && editing?.kind === 'item' && editing.itemId === currentProduct.itemId && itemEditor}
-          {access.productionView && !compactProduction && productActions}
-          {(structuredProduct || access.productionView) && <ProductAdditionalFields item={currentProduct} />}
-          {(structuredProduct || access.productionView) && (
-            <section className="front-order-requirements" aria-labelledby="front-requirements-title">
-              <h3 id="front-requirements-title">特殊要求</h3>
-              <p className={requirement ? 'has-requirement' : undefined}>{requirement || '无'}</p>
-            </section>
-          )}
-        </div>
-      )}
-      {!currentProduct && compactProduction && addProduct}
-      {editing?.kind === 'item' && !editing.itemId && <div className="item-add"><h3>添加商品</h3>{itemEditor}</div>}
-      {images}
-      {currentProduct && (structuredProduct || access.productionView) && <RecentProductNotes item={currentProduct} />}
-    </section>
+    {compactProduction && addingItem && <div className="panel item-add"><h3>添加商品</h3>{itemEditor}</div>}
+    <OrderImages key={id} order={order} stacked={stacked} editingItemId={editing?.itemId} accountId={account?.accountId || ''} canUpload={hasPermissions(account, 'ORDER_IMAGE_UPLOAD')} canDelete={hasPermissions(account, 'ORDER_IMAGE_DELETE')} productionView={access.productionView} hideImageManagement={isSingleJobDecorator} compact ownerSession={imageSessionReady ? imageSession.current : undefined} editSession={editing ? imageSession.current : undefined} editActions={imageActions} recover={!readOnly && canEditInformation ? session => { imageSession.current = session; setEditing({ kind: 'information', order }); mutation.reset(); } : undefined} blocked={needsFreshDetail || mutation.isPending || discardingImages || Boolean(editing?.kind === 'item' && !editing.itemId) || exportWriting || readOnly || informationEditRevoked} onDraftChange={imageDraftChange} onWritingChange={imageWritingChange}>
+      {imagesFor => stacked
+        ? visibleItems.map((item, index) => renderProduct(index, imagesFor(item.itemId)))
+        : renderProduct(selectedIndex, imagesFor(visibleItems[selectedIndex]?.itemId))}
+    </OrderImages>
     {frontDeskView && paymentView}
     <details className="panel note-panel" aria-label="工作沟通备注"><summary>工作备注与沟通</summary><div className="section-heading"><h2><NotePencil />工作备注与沟通</h2><a className="text-button" href={orderHref(id, returnToCalendar, 'NOTE', true)}>全部备注<ArrowRight /></a></div>
     {pendingNotes.length > 0 && hasPermissions(account, 'ORDER_NOTE_CREATE') && <div>

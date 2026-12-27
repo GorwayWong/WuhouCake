@@ -247,7 +247,7 @@ class OrderIT {
         assertEquals(List.of(overdue), orderIds(query(staff, base + "-orders?group=overdue").path("orders")));
         assertEquals(List.of(today), orderIds(query(staff, base + "-orders?group=today").path("orders")));
         assertEquals(201, staff.request("POST", "/api/orders/" + today + "/notes", Map.of("content", "保留整单备注")).status);
-        jdbc.update("UPDATE cake_order_item SET attributes=attributes || jsonb_build_object('requirements',repeat('x',900000))"
+        jdbc.update("UPDATE cake_order_item SET attributes=attributes || jsonb_build_object('requirements',repeat('x',900000),'flavor','冰淇淋','filling','草莓')"
                 + " WHERE order_id=?::uuid", today);
         var compact = query(staff, base + "-orders?group=today&view=summary&page=4");
         assertEquals(1, compact.path("page").asInt());
@@ -257,6 +257,8 @@ class OrderIT {
         assertEquals(nextPickup, card.path("calendarDate").asText());
         assertEquals("蛋糕", card.at("/firstItem/name").asText());
         assertEquals("8", card.at("/firstItem/attributes/size").asText());
+        assertEquals("冰淇淋", card.at("/firstItem/attributes/flavor").asText());
+        assertEquals("草莓", card.at("/firstItem/attributes/filling").asText());
         assertEquals(2, card.path("itemCount").asInt());
         assertEquals(7, card.path("quantity").asInt());
         assertEquals("保留整单备注", card.path("latestNote").asText());
@@ -1621,7 +1623,7 @@ class OrderIT {
         assertEquals(1, query(staff, listPath + "RECEIPT").path("total").asInt());
         assertEquals(0, query(staff, "/api/orders/workbench/payment-orders?date=2026-10-22&kind=RECEIPT").path("total").asInt());
         jdbc.update("UPDATE cake_order SET payment_status='PAID',paid_at='2026-10-23T01:00:00Z' WHERE id=?::uuid", cancelledId);
-        assertEquals(2, query(staff, listPath + "RECEIPT").path("total").asInt());
+        assertEquals(1, query(staff, listPath + "RECEIPT").path("total").asInt());
         assertEquals(2, query(staff, listPath + "SHIPPING_PAID").path("total").asInt());
         assertEquals(400, staff.request("GET", listPath + "INVALID", null).status);
         assertEquals(400, staff.request("GET", listPath + "RECEIPT&page=0", null).status);
@@ -1679,7 +1681,7 @@ class OrderIT {
 
     @Test void paymentExportsIncludeAllPagesAndRespectDifferentBusinessDates() throws Exception {
         var staff = staff();
-        for (int i = 0; i < 11; i++) createOn(staff, "2026-11-01", "09:00", "PICKUP");
+        for (int i = 0; i < 12; i++) createOn(staff, "2026-11-01", "09:00", "PICKUP");
         jdbc.update("UPDATE cake_order SET payment_status='PAID', paid_at='2026-10-22T16:00:00Z', total_amount_cents=12345,"
                 + " member_phone='13800000000', payment_methods=ARRAY['MEMBER_CARD','CASH']");
         createOn(staff, "2026-10-23", "09:00", "PICKUP");
@@ -1690,6 +1692,12 @@ class OrderIT {
         String path = "/api/orders/workbench/payment-orders";
         String params = "?date=2026-10-23&kind=";
         var paid = query(staff, path + params + "RECEIPT");
+        var summary = query(staff, "/api/orders/workbench/receipt-summary?date=2026-10-23");
+        assertEquals(11, summary.path("orderCount").asInt());
+        assertEquals("135795", summary.path("amountCents").asText());
+        assertEquals(11, paid.path("total").asInt());
+        var last = query(staff, path + params + "RECEIPT&page=2");
+        assertEquals(1, last.path("orders").size());
         assertEquals("13800000000", paid.at("/orders/0/memberPhone").asText());
         assertEquals("CASH", paid.at("/orders/0/paymentMethods/1").asText());
         for (String kind : List.of("RECEIPT", "SHIPPING_UNPAID")) {
@@ -1702,8 +1710,8 @@ class OrderIT {
                 var first = sheet.getRow(1);
                 if ("RECEIPT".equals(kind)) {
                     assertEquals(11, sheet.getLastRowNum());
-                    assertEquals("现金", sheet.getRow(11).getCell(6).getStringCellValue());
-                    assertEquals("已取消", sheet.getRow(11).getCell(7).getStringCellValue());
+                    assertEquals(last.at("/orders/0/orderNo").asText(), sheet.getRow(11).getCell(0).getStringCellValue());
+                    for (int row = 1; row <= 11; row++) assertNotEquals("已取消", sheet.getRow(row).getCell(7).getStringCellValue());
                     assertEquals(paid.at("/orders/0/orderNo").asText(), first.getCell(0).getStringCellValue());
                     assertEquals("2026-10-23 00:00:00", first.getCell(2).getStringCellValue());
                     assertEquals("13800000000", first.getCell(4).getStringCellValue());
@@ -1804,7 +1812,8 @@ class OrderIT {
         assertFalse(workload.at("/orders/0").has("customer"));
         assertFalse(workload.at("/orders/0").has("totalAmountCents"));
         var detail = query(chef, "/api/orders/" + id);
-        for (var field : List.of("totalAmountCents", "createdAt", "createdBy", "creditedEmployee", "paymentStatus")) assertTrue(detail.path(field).isNull(), field);
+        assertEquals(order.path("createdAt").asText(), detail.path("createdAt").asText());
+        for (var field : List.of("totalAmountCents", "confirmedAt", "createdBy", "creditedEmployee", "paymentStatus")) assertTrue(detail.path(field).isNull(), field);
         for (var item : detail.path("items")) {
             assertTrue(item.path("unitPriceCents").isNull());
             assertTrue(item.path("memberPriceCents").isNull());
@@ -1830,6 +1839,7 @@ class OrderIT {
         var updated = production(chef, id, 0, "COMPLETE_BASE");
         assertEquals(detail.path("customer"), updated.path("customer"));
         assertEquals(detail.path("orderingMethod"), updated.path("orderingMethod"));
+        assertEquals(detail.path("createdAt"), updated.path("createdAt"));
         assertTrue(updated.at("/fulfillment/address").isNull());
         assertEquals(200, chef.request("GET", "/api/orders/" + id + "/images", null).status);
         var profile = query(chef, "/api/me");
@@ -2279,8 +2289,14 @@ class OrderIT {
         production(staff, id, 0, "COMPLETE_BASE"); var ready = finishProduction(staff, id, 1);
         long version = ready.path("version").asLong();
         var paid = staff.request("PATCH", "/api/orders/" + id + "/payment-status", Map.of("expectedVersion", version++, "paymentStatus", "PAID")).body.path("data");
+        var paidDate = Instant.parse(paid.path("paidAt").asText()).atZone(ZoneId.of("Asia/Shanghai")).toLocalDate();
+        String receipts = "/api/orders/workbench/receipt-summary?date=" + paidDate;
+        String payments = "/api/orders/workbench/payment-orders?kind=RECEIPT&date=" + paidDate;
+        assertEquals(1, query(staff, receipts).path("orderCount").asInt());
         assertEquals(201, staff.request("POST", "/api/orders/" + id + "/notes", Map.of("content", "恢复后仍须保留")).status);
         var cancelled = staff.request("POST", "/api/orders/" + id + "/cancel", Map.of("expectedVersion", version++, "reason", "客户取消")).body.path("data");
+        assertEquals(0, query(staff, receipts).path("orderCount").asInt());
+        assertEquals(0, query(staff, payments).path("total").asInt());
         final long expected = version;
         long count = jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE order_id=?::uuid", Long.class, id);
         try (var stream = staff.stream()) {
@@ -2311,6 +2327,8 @@ class OrderIT {
             assertEquals(count + 1, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE order_id=?::uuid", Long.class, id));
             assertEquals(1, query(staff, "/api/orders/" + id + "/activities?type=NOTE").path("total").asInt());
             assertEquals(1, query(staff, "/api/orders/" + id + "/activities?type=ORDER_CANCELLED").path("total").asInt());
+            assertEquals(1, query(staff, receipts).path("orderCount").asInt());
+            assertEquals(id, query(staff, payments).at("/orders/0/orderId").asText());
             assertEquals("RESTART_CANCELLED", query(staff, "/api/orders/" + id + "/activities?type=ORDER_PRODUCTION_CHANGED").at("/items/0/details/action").asText());
             assertEquals(409, staff.request("POST", "/api/orders/" + id + "/restart", Map.of("expectedVersion", expected)).status);
             stream.noChange();
