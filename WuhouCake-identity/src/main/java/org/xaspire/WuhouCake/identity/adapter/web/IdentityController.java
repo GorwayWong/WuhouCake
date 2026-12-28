@@ -71,7 +71,8 @@ public class IdentityController {
     }
     @PostMapping("/api/me/password") public ResponseEntity<ApiResponse<Void>> password(@Valid @RequestBody PasswordRequest command) {
         identity.changePassword(command.currentPassword(), command.newPassword());
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header(HttpHeaders.SET_COOKIE, cookie("", 0)).body(ApiResponse.success(null));
+        // 改密已递增凭证版本。此请求只认证访问令牌，不能清除其他标签页刚写入的刷新 Cookie。
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(null));
     }
     @GetMapping("/api/admin/employees")
     public ApiResponse<Page<IdentityFacade.AccountView>> employees(@RequestParam(required = false) String employeeNumber,

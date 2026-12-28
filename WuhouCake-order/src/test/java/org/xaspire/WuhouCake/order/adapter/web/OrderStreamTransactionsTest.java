@@ -63,9 +63,11 @@ class OrderStreamTransactionsTest {
         context.registerBean(PlatformTransactionManager.class, () -> manager);
         context.registerBean(OrderStreams.class, () -> streams);
         var identity = mock(IdentityFacade.class);
+        context.registerBean(IdentityFacade.class, () -> identity);
         var account = mock(IdentityFacade.AccountView.class);
         when(account.access()).thenReturn(EmployeeAccess.of(java.util.EnumSet.allOf(EmployeeAccess.Permission.class)));
         when(identity.me()).thenReturn(account);
+        when(identity.lockCurrentEmployee()).thenReturn(account);
         context.registerBean(OrderService.class, () -> new OrderService(orders, activities, UUID::randomUUID, clock, context, identity, new org.xaspire.WuhouCake.shared.json.JsonCodec(new com.fasterxml.jackson.databind.ObjectMapper()), mock(org.xaspire.WuhouCake.order.domain.port.CustomerSubmissions.class)));
         context.refresh(); streams.subscribe(subscriber, 0, NOW.plusSeconds(60), () -> true, Runnable::run);
         order = Order.create(UUID.randomUUID(), "0000001", new CustomerContact(null, "13800000000", null, null),
@@ -169,6 +171,16 @@ class OrderStreamTransactionsTest {
         assertThrows(TransactionException.class, action::run);
         verify(emitter).send(any(SseEmitter.SseEventBuilder.class));
     }
+    @Test void imageUploadRechecksPermissionsAfterValidation() throws SQLException {
+        var action = imageAction(false);
+        var locked = mock(IdentityFacade.AccountView.class);
+        when(locked.access()).thenReturn(EmployeeAccess.none());
+        when(context.getBean(IdentityFacade.class).lockCurrentEmployee()).thenReturn(locked);
+        var denied = assertThrows(org.xaspire.WuhouCake.order.domain.model.valobj.OrderFailure.class, action::run);
+        assertEquals("FORBIDDEN", denied.code());
+        verify(connection).rollback();
+        verifyNoInteractions(activities);
+    }
     private Runnable imageAction(boolean removal) {
         var images = mock(OrderImages.class); var validator = mock(OrderImageValidator.class);
         var image = new OrderImage(UUID.randomUUID(), order.id(), null, "image/png", "cake.png", 1, 1, 1,
@@ -178,7 +190,7 @@ class OrderStreamTransactionsTest {
         when(images.find(order.id(), image.imageId())).thenReturn(Optional.of(image));
         when(validator.validate(any(), anyString())).thenReturn(new OrderImageValidator.Checked("image/png", "cake.png", 1, 1));
         var service = new OrderImageService(orders, images, validator, new TransactionTemplate(manager), UUID::randomUUID,
-                Clock.fixed(NOW, ZoneOffset.UTC), activities, context);
+                Clock.fixed(NOW, ZoneOffset.UTC), activities, context, context.getBean(IdentityFacade.class));
         return removal ? () -> service.remove(order.id(), image.imageId(), operator)
                 : () -> service.upload(order.id(), order.activeItems().getFirst().itemId(), new byte[]{1}, "cake.png", operator);
     }

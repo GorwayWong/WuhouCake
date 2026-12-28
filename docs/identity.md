@@ -84,7 +84,7 @@ Application 检测到 wuhoucake.identity.command 参数时自动使用非 Web �
 
 全局并发名额耗尽时，`LOGIN_BUSY` 只增加拒绝计数并每分钟最多写一条应用日志，不再额外占用数据库连接。通过并发准入的登录审计详情包含请求来源摘要、设备大类和内部失败原因。成功登录和退出通过 `sessionRef` 关联，不能用作登录凭据。密码错误、未知账号和账号停用对外统一返回认证失败。CSRF 等进入业务层前的拒绝在应用日志中记录请求编号和异常类型。生产 IP 网关覆盖写入 `X-Wuhou-Client`，应用按进程随机盐生成摘要，应用重启后无法据此关联来源。不要把这个头用于鉴权或限流。部署时同步更新 Caddyfile，保持应用端口仅回环可达。
 
-每次鉴权都会检查 Redis 会话是否存在且未到期、账号是否 ACTIVE、会话和账号凭证版本是否匹配，并按当前岗位配置重新计算操作权限。店长 STORE_MANAGER 同时具有 SUPER_ADMIN 身份；多岗位业务权限取并集，员工管理及身份审计只由系统管理员身份授予。默认店长、前厅主管和前厅店员可读取完整业务及财务资料；裱花主管、裱花师、烘焙师仅读取客户手机号及必要时间，不读取其他客户、金额和下单资料，制作操作权限保留。可通过 `wuhoucake.authorization.job-permissions` 覆盖具体岗位。HTTP 方法和路径显式映射权限，未映射路由拒绝；敏感字段、导出、活动记录和 SSE 的边界见[员工权限说明](authorization.md)。
+每次鉴权都会检查 Redis 会话是否存在且未到期、账号是否 ACTIVE、会话和账号凭证版本是否匹配，并按当前岗位配置重新计算操作权限。店长 STORE_MANAGER 同时具有 SUPER_ADMIN 身份；多岗位业务权限取并集，员工管理及身份审计只由系统管理员身份授予。默认店长、前厅主管和前厅店员可读取完整业务及财务资料；裱花主管、裱花师、烘焙师在订单详情可见联系电话、下单客户、渠道及下单时间，隐藏金额、客户姓名、会员手机、配送地址及业绩归属。制作组默认可在线查询经营报表，不能下载报表。可通过 `wuhoucake.authorization.job-permissions` 覆盖具体岗位。HTTP 方法和路径显式映射权限，未映射路由拒绝；敏感字段、导出、活动记录和 SSE 的边界见[员工权限说明](authorization.md)。
 
 新建、重置或恢复的账号须首次改密。改密前只允许 GET /api/me 和 POST /api/me/password，其他业务请求返回 PASSWORD_CHANGE_REQUIRED；认证端点仍可用于退出。新密码必须与当前密码不同，改密成功会撤销旧凭证，前端需重新登录。
 
@@ -106,7 +106,7 @@ Application 检测到 wuhoucake.identity.command 参数时自动使用非 Web �
 | POST /api/auth/logout | 刷新 Cookie，可选请求头 `X-Wuhou-Session-Id` | CSRF。头部与有效刷新会话不符时返回 409 `SESSION_CHANGED`，保留共享 Cookie 和新会话。匹配或未传时按刷新凭证退出 |
 | GET /api/me | Bearer | 当前账号及 access 权限/UI 能力，可在首次改密前调用；改密前 access 为空集合 |
 | PATCH /api/me/nickname | nickname | 改名，不改变固定工号 |
-| POST /api/me/password | currentPassword、newPassword | 改密、清除刷新 Cookie，旧凭证失效 |
+| POST /api/me/password | currentPassword、newPassword | 递增凭证版本使旧凭证失效，原账号重新登录，不改写其他标签页共享的刷新 Cookie |
 | GET /api/admin/employees | 可选 employeeNumber、nickname、status、jobRole、page、size | SUPER_ADMIN；分页查询 |
 | POST /api/admin/employees | employeeNumber、nickname、jobRoles、可选 systemRole | SUPER_ADMIN；data.account 和 temporaryPassword |
 | POST /api/admin/employees/{id}/reset-password | 无请求体 | SUPER_ADMIN；只重置其他 ACTIVE 账号，返回临时密码 |

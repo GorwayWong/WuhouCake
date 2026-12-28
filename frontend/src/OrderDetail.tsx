@@ -391,7 +391,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       if (failedNote && variables.noteRequest) clearPendingNote(noteKey, variables.noteRequest.requestId);
       if (context?.page === page.current) {
         setMessage(variables.path === 'images-only' ? '图片保存准备未完成，图片仍暂存，请重试保存。' : '');
-        if (variables.path === 'information' && error instanceof ApiError && error.status === 403) {
+        if (error instanceof ApiError && error.status === 403) {
           void client.invalidateQueries({ queryKey: ['me'], exact: true });
         }
         if (failedNote && variables.noteRequest) {
@@ -588,6 +588,8 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const reversalBlocked = editingManualAmount
     ? needsFreshDetail || readOnly || discardingImages || mutation.isPending || imageWriting || exportWriting
     : blocked;
+  const deniedPayment = mutation.variables?.path === 'payment-status' && mutation.error instanceof ApiError && mutation.error.status === 403
+    ? mutation.variables.body as { expectedVersion: number; paymentMethods: string[] } : undefined;
   const updatePayment = (paymentMethods: string[]) => mutation.mutate({
     path: 'payment-status', method: 'PATCH',
     body: { expectedVersion: order.version, paymentStatus: paymentMethods.length ? 'PAID' : 'UNPAID', paymentMethods },
@@ -618,6 +620,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     {access.amounts && <Payment status={order.paymentStatus} />}<p>支付方式：{channelLabels(selectedMethods(order)) || paymentMethodLabel(order.paymentMethod, order.paymentStatus)}</p>
     {paid && order.status === 'CANCELLED' && <p className="notice payment-lock">此订单取消前已登记付款，请在线下核对款项。</p>}
     {canRecordPayment && <OrderPaymentEditor key={`${order.version}:${paymentEditorSession}`} order={order} disabled={blocked} save={updatePayment}
+      retryMethods={deniedPayment?.expectedVersion === order.version ? deniedPayment.paymentMethods : undefined}
       editingAmount={editingManualAmount} reversalBlocked={reversalBlocked} />}
     {editingManualAmount && mutation.variables?.path === 'payment-status' && <ErrorNotice error={mutation.error} />}
   </section>;

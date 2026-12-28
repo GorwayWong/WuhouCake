@@ -172,3 +172,36 @@ test('手机核单排除原图、补图并在重新打开时保留选择', async
   await page.locator('.image-caption').getByText('客服补图 1', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
 });
+
+test('填单历史按页读取，切换记录保留核对输入', async t => {
+  const browser = await chromium.launch({ headless: true, channel: 'chrome' });
+  t.after(() => browser.close());
+  const { context, page, model, errors } = await createOrderFixture(browser, base);
+  model.permissions.push('CUSTOMER_SUBMISSION_PROCESS');
+  const createdAt = '2026-11-17T08:00:00Z';
+  const submission = { id, status: 'PENDING', version: 5, ownerId: 'alice', ownerName: '客服',
+    createdAt, orderId: null, original, reviewed: null };
+  const activity = (id, actorName) => ({ id, actorName, type: 'SUBMITTED', createdAt, details: {} });
+  await context.route(`**/api/customer-submissions/${id}`, route => route.fulfill({ json: { success: true, data: {
+    submission, duplicates: [], duplicateCheckToken: null, activities: [activity(6, '最近经办人')], nextBeforeId: '6',
+  } } }));
+  let reads = 0;
+  await context.route(`**/api/customer-submissions/${id}/activities?beforeId=6`, route => {
+    reads++;
+    return route.fulfill({ json: { success: true, data: { activities: [activity(5, '较早经办人')], nextBeforeId: null } } });
+  });
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/customer-submissions/${id}`);
+  await page.locator('#phone').fill('13900000000');
+  const history = page.locator('section').filter({ has: page.getByRole('heading', { name: '填写与处理记录' }) }).last();
+  await history.getByText('最近经办人').waitFor();
+  assert.equal(reads, 0);
+  await history.getByRole('button', { name: '下一页' }).click();
+  await history.getByText('较早经办人').waitFor();
+  assert.equal(reads, 1);
+  assert.ok(await history.getByRole('button', { name: '下一页' }).isDisabled());
+  await history.getByRole('button', { name: '上一页' }).click();
+  await history.getByText('最近经办人').waitFor();
+  assert.equal(await page.locator('#phone').inputValue(), '13900000000');
+  assert.deepEqual(errors, []);
+});

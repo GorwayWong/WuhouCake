@@ -19,6 +19,8 @@ public final class SubmissionViews {
             LocalDate requestedReceiveDate, Instant requestedReceiveAt, List<DuplicateItem> items, Long totalAmountCents,
             String handledBy, Instant createdAt, boolean requiresAcknowledgement, String fulfillmentType) { }
     public record Summary(Submission submission, boolean requiresAcknowledgement) { }
-    public record Detail(Submission submission, List<Duplicate> duplicates, String duplicateCheckToken, List<Activity> activities) { }
+    public record ActivityPage(List<Activity> activities, String nextBeforeId) { }
+    public record Detail(Submission submission, List<Duplicate> duplicates, String duplicateCheckToken,
+            List<Activity> activities, String nextBeforeId) { }
     public record Origin(UUID submissionId, String source, UUID entryOwnerId, String entryOwnerName, Instant submittedAt, Instant requestedReceiveAt) { }
 }

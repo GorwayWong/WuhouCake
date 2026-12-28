@@ -32,7 +32,16 @@ public final class PostgresOrderActivities implements OrderActivities {
         var row = mapper.findNote(orderId.toString(), actorId.toString(), requestId.toString());
         return row == null ? null : activity(row);
     }
-    @Override public List<OrderActivity> recentItemNotes(UUID orderId) { return mapper.recentItemNotes(orderId.toString()).stream().map(this::activity).toList(); }
+    @Override public OrderActivity findNoteById(UUID orderId, long noteId) {
+        var row = mapper.findNoteById(orderId.toString(), noteId);
+        return row == null ? null : activity(row);
+    }
+    @Override public List<OrderActivity> recentItemNotePreviews(UUID orderId) {
+        return mapper.recentItemNotes(orderId.toString(), true).stream().map(this::activity).toList();
+    }
+    @Override public List<OrderActivity> recentItemNotes(UUID orderId) {
+        return mapper.recentItemNotes(orderId.toString(), false).stream().map(this::activity).toList();
+    }
     @Override public List<OrderActivity> recentItemNotesForOrders(List<UUID> ids) {
         if (ids.isEmpty()) return List.of();
         return mapper.recentItemNotesForOrders(ids.stream().map(UUID::toString).toList()).stream().map(this::activity).toList();

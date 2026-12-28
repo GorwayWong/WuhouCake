@@ -226,7 +226,7 @@ class WorkflowManagementIT {
         a.data("PATCH", "/api/orders/" + id + "/information", Map.of("expectedVersion", 0, "changes", Map.of("creditedEmployeeId", b.id)));
         var cancelled = a.data("POST", "/api/orders", create(a.id));
         a.data("POST", "/api/orders/" + cancelled.path("orderId").asText() + "/cancel", Map.of("expectedVersion", 0, "reason", "合成取消"));
-        assertEquals(1, management.totals(new org.xaspire.WuhouCake.order.domain.port.OrderManagementQueries.Filter(java.time.LocalDate.of(2026,10,1), java.time.LocalDate.of(2026,11,1), null,null,null,null,null,false,false,null,null)).orderCount());
+        assertEquals(1, management.totals(org.xaspire.WuhouCake.order.domain.port.OrderManagementQueries.Filter.forPeriod(java.time.LocalDate.of(2026,10,1), java.time.LocalDate.of(2026,11,1), null)).orderCount());
         var all = admin.data("GET", search(""), null);
         assertEquals(order.at("/fulfillment/type").asText(), all.at("/items/0/fulfillmentType").asText());
         assertTrue(Set.of("PICKUP", "DELIVERY").contains(all.at("/items/0/fulfillmentType").asText()));
@@ -1171,6 +1171,21 @@ class WorkflowManagementIT {
         var adminProfile = admin.data("GET", "/api/me", null);
         assertEquals(409, admin.raw("PATCH", "/api/admin/employees/" + admin.id, Map.of("expectedVersion", adminProfile.path("version").asLong(), "nickname", "店主", "jobRoles", List.of("FRONT_DESK_CLERK"))).statusCode());
     }
+    @Test void productionStaffCannotWriteHiddenCustomerAndAttributionFields() throws Exception {
+        var profile = b.data("GET", "/api/me", null);
+        admin.data("PATCH", "/api/admin/employees/" + b.id, Map.of("expectedVersion", profile.path("version").asLong(),
+                "nickname", "烘焙师", "jobRoles", List.of("BAKER")));
+        var order = a.data("POST", "/api/orders", create(a.id));
+        var path = "/api/orders/" + order.path("orderId").asText() + "/information";
+        for (var field : List.of("customerName", "memberPhone", "address", "fulfillmentType", "creditedEmployeeId")) {
+            var changes = Map.of(field, field.equals("creditedEmployeeId") ? b.id : "隐藏资料", "phone", "13900000001");
+            assertEquals(403, b.raw("PATCH", path, Map.of("expectedVersion", 0, "changes", changes)).statusCode(), field);
+        }
+        var saved = b.data("PATCH", path, Map.of("expectedVersion", 0, "changes", Map.of("phone", "13900000001")));
+        assertEquals("13900000001", saved.at("/customer/phone").asText());
+        assertEquals(1, saved.path("version").asInt());
+    }
+
     @Test void otherOnlyPermissionFollowsActiveItemsAcrossEdits() throws Exception {
         var input = new LinkedHashMap<>(create(a.id));
         input.put("items", List.of(Map.of("name", "饼干", "productType", "OTHER", "quantity", 1)));

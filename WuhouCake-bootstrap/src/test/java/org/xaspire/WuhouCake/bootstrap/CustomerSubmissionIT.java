@@ -44,6 +44,7 @@ class CustomerSubmissionIT {
         registry.add("spring.flyway.default-schema", () -> SCHEMA); registry.add("spring.flyway.schemas", () -> SCHEMA);
         registry.add("spring.datasource.hikari.schema", () -> SCHEMA); registry.add("wuhoucake.identity.redis-namespace", () -> NAMESPACE);
         registry.add("wuhoucake.authorization.job-permissions.PASTRY_SUPERVISOR", () -> "ORDER_CREATE,ORDER_READ");
+        registry.add("wuhoucake.authorization.job-permissions.BAKER", () -> "ORDER_READ,ORDER_CUSTOMER_READ");
     }
     @LocalServerPort int port;
     @Autowired ObjectMapper json; @Autowired JdbcTemplate jdbc; @Autowired StringRedisTemplate redis; @Autowired IdentityService identity;
@@ -482,7 +483,12 @@ class CustomerSubmissionIT {
         String submission = submit(token, input, key).at("/data/submissionId").asText();
         staff.data("PATCH", "/api/customer-submissions/" + submission, Map.of("expectedVersion", 0, "review", review(input, staff.id, 12300)));
         String order = staff.data("POST", "/api/customer-submissions/" + submission + "/confirm", Map.of("attributionV2", true, "expectedVersion", 1)).at("/submission/orderId").asText();
+        var restricted = employee(staff, "0002", "BAKER");
+        var origin = "/api/orders/" + order + "/customer-origin";
+        assertEquals(submission, restricted.data("GET", origin, null).path("submissionId").asText());
         staff.data("POST", "/api/orders/" + order + "/delete", Map.of("expectedVersion", 0, "reason", "误删"));
+        assertEquals(403, restricted.request("GET", origin, null).status);
+        assertEquals(submission, staff.data("GET", origin, null).path("submissionId").asText());
         jdbc.update("UPDATE cake_order SET deleted_at=CURRENT_TIMESTAMP-INTERVAL '800 days' WHERE id=?::uuid", order);
         var kept = staff.data("GET", "/api/customer-submissions/" + submission, null);
         assertEquals(order, kept.at("/submission/orderId").asText());
@@ -570,6 +576,25 @@ class CustomerSubmissionIT {
             assertEquals(0, result.at("/items/0/duplicates").size());
         } finally { release.countDown(); }
         assertEquals(0, staff.data("GET", "/api/customer-submissions?status=PENDING", null).path("total").asInt());
+    }
+
+    @Test void submissionHistoryUsesStableBoundariesWhenNewReviewsArrive() throws Exception {
+        var staff = admin();
+        var input = content("13800000000", "2026-11-02T18:00:00+08:00");
+        String id = submit(entry(staff), input, UUID.randomUUID()).at("/data/submissionId").asText();
+        var path = "/api/customer-submissions/" + id;
+        for (int i = 0; i < 6; i++)
+            staff.data("PATCH", path, Map.of("expectedVersion", i, "review", review(input, staff.id, 100 + i)));
+        var first = staff.data("GET", path, null);
+        assertEquals(5, first.path("activities").size());
+        var cursor = first.path("nextBeforeId").asText();
+        assertEquals(first.at("/activities/4/id").asText(), cursor);
+        staff.data("PATCH", path, Map.of("expectedVersion", 6, "review", review(input, staff.id, 106)));
+        var older = staff.data("GET", path + "/activities?beforeId=" + cursor, null);
+        assertEquals(2, older.path("activities").size());
+        assertEquals("SUBMITTED", older.at("/activities/1/type").asText());
+        assertTrue(older.path("nextBeforeId").isNull());
+        assertEquals(400, staff.request("GET", path + "/activities?beforeId=0", null).status);
     }
 
     @Test void submissionDetailKeepsStatusAndHistoryInOneSnapshotDuringConfirmation() throws Exception {
@@ -1283,6 +1308,44 @@ class CustomerSubmissionIT {
             Thread.sleep(20);
         } while (System.nanoTime() < deadline);
         fail("Expected PostgreSQL lock wait");
+    }
+
+    @Test void confirmationWaitsForTheReviewWithoutHoldingTheCreditedEmployeeLock() throws Exception {
+        var reviewer = admin();
+        var confirmer = employee(reviewer, "0002", "FRONT_DESK");
+        var input = content("13800000000", "2026-11-02T18:00:00+08:00");
+        var id = submit(entry(reviewer), input, UUID.randomUUID()).at("/data/submissionId").asText();
+        var path = "/api/customer-submissions/" + id;
+        reviewer.data("PATCH", path, Map.of("expectedVersion", 0, "review", review(input, confirmer.id, 10000)));
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        doAnswer(invocation -> {
+            var record = invocation.callRealMethod();
+            if (first.getAndSet(false)) { held.countDown(); await(release); }
+            return record;
+        }).when(store).find(UUID.fromString(id), true);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var save = pool.submit(() -> reviewer.request("PATCH", path,
+                    Map.of("expectedVersion", 1, "review", review(input, confirmer.id, 11000))));
+            Future<Result> confirm;
+            try {
+                await(held);
+                confirm = pool.submit(() -> confirmer.request("POST", path + "/confirm",
+                        Map.of("attributionV2", true, "expectedVersion", 1)));
+                awaitDatabaseWait("pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%customer_order_submission%FOR UPDATE%'");
+                assertEquals(confirmer.id, jdbc.queryForObject(
+                        "SELECT id::text FROM identity_account WHERE id=?::uuid FOR UPDATE NOWAIT", String.class, confirmer.id));
+            } finally { release.countDown(); }
+            assertEquals(200, save.get(10, TimeUnit.SECONDS).status);
+            var stale = confirm.get(10, TimeUnit.SECONDS);
+            assertEquals(409, stale.status);
+            assertEquals("CONCURRENT_MODIFICATION", stale.body.path("code").asText());
+        }
+        assertEquals(0, count("cake_order"));
+        confirmer.data("POST", path + "/confirm", Map.of("attributionV2", true, "expectedVersion", 2));
+        assertEquals(1, count("cake_order"));
+        assertEquals(11000L, jdbc.queryForObject("SELECT total_amount_cents FROM cake_order", Long.class));
     }
 
     @Test void confirmationLogFailureRollsBackOrderAndSubmissionTogether() throws Exception {

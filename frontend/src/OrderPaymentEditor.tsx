@@ -3,13 +3,14 @@ import type { Detail } from './types';
 import { PaymentChannels } from './PaymentChannels';
 import { selectedMethods } from './orderPayment';
 
-export function OrderPaymentEditor({ order, disabled, save, editingAmount, reversalBlocked }: {
+export function OrderPaymentEditor({ order, disabled, save, editingAmount, reversalBlocked, retryMethods }: {
+  retryMethods?: string[];
   editingAmount: boolean; reversalBlocked: boolean; order: Detail; disabled: boolean; save: (methods: string[]) => void;
 }) {
   const current = selectedMethods(order);
-  const [methods, setMethods] = useState(current);
+  const [methods, setMethods] = useState(retryMethods?.length ? retryMethods : current);
   const paid = order.paymentStatus === 'PAID';
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(paid && Boolean(retryMethods?.length));
   disabled = disabled || !paid && order.totalAmountCents == null;
   const unchanged = methods.length === current.length && methods.every(method => current.includes(method));
   return <div className="order-payment-editor">

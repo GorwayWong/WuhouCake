@@ -1,9 +1,10 @@
 import { CalendarBlank, Clock, Truck, CheckCircle, XCircle, Circle, Stack, Cake, Storefront, Trash } from '@phosphor-icons/react';
-import type { ReactNode } from 'react';
-import type { Item, OrderStatus } from './types';
+import { useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import type { Item, Note, OrderStatus } from './types';
 import { time } from './dates';
 import { exactYuan } from './money';
-import { errorText } from './api';
+import { errorText, readQuery } from './api';
 import { productTypeLabel } from './productTypes';
 import { visibleSpecification } from './specificationText';
 import { displayedStatusCode, fulfillmentStatusName, orderStatusTone } from './orderStates';
@@ -67,9 +68,29 @@ export function Product({ item, prices = false, itemSum = false, children, actio
   </section>;
 }
 
+function LongNote({ orderId, noteId }: { orderId: string; noteId: number }) {
+  const full = useQuery({
+    queryKey: ['order', orderId, 'note', noteId], gcTime: 0, refetchInterval: false,
+    queryFn: ({ signal }) => readQuery<Note>(`/orders/${orderId}/notes/${noteId}`, signal),
+  });
+  if (full.isError) return <ErrorNotice error={full.error} retry={() => void full.refetch()} />;
+  return full.data ? <p>{full.data.content}</p> : <Loading />;
+}
+
+function RecentNote({ note }: { note: Note }) {
+  const [expanded, setExpanded] = useState(false);
+  return <li><div className="note-meta"><strong>{note.actorNameSnapshot}</strong><time dateTime={note.createdAt}>{time(note.createdAt, true)}</time></div>
+    {expanded && note.orderId ? <LongNote orderId={note.orderId} noteId={note.id} /> : <p>{note.content}</p>}
+    {note.details?.contentTruncated === true && note.orderId &&
+      <button type="button" className="text-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? '收起全文' : '查看全文'}
+      </button>}
+  </li>;
+}
+
 export function RecentProductNotes({ item }: { item: Item }) {
   if (item.recentNotes.length === 0) return null;
   return <div className="recent-notes"><h4>{item.name}的最近备注 <span>{item.recentNotes.length}</span></h4>
-    <ul>{item.recentNotes.map(note => <li key={note.id}><div className="note-meta"><strong>{note.actorNameSnapshot}</strong><time dateTime={note.createdAt}>{time(note.createdAt, true)}</time></div><p>{note.content}</p></li>)}</ul>
+    <ul>{item.recentNotes.map(note => <RecentNote key={note.id} note={note} />)}</ul>
   </div>;
 }

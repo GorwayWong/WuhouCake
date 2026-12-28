@@ -31,6 +31,7 @@ public interface OrderQueries {
             Instant pickupAt, Instant plannedFinishAt, long itemCount, long quantity, UUID firstItemId, String firstItemName,
             String firstProductType, Map<String, Object> firstAttributes, String latestNote, String customerPhone, String deliveryAddressPreview, int sortGroup) { }
     long countScheduledProduction(Instant from, Instant to, Set<String> stages);
+    WorkbenchBudget scheduledProductionBudget(Instant from, Instant to, Set<String> stages, int limit, long offset);
     List<PendingOrder> scheduledProduction(Instant from, Instant to, Set<String> stages, int limit, long offset);
     List<Card> scheduledProductionCards(Instant from, Instant to, Set<String> stages, int limit, long offset);
     List<Item> items(List<UUID> orderIds);

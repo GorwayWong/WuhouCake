@@ -134,8 +134,7 @@ public interface OrderQueryMapper {
             Instant pickupAt, Instant plannedFinishAt, long itemCount, long quantity, String firstItemId, String firstItemName,
             String firstProductType, String firstAttributes, String latestNote, String customerPhone, String deliveryAddressPreview, int sortGroup) { }
 
-    @Select("WITH selected AS MATERIALIZED (SELECT id FROM cake_order WHERE deleted_at IS NULL AND " + PICKUP_DATE + "=#{date} LIMIT 101),"
-            + " live_items AS (SELECT i.id,i.order_id,octet_length(i.attributes::text)+octet_length(i.name)+256 AS bytes"
+    String WORKBENCH_SIZE = " live_items AS (SELECT i.id,i.order_id,octet_length(i.attributes::text)+octet_length(i.name)+256 AS bytes"
             + " FROM cake_order_item i JOIN selected s ON s.id=i.order_id WHERE NOT i.is_removed)"
             + " SELECT count(*) AS orders,CASE WHEN count(*)>100 THEN 0 ELSE"
             + " (SELECT COALESCE(sum(octet_length(row_to_json(o)::text)+256),0) FROM cake_order o JOIN selected s2 ON s2.id=o.id)"
@@ -147,8 +146,15 @@ public interface OrderQueryMapper {
             + " (SELECT octet_length(a.content)+256 AS bytes FROM cake_order_activity a"
             + " LEFT JOIN cake_order_item i ON i.id=a.item_id AND i.order_id=a.order_id"
             + " WHERE a.type='NOTE' AND a.order_id=s2.id AND (a.item_id IS NULL OR NOT i.is_removed)"
-            + " ORDER BY a.created_at DESC,a.id DESC LIMIT 1) n) END AS bytes FROM selected")
+            + " ORDER BY a.created_at DESC,a.id DESC LIMIT 1) n) END AS bytes FROM selected";
+    @Select("WITH selected AS MATERIALIZED (SELECT id FROM cake_order WHERE deleted_at IS NULL AND " + PICKUP_DATE + "=#{date} LIMIT 101),"
+            + WORKBENCH_SIZE)
     WorkbenchBudgetRow workbenchBudget(LocalDate date);
+    @Select("<script>WITH selected AS MATERIALIZED (SELECT id" + SCHEDULED_PRODUCTION
+            + " ORDER BY planned_finish_at, order_no, id LIMIT #{limit} OFFSET #{offset})," + WORKBENCH_SIZE + "</script>")
+    WorkbenchBudgetRow scheduledProductionBudget(@Param("from") Instant from, @Param("to") Instant to,
+            @Param("stages") Set<String> stages, @Param("limit") int limit, @Param("offset") long offset);
+
 
     String DELIVERY_MATCH = "o.fulfillment_type='DELIVERY' AND (o.status IN " + PENDING_STATUSES + " OR o.status='COMPLETED')";
     String CARD_MATCH = " COALESCE(o.status=#{filter.status},true) AND COALESCE(o.payment_status=#{filter.paymentStatus},true)"
@@ -164,13 +170,11 @@ public interface OrderQueryMapper {
             + " count(*) FILTER (WHERE status='WAITING_DELIVERY' AND fulfillment_type='DELIVERY') AS waiting_delivery_order_count FROM daily")
     CardCountsRow cardCounts(@Param("filter") CardFilter filter);
 
-    String CARD_SORT_GROUP = "<choose><when test='filter.view == \"production\"'>CASE WHEN o.status IN " + PENDING_STATUSES
-            + " THEN 0 WHEN o.status='COMPLETED' THEN 1 WHEN o.status='CANCELLED' THEN 3 ELSE 2 END</when>"
-            + "<when test='filter.view == \"delivery\"'>CASE WHEN o.status='COMPLETED' THEN 1 ELSE 0 END</when>"
-            + "<otherwise>0</otherwise></choose>";
+    String CARD_SORT_GROUP = "CASE WHEN o.status IN " + PENDING_STATUSES
+            + " THEN 0 WHEN o.status='COMPLETED' THEN 1 WHEN o.status='CANCELLED' THEN 3 ELSE 2 END";
     String CARD_SORT_AT = "COALESCE(<choose><when test='filter.view == \"production\"'>o.planned_finish_at</when>"
             + "<otherwise>" + ORDER_PICKUP_AT + "</otherwise></choose>, 'infinity'::timestamptz)";
-    String CARD_SORT = "<if test='filter.view != null'>sort_group,</if>sort_at,order_no,id";
+    String CARD_SORT = "sort_group,sort_at,order_no,id";
     String CARD_DETAILS = " SELECT o.id::text AS order_id,o.order_no,o.calendar_date,o.status,o.payment_status,o.fulfillment_type,o.pickup_at,o.planned_finish_at,"
             + " counts.item_count,counts.quantity,first_item.id::text AS first_item_id,first_item.name AS first_item_name,"
             + " first_item.product_type AS first_product_type,COALESCE(preview.attributes,'{}'::jsonb)::text AS first_attributes,"
@@ -200,10 +204,10 @@ public interface OrderQueryMapper {
             + " CASE WHEN #{filter.showAddress} AND o.fulfillment_type='DELIVERY' THEN left(o.delivery_address,120) END AS delivery_address_preview,"
             + ORDER_PICKUP_AT + " AS pickup_at,o.planned_finish_at," + CARD_SORT_GROUP + " AS sort_group," + CARD_SORT_AT + " AS sort_at"
             + CARD_DAY + " AND " + CARD_MATCH + "<if test='onlyOrder != null'> AND o.id=CAST(#{onlyOrder} AS uuid)</if>), selected AS MATERIALIZED (SELECT * FROM daily"
-            + "<if test='after != null'> WHERE (" + CARD_SORT + ") &gt; (<if test='filter.view != null'>#{after.sortGroup},</if>"
+            + "<if test='after != null'> WHERE (" + CARD_SORT + ") &gt; (#{after.sortGroup},"
             + " COALESCE(CAST(#{after.sortAt} AS timestamptz),'infinity'::timestamptz),#{after.orderNo},CAST(#{after.orderId} AS uuid))</if>"
             + " ORDER BY " + CARD_SORT + " LIMIT #{limit})" + CARD_DETAILS
-            + " ORDER BY <if test='filter.view != null'>o.sort_group,</if>o.sort_at,o.order_no,o.id</script>")
+            + " ORDER BY o.sort_group,o.sort_at,o.order_no,o.id</script>")
     List<CardRow> cards(@Param("filter") CardFilter filter,
             @Param("after") CardPosition after,
             @Param("onlyOrder") String onlyOrder, @Param("limit") int limit);

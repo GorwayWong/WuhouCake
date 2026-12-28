@@ -80,7 +80,8 @@ JSON 响应沿用 `ApiResponse`。公开入口支持以下操作：
 | --- | --- |
 | `GET /api/customer-submissions?mine=true&status=PENDING&page=1&size=20&keyword=` | 分页查询；支持 `PENDING`、`CONFIRMED`、`ALL`，省略状态仍默认待确认；可选全部客服。关键词匹配原始／核对手机号的连续号码片段，或带／不带 F 的完整填单编号。工作台用 `view=summary` 获取 `submission` 和 `requiresAcknowledgement`；省略 `view` 返回原列表格式 |
 | `GET /api/customer-submissions/pending-count` | 全部客服待处理总数，返回 `{count}`，不返回客户资料 |
-| `GET /api/customer-submissions/{id}` | 原始内容、核对结果、疑似重复记录及核对 token、处理日志 |
+| `GET /api/customer-submissions/{id}` | 原始内容、核对结果、疑似重复记录及核对 token、最新 5 条处理记录和 nextBeforeId |
+| `GET /api/customer-submissions/{id}/activities?beforeId=…` | 使用上一页的 nextBeforeId 读取更早的记录，返回 activities 和 nextBeforeId，末页为 null |
 | `GET /api/customer-submissions/{id}/items/{itemId}/images/{imageId}` | 核单岗位读取指定填单的商品图片 |
 | `POST /api/customer-submissions/{id}/items/{itemId}/images/{imageId}` | 待确认填单的补图上传，沿用订单图片上传权限 |
 | `PATCH /api/customer-submissions/{id}` | `{expectedVersion, review}` 保存核对结果 |
@@ -88,9 +89,11 @@ JSON 响应沿用 `ApiResponse`。公开入口支持以下操作：
 | `DELETE /api/customer-submissions/{id}` | `{expectedVersion}` 软删除未确认填单 |
 | `GET /api/customer-submissions/entry?ownerId=...` | 本人二维码；管理人员可查询同事二维码 |
 | `POST /api/customer-submissions/entry?ownerId=...` | `{action}`：`CREATE`、`ENABLE`、`DISABLE`、`RESET`；其他员工先由本人生成入口 |
-| `GET /api/orders/{id}/customer-origin` | 登录员工读取正式订单来源、发码客服及客户原始期望时间；员工直接录单返回 null |
+| `GET /api/orders/{id}/customer-origin` | 需订单与客户读取权限，已删除订单还需已删除读取权限。返回发码客服及客户原始期望时间，员工直接录单返回 null |
 
-`review` 包含客户 `content`、`totalAmountCents`、`attributionMode`、`creditedEmployeeId` 和交接时间。归属模式 `CONFIRMER` 不传员工 ID，`MANUAL` 必须传在职员工 ID。旧核对资料缺少模式时，新页面显示旧归属供参考，默认跟随确认员工。确认请求提交 `attributionV2: true` 并要求已保存归属模式。旧页面确认待处理单或试图覆盖已保存的归属模式时，返回 `409 ORDER_CREATE_CLIENT_UPDATE_REQUIRED` 并提示刷新。新版确认历史草稿前须先保存归属模式。已确认单重试返回既有订单。旧客户端仍可传入与商品逐项对应的 `prices`，服务端校验列表结构并忽略新的报价值，按商品标识保留已有历史报价。金额单位为非负整数分，空与零不同。状态变化使用版本校验；`409 CONCURRENT_MODIFICATION` 后读取最新状态人工核对。保存与确认是两个独立操作，不自动覆盖他人核对结果。确认按钮旁列出尚未保存、缺少总额等条件；品类、数量、蛋糕尺寸及确认必填项返回对应 SUBMISSION_* 错误码和具体中文提示。
+详情、保存和确认响应中的 `activities` 按记录 ID 倒序返回最新 5 条。使用字符串 `nextBeforeId` 翻页，按当前填单和小于该 ID 的条件读取，避免新增记录导致同一条历史跨页重复。翻页保留当前编辑，填单版本变化时回到最新记录。历史页与详情使用相同读取权限。
+
+`review` 包含客户 `content`、`totalAmountCents`、`attributionMode`、`creditedEmployeeId` 和交接时间。归属模式 `CONFIRMER` 不传员工 ID，`MANUAL` 必须传在职员工 ID。旧核对资料缺少模式时，新页面显示旧归属供参考，默认跟随确认员工。确认请求提交 `attributionV2: true` 并要求已保存归属模式。旧页面确认待处理单或试图覆盖已保存的归属模式时，返回 `409 ORDER_CREATE_CLIENT_UPDATE_REQUIRED` 并提示刷新。新版确认历史草稿前须先保存归属模式。已确认单重试返回既有订单。旧客户端仍可传入与商品逐项对应的 `prices`，服务端校验列表结构并忽略新的报价值，按商品标识保留已有历史报价。金额单位为非负整数分，空与零不同。状态变化使用版本校验；`409 CONCURRENT_MODIFICATION` 后读取最新状态人工核对。保存与确认是两个独立操作，不自动覆盖他人核对结果。核对保存、员工补图和确认接单先锁填单，再对员工加共享锁。保存时对手动指定的业绩归属员工只做共享锁校验。并发保存先提交时，旧版本确认返回 `409 CONCURRENT_MODIFICATION`，员工核对后再确认。确认按钮旁列出尚未保存、缺少总额等条件；品类、数量、蛋糕尺寸及确认必填项返回对应 SUBMISSION_* 错误码和具体中文提示。
 
 员工核对商品使用 UUID `itemId`。修改名称、数量、规格或顺序时继续提交原标识。历史报价由服务端按标识关联，新增商品报价为空。V29 为已核对的待处理填单补齐商品标识，保留原商品顺序及报价。旧请求未提交标识时，仅按唯一且完整的商品内容匹配。无法安全关联历史报价时返回 `409 SUBMISSION_ITEM_ID_CONFLICT`，页面保留输入并提供读取最新结果的入口。无图填单的幂等指纹沿用无商品标识的格式。有图填单的商品及图片标识参与指纹计算。
 

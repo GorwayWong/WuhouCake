@@ -562,6 +562,30 @@ async function openProductionOrder(fixture, count, withPhotos = false) {
   await page.locator('.order-products').nth(compact ? count - 1 : 0).waitFor();
 }
 
+test('长商品备注按需查看全文并能收起', async () => {
+  const fixture = await createOrderFixture(browser, base);
+  const { context, page, model, errors } = fixture;
+  try {
+    let reads = 0;
+    await context.route(`**/api/orders/${orderId}/notes/73`, route => {
+      reads++;
+      return route.fulfill({ json: { success: true, data: { content: '长备注完整内容' } } });
+    });
+    await openProductionOrder(fixture, 1);
+    model.order.items[0].recentNotes = [{ id: 73, orderId, content: '长备注预览…', details: { contentTruncated: true },
+      actorNameSnapshot: '前厅', createdAt: model.order.createdAt }];
+    await page.reload();
+    await page.getByText('长备注预览…', { exact: true }).waitFor();
+    assert.equal(reads, 0);
+    await page.getByRole('button', { name: '查看全文', exact: true }).click();
+    await page.getByText('长备注完整内容', { exact: true }).waitFor();
+    assert.equal(reads, 1);
+    await page.getByRole('button', { name: '收起全文', exact: true }).click();
+    await page.getByText('长备注预览…', { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 async function disableItemDraftStorage(page) {
   await page.evaluate(() => {
     const open = IDBFactory.prototype.open;

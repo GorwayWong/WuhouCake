@@ -102,8 +102,8 @@ public class CustomerSubmissionService {
 
     public UUID stageStaffImage(UUID id, UUID item, UUID image, byte[] bytes, String filename) {
         return images.stage(() -> {
-            staff(ORDER_IMAGE_UPLOAD, CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ);
             var submission = require(id, true);
+            requireStaff(identity.lockCurrentEmployee(), ORDER_IMAGE_UPLOAD, CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ);
             submission.requirePending(submission.version());
             return null;
         }, id, item, image, bytes, filename);
@@ -147,7 +147,9 @@ public class CustomerSubmissionService {
     }
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ) public SubmissionViews.Detail detail(UUID id) { staff(); return view(require(id, false), true); }
     @Transactional public SubmissionViews.Detail save(UUID id, SubmissionCommands.Save command) {
-        var me = staff(); var submission = require(id, true); submission.requirePending(nonNegativeInteger(command.expectedVersion()));
+        var submission = require(id, true);
+        var me = requireStaff(identity.lockCurrentEmployee(), CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ);
+        submission.requirePending(nonNegativeInteger(command.expectedVersion()));
         if (command.review() == null) throw invalid();
         var previous = submission.reviewed();
         if (previous != null && previous.attributionMode() != null && command.review().attributionMode() == null)
@@ -161,7 +163,7 @@ public class CustomerSubmissionService {
                 || !Objects.equals(review.plannedFinishAt(), previous.plannedFinishAt())) {
             requireFinishLeadTime(pickup, review.plannedFinishAt());
         }
-        if (review.creditedEmployeeId() != null) identity.selectEmployee(review.creditedEmployeeId());
+        if (review.creditedEmployeeId() != null) identity.selectEmployeeForOrder(review.creditedEmployeeId());
         if (Objects.equals(submission.reviewed(), review)) return view(submission, true);
         if (previous != null && previous.content().items().stream().anyMatch(item -> item.imageIds() != null && !item.imageIds().isEmpty()))
             images.releaseRemovedSupplements(id, previous.content(), review.content());
@@ -173,7 +175,8 @@ public class CustomerSubmissionService {
         return view(require(id, false), true);
     }
     @Transactional(isolation = Isolation.READ_COMMITTED) public SubmissionViews.Detail confirm(UUID id, SubmissionCommands.Confirm command) {
-        var me = staff(CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_CREATE); var submission = require(id, true);
+        var submission = require(id, true);
+        var me = requireStaff(identity.lockCurrentEmployee(), CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_CREATE);
         long expected = nonNegativeInteger(command.expectedVersion());
         // A lost confirmation response can be retried without creating another order.
         if ("CONFIRMED".equals(submission.status())) {
@@ -226,8 +229,10 @@ public class CustomerSubmissionService {
         submissions.update(submission, submission.reviewed(), "DELETED", null, clock.instant());
         submissions.append(id, "DELETED", me.accountId(), me.nickname(), Map.of("before", "PENDING", "after", "DELETED"), clock.instant());
     }
-    @Transactional(readOnly = true) public SubmissionViews.Origin origin(UUID orderId) {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public SubmissionViews.Origin origin(UUID orderId) {
         var submission = submissions.findByOrder(orderId);
+        if (submission != null) orders.readOrder(orderId);
         return submission == null ? null : new SubmissionViews.Origin(submission.id(), "CUSTOMER_SUBMITTED", submission.ownerId(), submission.ownerName(),
                 submission.createdAt(), submission.original().requestedReceiveAt());
     }
@@ -245,7 +250,9 @@ public class CustomerSubmissionService {
         return staff(CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ);
     }
     private IdentityFacade.AccountView staff(Permission... required) {
-        var me = identity.me();
+        return requireStaff(identity.me(), required);
+    }
+    private static IdentityFacade.AccountView requireStaff(IdentityFacade.AccountView me, Permission... required) {
         if (!"ACTIVE".equals(me.status()) || me.passwordChangeRequired()
                 || !Arrays.stream(required).allMatch(me.access()::allows)) throw new OrderFailure("SUBMISSION_FORBIDDEN");
         return me;
@@ -257,10 +264,27 @@ public class CustomerSubmissionService {
         return entry == null ? null : new SubmissionViews.Entry(entry.ownerId(), entry.ownerName(),
                 publicOrigin + "/#/fill/" + entry.token(), entry.enabled(), identity.customerEntryOwner(entry.ownerId()) != null);
     }
+    // 核对、补图与确认共用填单行锁。先锁填单再锁员工，避免并发核对归属和确认时循环等待。
     private CustomerSubmission require(UUID id, boolean lock) {
         var submission = submissions.find(id, lock); if (submission == null) throw new OrderFailure("SUBMISSION_NOT_FOUND"); return submission;
     }
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public SubmissionViews.ActivityPage history(UUID id, long beforeId) {
+        staff();
+        if (beforeId < 1) throw invalid();
+        require(id, false);
+        return activityPage(id, beforeId);
+    }
+
+    private SubmissionViews.ActivityPage activityPage(UUID id, Long beforeId) {
+        int pageSize = 5;
+        var rows = submissions.activities(id, beforeId, pageSize + 1);
+        var page = rows.stream().limit(pageSize).map(a -> convert(a, SubmissionViews.Activity.class)).toList();
+        return new SubmissionViews.ActivityPage(page, rows.size() > pageSize ? Long.toString(page.getLast().id()) : null);
+    }
+
     private SubmissionViews.Detail view(CustomerSubmission submission, boolean history) {
+        var page = history ? activityPage(submission.id(), null) : new SubmissionViews.ActivityPage(List.of(), null);
         var matches = "PENDING".equals(submission.status()) ? submissions.duplicates(submission) : List.<CustomerSubmissions.DuplicateMatch>of();
         return new SubmissionViews.Detail(submissionView(submission),
                 matches.stream().map(match -> {
@@ -270,7 +294,7 @@ public class CustomerSubmissionService {
                 }).toList(),
                 "PENDING".equals(submission.status()) ? duplicateCheckToken(submission,
                         matches.stream().map(CustomerSubmissions.DuplicateMatch::record).toList()) : null,
-                history ? submissions.activities(submission.id()).stream().map(a -> convert(a, SubmissionViews.Activity.class)).toList() : List.of());
+                page.activities(), page.nextBeforeId());
     }
     private SubmissionViews.Submission submissionView(CustomerSubmission submission) {
         return convert(snapshot(submission), SubmissionViews.Submission.class);

@@ -338,6 +338,18 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
     onError: async (error, attempt) => {
       // Session loss can discard a successful response. Keep the original request for an idempotent retry.
       if (error instanceof ApiError && error.status === 401) return;
+      if (error instanceof ApiError && error.status === 403) {
+        // 离线时补读可能立即暂停，也可能在重试时暂停。旧缓存不能证明本次仍有录单权限。
+        const previous = client.getQueryState<Account>(['me'])?.dataUpdateCount;
+        void client.invalidateQueries({ queryKey: ['me'], exact: true }).then(async () => {
+          const profile = client.getQueryState<Account>(['me']);
+          if (previous === undefined || !profile || profile.dataUpdateCount <= previous
+              || profile.status !== 'success' || profile.fetchStatus !== 'idle' || profile.isInvalidated
+              || profile.data?.accountId !== attempt.accountId || !orderAccess(profile.data).entry) return;
+          if (!attempt.createdOrderId && draftRef.current === attempt) await rejectDraft(attempt);
+        });
+        return;
+      }
       if (duplicateReviewRequired(error)) {
         await drafts.requireDuplicateReview(attempt, duplicateOrderMatch(error.data));
       } else if (packageImageChanged(error)) {
@@ -460,7 +472,8 @@ export function App({ onPublicNavigation }: { onPublicNavigation: (hash: string)
         setOrderExit(null); setNotice('草稿已保存。'); orderExit.leave();
       }} />}
   </>;
-  const createError = (duplicateReviewRequired(creation.error) || packageImageChanged(creation.error)) && draft?.pending
+  const createError = (duplicateReviewRequired(creation.error) || packageImageChanged(creation.error)
+    || creation.error instanceof ApiError && creation.error.status === 403) && draft?.pending
     ? pendingCreationError : creation.error || (!creating && draft?.pending ? pendingCreationError : null);
   if (state.loading) return <Loading />;
   if (!state.token || state.token.passwordChangeRequired) return <>{cleanupNotice}{notice && <p className="notice" role="status">{notice}</p>}{dirty && <div className="draft-session-notice notice" role="status">登录已失效，未提交草稿已保留。请用原账号重新登录。</div>}{state.error && <div className="session-error"><ErrorNotice error={state.error} retry={state.error instanceof ApiError && state.error.code === 'SESSION_CHANGED' ? undefined : () => void refresh().catch(() => {})} /></div>}<Login changePassword={Boolean(state.token?.passwordChangeRequired)} onAccount={onAccount} onLogout={logout} /></>;

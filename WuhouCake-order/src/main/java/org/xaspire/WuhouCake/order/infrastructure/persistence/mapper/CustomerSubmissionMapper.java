@@ -94,8 +94,10 @@ public interface CustomerSubmissionMapper {
             + " VALUES(CAST(#{id} AS uuid),#{type},#{actorType},CAST(#{actorId} AS uuid),#{actorName},CAST(#{details} AS jsonb),#{now})")
     void append(@Param("id") String id, @Param("type") String type, @Param("actorType") String actorType, @Param("actorId") String actorId,
             @Param("actorName") String actorName, @Param("details") String details, @Param("now") Instant now);
-    @Select("SELECT id,type,actor_type,actor_id::text,actor_name,details::text,created_at FROM customer_submission_activity WHERE submission_id=CAST(#{id} AS uuid) ORDER BY id DESC")
-    List<ActivityRow> activities(String id);
+    @Select("<script>SELECT id,type,actor_type,actor_id::text,actor_name,details::text,created_at"
+            + " FROM customer_submission_activity WHERE submission_id=CAST(#{id} AS uuid)"
+            + "<if test='beforeId != null'> AND id &lt; #{beforeId}</if> ORDER BY id DESC LIMIT #{limit}</script>")
+    List<ActivityRow> activities(@Param("id") String id, @Param("beforeId") Long beforeId, @Param("limit") int limit);
     @Update("UPDATE cake_order SET source='CUSTOMER_SUBMITTED',source_submission_id=CAST(#{submission} AS uuid) WHERE id=CAST(#{order} AS uuid)")
     void markOrder(@Param("order") String order, @Param("submission") String submission);
 }

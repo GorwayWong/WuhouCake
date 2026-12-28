@@ -17,6 +17,7 @@ import org.xaspire.WuhouCake.order.domain.port.*;
 import org.xaspire.WuhouCake.order.domain.repository.Orders;
 import org.xaspire.WuhouCake.order.domain.repository.OrderActivities;
 import org.xaspire.WuhouCake.shared.id.IdGenerator;
+import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_IMAGE_UPLOAD;
 import static org.xaspire.WuhouCake.order.domain.model.valobj.OrderFileLimits.*;
 
 public class OrderImageService {
@@ -35,10 +36,6 @@ public class OrderImageService {
     private final ApplicationEventPublisher events;
     private final org.xaspire.WuhouCake.identity.api.facade.IdentityFacade identity;
     public OrderImageService(Orders orders, OrderImages images, OrderImageValidator validator, TransactionOperations writes,
-            IdGenerator ids, Clock clock, OrderActivities activities, ApplicationEventPublisher events) {
-        this(orders, images, validator, writes, ids, clock, activities, events, null);
-    }
-    public OrderImageService(Orders orders, OrderImages images, OrderImageValidator validator, TransactionOperations writes,
             IdGenerator ids, Clock clock, OrderActivities activities, ApplicationEventPublisher events,
             org.xaspire.WuhouCake.identity.api.facade.IdentityFacade identity) {
         this.orders = orders; this.images = images; this.validator = validator; this.writes = writes; this.ids = ids; this.clock = clock;
@@ -55,6 +52,7 @@ public class OrderImageService {
         var fingerprint = fingerprint(itemId, checked.filename(), content);
         byte[] stored = checked.content() == null ? content : checked.content();
         return writes.execute(transaction -> {
+            if (!identity.lockCurrentEmployee().access().allows(ORDER_IMAGE_UPLOAD)) throw new OrderFailure("FORBIDDEN");
             if (!images.lockOrder(orderId)) throw new OrderFailure("ORDER_NOT_FOUND");
             orders.find(orderId).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND")).requireWritable();
             if (!images.activeItem(orderId, itemId)) throw new OrderFailure("ORDER_NOT_FOUND");

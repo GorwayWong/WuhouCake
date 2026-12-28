@@ -7,7 +7,10 @@ export interface EmployeeOption { accountId: string; employeeNumber: string; nic
 export interface EmployeeAccount extends Account { status: string; version: number; passwordChangeRequired: boolean; createdAt: string }
 export interface Customer { customerName: string | null; phone: string; memberPhone: string | null; buyerName: string | null }
 export interface Fulfillment { type: string; address: string | null; requestedReceiveDate: string; requestedReceiveAt?: string | null; plannedHandoffAt: string | null; plannedFinishAt: string | null }
-export interface Note { id: number; itemId: string | null; actorNameSnapshot: string; createdAt: string; content: string }
+export interface Note {
+  id: number; itemId: string | null; actorNameSnapshot: string; createdAt: string; content: string;
+  orderId?: string; details?: Record<string, unknown>;
+}
 export interface Activity extends Note { orderId: string; type: string; details: Record<string, unknown> }
 export interface OrderImage {
   imageId: string; orderId: string; itemId: string | null; contentType: string; filename: string; size: number;

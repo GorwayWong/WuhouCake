@@ -5,7 +5,7 @@ import { Images, Plus, Trash, X } from '@phosphor-icons/react';
 import { ApiError, errorText, uploadOrderImage, readQuery, writeRequest } from './api';
 import { time } from './dates';
 import { loadImagePreview, whenImageVisible } from './imagePreview';
-import { readQueuedUpload, replaceQueuedImage, UnreadableQueuedImage, editImageQueue, validateEditImages, commitEditImages, removeDraftImages, removeEditImage, imageQueue, imageQueueMetadata, localImageError, readDraftImage, removeQueuedImage, saveDraftImages, updateQueuedImage } from './draftImages';
+import { readQueuedUpload, replaceQueuedImage, UnreadableQueuedImage, editImageQueue, validateEditImages, commitEditImages, removeDraftImages, removeEditImage, imageQueue, imageQueueMetadata, localImageError, readDraftImage, removeQueuedImage, saveDraftImages, pauseDeniedUploads, updateQueuedImage } from './draftImages';
 import type { ImageScope, QueuedImage } from './draftImages';
 import { synchronize } from './realtime';
 import type { Detail, OrderImage } from './types';
@@ -187,11 +187,12 @@ export function OrderImages({ order, children, stacked, editingItemId, accountId
     const uploaded: OrderImage[] = [];
     let failed = false;
     const run = async () => {
-      for (const row of rows) {
+      for (const [index, row] of rows.entries()) {
         if (controller.signal.aborted) return;
         attempted.current.add(row.key);
         const existing = (await imageQueue(accountId, id)).find(image => image.key === row.key);
-        if (!existing) continue;
+        // 另一标签页可能在本页等待上传锁时暂停了该图片。
+        if (!existing || (existing.error && !retryingKey && !savingEdit)) continue;
         try {
           if (!order.items.some(item => item.itemId === existing.itemId)) throw new Error('对应商品已移除，请移除此待上传图片。');
           const image = await uploadOrderImage(id, await readQueuedUpload(existing), existing.itemId, controller.signal, existing.id);
@@ -204,6 +205,14 @@ export function OrderImages({ order, children, stacked, editingItemId, accountId
           const chooseAgain = unreadable || failure instanceof ApiError &&
             ['INVALID_IMAGE', 'UNSUPPORTED_IMAGE_FORMAT', 'IMAGE_TOO_LARGE', 'IMAGE_DIMENSIONS_EXCEEDED'].includes(failure.code);
           const message = unreadable || failure instanceof Error && failure.message.startsWith('对应商品') ? failure.message : errorText(failure);
+          if (failure instanceof ApiError && failure.status === 403) {
+            const remaining = rows.slice(index);
+            for (const image of remaining) attempted.current.add(image.key);
+            // 刷新权限可能立即卸载详情页，必须先提交整批状态。
+            try { await pauseDeniedUploads(remaining, message); }
+            finally { void client.invalidateQueries({ queryKey: ['me'], exact: true }); }
+            return;
+          }
           await updateQueuedImage(existing, message, chooseAgain);
         }
       }

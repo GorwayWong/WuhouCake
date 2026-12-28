@@ -40,6 +40,6 @@ public interface CustomerSubmissions {
     List<DuplicateMatch> duplicates(CustomerSubmission submission);
     void update(CustomerSubmission submission, CustomerSubmission.Review review, String status, UUID orderId, Instant now);
     void append(UUID submissionId, String type, UUID actorId, String actorName, Map<String, Object> details, Instant now);
-    List<Activity> activities(UUID submissionId);
+    List<Activity> activities(UUID submissionId, Long beforeId, int limit);
     void markOrder(UUID orderId, CustomerSubmission submission);
 }

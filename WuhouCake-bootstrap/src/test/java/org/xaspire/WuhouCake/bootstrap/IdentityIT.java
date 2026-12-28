@@ -411,6 +411,21 @@ class IdentityIT {
         assertTrue(lifetime > 604790 && lifetime <= 604800);
         assertFalse(login.body.toString().contains("refreshCredential"));
     }
+    @Test void staleTabPasswordChangeKeepsTheReplacementEmployeesRefreshCookie() throws Exception {
+        var browser = administrator();
+        var originalToken = browser.token;
+        var created = provision(browser, "0002", "STAFF");
+        browser.login("0002", created.at("/data/temporaryPassword").asText());
+        var current = browser.cookie("wuhoucake_refresh");
+        browser.token = originalToken;
+        browser.changePassword(PASSWORD, "New password for test!");
+        assertEquals(401, browser.request("GET", "/api/me", null).status);
+        assertEquals(current, browser.cookie("wuhoucake_refresh"));
+        var refreshed = browser.request("POST", "/api/auth/refresh", null);
+        assertEquals(200, refreshed.status);
+        browser.token = refreshed.body.at("/data/accessToken").asText();
+        assertEquals("0002", browser.request("GET", "/api/me", null).body.at("/data/employeeNumber").asText());
+    }
     @Test void staleTabLogoutCannotRevokeOrClearTheReplacementSession() throws Exception {
         Browser browser = administrator();
         String oldId = browser.cookie("wuhoucake_refresh").substring(0, 36);

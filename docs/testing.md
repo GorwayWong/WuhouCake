@@ -131,9 +131,13 @@ Spring MVC 会先写出初始化前缓存的事件，再绑定完成回调。订
 
 ## 浏览器回归
 
-`accessRevocation.browser.mjs` 覆盖换班退出、离线录单及付款、二维码重置响应丢失和导出无响应。测试用浏览器时钟推进超时，检查导航锁释放、旧码停止展示、重连不重复提交以及撤权后不保存文件。`exports.test.ts` 另用分块文件流验证连续慢传和主动取消。`incrementalCollaboration.browser.mjs` 检查制作提醒摘要、翻页和缩页恢复。
+`accessRevocation.browser.mjs` 覆盖换班退出、离线录单及付款、录单与付款及图片上传失权后的手动重试、二维码重置响应丢失和导出无响应。测试用浏览器时钟推进超时，检查导航锁释放、旧码停止展示、重连不重复提交以及撤权后不保存文件。`exports.test.ts` 另用分块文件流验证连续慢传和主动取消。`incrementalCollaboration.browser.mjs` 检查制作提醒摘要、翻页和缩页恢复。
 
-`IdentityIT` 用真实 Cookie 验证旧会话标识不能注销替换后的会话。`OrderIT.productionRemindersFollowFinishTimeAcrossPickupDays` 对照摘要和原明细，验证跨日取货、长规格和备注。`FileDownloadAdmissionTest` 覆盖订单、套餐及两种填单预览共享名额和断开归还。`test-resource-config.py` 核对 IP Compose 的可信代理和动态地址池。
+`accessRevocation.browser.mjs` 还覆盖 403 后权限补读前或补读中断网，以及同时撤销读取和上传权限时的整批图片暂停。`OrderIT` 核对入口鉴权与事务锁定权限不一致时的字段隐藏、报价拒绝和普通商品编辑。`CustomerSubmissionIT.confirmationWaitsForTheReviewWithoutHoldingTheCreditedEmployeeLock` 令核对保存和确认争用同一份填单，在确认等待期间用 `FOR UPDATE NOWAIT` 检查归属员工行未被确认事务占用。
+
+`productionCalendar.browser.mjs` 检查长备注只在展开时读取全文。`submissionDraftRecovery.browser.mjs` 检查填单历史翻页保留未保存的输入。`CustomerSubmissionIT` 对照新增核对记录前后的历史分页，验证已删除订单的来源读取权限。`OrderIT` 用 51 单覆盖前厅待处理优先分页，并核对备注预览、单条全文和跨订单读取拒绝。
+
+`IdentityIT` 用真实 Cookie 验证旧页面退出和改密都不会清除替换后的会话。`OrderIT.productionRemindersFollowFinishTimeAcrossPickupDays` 对照摘要和原明细，验证跨日取货、长规格和备注。`FileDownloadAdmissionTest` 覆盖订单、套餐及两种填单预览共享名额和断开归还。`test-resource-config.py` 核对 IP Compose 的可信代理和动态地址池。
 
 现有 Playwright 用例按需运行，覆盖表单交互、弹窗、布局、本机存储和多标签页等浏览器行为。API 使用合成响应，真实 HTTP 契约由后端集成测试验证。
 
@@ -144,6 +148,8 @@ Spring MVC 会先写出初始化前缓存的事件，再绑定完成回调。订
 ```sh
 node --test --test-name-pattern='首次登录|客户扫码响应丢失' \
   tests/firstLogin.browser.mjs tests/orderDraft.browser.mjs
+node --test tests/accessRevocation.browser.mjs tests/calendarCards.browser.mjs \
+  tests/productionCalendar.browser.mjs tests/submissionDraftRecovery.browser.mjs
 ```
 
 首次改密用例从录单深链接开始，验证首次登录的访问限制、当前密码错误后的重试，以及改密后使用新密码重新登录。扫码用例验证响应丢失后保留输入，并用原幂等键和原内容重试。部署环境的 HTTPS Cookie、反向代理、真实设备和外部模型可用性仍需在对应环境验收。

@@ -95,7 +95,7 @@ public class SecurityConfiguration {
             authorize.requestMatchers(GET, "/api/orders/workbench/cake-bases",
                     "/api/orders/workbench/production-summary", "/api/orders/workbench/production-orders",
                     "/api/orders/workbench/production-reminders", "/api/orders/workbench/production-reminder-orders").access(permissions(ORDER_READ));
-            authorize.requestMatchers(GET, "/api/orders/{id}/notes").access(permissions(ORDER_READ));
+            authorize.requestMatchers(GET, "/api/orders/{id}/notes", "/api/orders/{id}/notes/{noteId}").access(permissions(ORDER_READ));
             authorize.requestMatchers(GET, "/api/orders/{id}/customer-origin").access(permissions(ORDER_READ, ORDER_CUSTOMER_READ));
             authorize.requestMatchers(GET, "/api/orders/calendar/days", "/api/orders/workbench", "/api/orders/workbench/cards", "/api/orders/stream", "/api/orders/{id}",
                     "/api/orders/{id}/images", "/api/orders/{id}/images/{imageId}", "/api/orders/{id}/image-upload-receipts", "/api/orders/{id}/item-addition-receipts/{requestId}").access(permissions(ORDER_READ));
@@ -131,7 +131,7 @@ public class SecurityConfiguration {
             authorize.requestMatchers(GET, "/api/customer-submissions/entry").access(permissions(CUSTOMER_ENTRY_MANAGE));
             authorize.requestMatchers(GET, "/api/customer-submissions/pending-count").access(permissions(CUSTOMER_SUBMISSION_PROCESS));
             authorize.requestMatchers(POST, "/api/customer-submissions/entry").access(permissions(CUSTOMER_ENTRY_MANAGE));
-            authorize.requestMatchers(GET, "/api/customer-submissions", "/api/customer-submissions/{id}").access(permissions(CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ));
+            authorize.requestMatchers(GET, "/api/customer-submissions", "/api/customer-submissions/{id}", "/api/customer-submissions/{id}/activities").access(permissions(CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ));
             authorize.requestMatchers(GET, "/api/customer-submissions/{id}/items/{item}/images/{image}").access(permissions(CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ));
             authorize.requestMatchers(POST, "/api/customer-submissions/{id}/items/{item}/images/{image}").access(permissions(CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ, ORDER_IMAGE_UPLOAD));
             authorize.requestMatchers(PATCH, "/api/customer-submissions/{id}").access(permissions(CUSTOMER_SUBMISSION_PROCESS, ORDER_CUSTOMER_READ, ORDER_AMOUNT_READ));

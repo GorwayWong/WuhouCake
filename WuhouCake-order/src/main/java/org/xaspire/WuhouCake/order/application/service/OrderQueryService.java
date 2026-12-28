@@ -69,6 +69,8 @@ public class OrderQueryService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public OrderQueryViews.ProductionReminderOrders<OrderQueryViews.PendingOrder> productionReminderOrders(String group, int page) {
         var range = reminderRange(group, page);
+        if (range.total() > 0) requireWorkbenchBudget(queries.scheduledProductionBudget(
+                range.from(), range.to(), PRODUCTION_STATUSES, PRODUCTION_PAGE_SIZE, range.offset()));
         var rows = range.total() == 0 ? List.<OrderQueries.PendingOrder>of()
                 : queries.scheduledProduction(range.from(), range.to(), PRODUCTION_STATUSES, PRODUCTION_PAGE_SIZE, range.offset());
         return new OrderQueryViews.ProductionReminderOrders<>(range.date(), range.page(), range.total(), pendingViews(rows));
@@ -185,12 +187,15 @@ public class OrderQueryService {
             from = date.atStartOfDay(STORE_ZONE).toInstant();
             to = date.plusDays(1).atStartOfDay(STORE_ZONE).toInstant();
         } catch (DateTimeException failure) { throw invalid(); }
-        var budget = queries.workbenchBudget(date);
-        if (budget.orders() > 100 || budget.bytes() > 4 * 1024 * 1024) throw new OrderFailure("WORKBENCH_RESULT_TOO_LARGE");
+        requireWorkbenchBudget(queries.workbenchBudget(date));
         var metrics = includeMetrics ? queries.metrics(date, from, to) : null;
         return new OrderQueryViews.Workbench(date, metrics == null ? null
                 : new OrderQueryViews.Metrics(metrics.totalOrders(), metrics.createdOnDate(), metrics.deliveryDueOnDate()),
                 pendingViews(queries.pending(date)));
+    }
+
+    private static void requireWorkbenchBudget(OrderQueries.WorkbenchBudget budget) {
+        if (budget.orders() > 100 || budget.bytes() > 4 * 1024 * 1024) throw new OrderFailure("WORKBENCH_RESULT_TOO_LARGE");
     }
 
     private static final int CARD_PAGE_SIZE = 50;
@@ -231,7 +236,7 @@ public class OrderQueryService {
     private static String encodePosition(OrderQueries.CardFilter filter, OrderQueries.Card row) {
         var sortAt = "production".equals(filter.view()) ? row.plannedFinishAt() : row.pickupAt();
         var raw = cursorScope(filter) + "\n" + Objects.toString(sortAt, "") + "\n" + row.orderNo() + "\n" + row.orderId();
-        if (filter.view() != null) raw += "\n" + row.sortGroup();
+        raw += "\n" + row.sortGroup();
         return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -240,15 +245,15 @@ public class OrderQueryService {
         if (cursor.length() > 512) throw invalid();
         try {
             var fields = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split("\n", -1);
-            if (fields.length != (filter.view() == null ? 4 : 5) || !fields[0].equals(cursorScope(filter))
+            if (fields.length != 5 || !fields[0].equals(cursorScope(filter))
                     || fields[2].isBlank() || fields[2].length() > 32
                     || "delivery".equals(filter.view()) && !Set.of("0", "1").contains(fields[4])
-                    || "production".equals(filter.view()) && !Set.of("0", "1", "2", "3").contains(fields[4]))
+                    || !Set.of("0", "1", "2", "3").contains(fields[4]))
                 throw invalid();
             var sortAt = fields[1].isEmpty() ? null : Instant.parse(fields[1]);
             if (!"production".equals(filter.view()) && sortAt != null && !sortAt.atZone(STORE_ZONE).toLocalDate().equals(filter.date())) throw invalid();
             return new OrderQueries.CardPosition(sortAt, fields[2], UUID.fromString(fields[3]),
-                    filter.view() == null ? 0 : Integer.parseInt(fields[4]));
+                    Integer.parseInt(fields[4]));
         } catch (IllegalArgumentException | DateTimeException failure) { throw invalid(); }
     }
 

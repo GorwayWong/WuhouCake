@@ -13,6 +13,7 @@ import org.xaspire.WuhouCake.order.domain.port.CustomerSubmissions.*;
 import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.*;
 import org.springframework.transaction.annotation.*;
 import org.xaspire.WuhouCake.order.api.command.OrderCommands;
+import org.xaspire.WuhouCake.order.api.dto.OrderViews;
 import org.xaspire.WuhouCake.order.domain.port.OrderCreations;
 import org.xaspire.WuhouCake.order.domain.port.OrderPackages;
 import org.xaspire.WuhouCake.shared.json.JsonCodec;
@@ -51,11 +52,13 @@ public class OrderCreationService {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public UUID create(OrderCommands.Create command, OrderCommands.Operator operator, UUID requestId, String reviewToken) {
+    public OrderViews.Detail create(OrderCommands.Create command, OrderCommands.Operator operator, UUID requestId, String reviewToken) {
         String requestFingerprint = fingerprint(command, json);
+        var access = identity.lockCurrentEmployee().access();
+        OrderWriteAccess.requireCreation(command, access);
         if (requestId != null) {
             var existing = creations.claim(operator.accountId(), requestId, requestFingerprint);
-            if (existing.isPresent()) return existing.get();
+            if (existing.isPresent()) return orders.creationReceipt(existing.get(), access);
         }
         var imports = command.packageImportIds();
         if (imports != null && !imports.isEmpty() && packages.countImports(operator.accountId(), imports) != imports.size())
@@ -66,7 +69,6 @@ public class OrderCreationService {
                 throw new OrderFailure("VALIDATION_FAILED");
         }
         var created = orders.createManual(command, operator, group -> {
-            var access = identity.lockCurrentEmployee().access();
             if (command.packageImages() != null && !command.packageImages().isEmpty()
                     && !(access.allows(ORDER_IMAGE_UPLOAD) && access.allows(ORDER_READ)))
                 throw new OrderFailure("FORBIDDEN");
@@ -77,7 +79,7 @@ public class OrderCreationService {
         if (command.packageImages() != null && !command.packageImages().isEmpty())
             images.copyForNewOrder(created, command.packageImages(), operator);
         if (requestId != null) creations.complete(operator.accountId(), requestId, created.orderId());
-        return created.orderId();
+        return OrderViewAccess.detail(created, access);
     }
 
     private List<String> requireDuplicateReview(DuplicateGroup group, UUID actor, UUID requestId, String fingerprint, String token) {

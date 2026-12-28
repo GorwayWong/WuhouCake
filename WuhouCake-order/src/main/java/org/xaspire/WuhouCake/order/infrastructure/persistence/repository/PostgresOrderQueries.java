@@ -70,6 +70,10 @@ public final class PostgresOrderQueries implements OrderQueries {
     @Override public long countScheduledProduction(Instant from, Instant to, Set<String> stages) {
         return mapper.countScheduledProduction(from, to, stages);
     }
+    @Override public WorkbenchBudget scheduledProductionBudget(Instant from, Instant to, Set<String> stages, int limit, long offset) {
+        var row = mapper.scheduledProductionBudget(from, to, stages, limit, offset);
+        return new WorkbenchBudget(row.orders(), row.bytes());
+    }
     @Override public List<PendingOrder> scheduledProduction(Instant from, Instant to, Set<String> stages, int limit, long offset) {
         return mapper.scheduledProduction(from, to, stages, limit, offset).stream().map(PostgresOrderQueries::pendingOrder).toList();
     }

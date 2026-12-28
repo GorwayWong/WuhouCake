@@ -11,12 +11,11 @@ import org.xaspire.WuhouCake.order.domain.port.OrderManagementQueries.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PoiOrderReportFilesTest {
-    private static final Filter FILTER = new Filter(LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 11),
-            null, null, null, null, null, false, false, null, null);
+    private static final Filter FILTER = Filter.forPeriod(LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 11), null);
 
     @Test void detailsUseEachOrdersHandoffMethodAndTheFilterCoversBothMethods() throws Exception {
         for (var state : List.of("WAITING_DELIVERY", "COMPLETED")) {
-            var filter = new Filter(FILTER.from(), FILTER.to(), state, null, null, null, null, false, false, null, null);
+            var filter = Filter.forPeriod(FILTER.from(), FILTER.to(), state);
             var rows = List.of("PICKUP", "DELIVERY").stream()
                     .map(type -> new Row(type, type, FILTER.from(), state, "UNPAID", type, null, null, null,
                             null, null, null, 1, 1, "蛋糕", "[]", null, "", null)).toList();

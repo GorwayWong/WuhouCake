@@ -9,7 +9,7 @@ import { Select } from './Select';
 import { SubmissionFields } from './SubmissionFields';
 import { SubmissionImageTile, useSubmissionImagePending } from './SubmissionItemImages';
 import { draftFromSubmission, submissionRequest, overdueSubmissionDate, searchSubmissionView, submissionListQuery } from './customerSubmission';
-import type { EntryLink, SubmissionContent, SubmissionDetail, SubmissionDuplicate, SubmissionOrigin, SubmissionReview, SubmissionListView, SubmissionDraft } from './customerSubmission';
+import type { EntryLink, SubmissionContent, SubmissionDetail, SubmissionActivityPage, SubmissionDuplicate, SubmissionOrigin, SubmissionReview, SubmissionListView, SubmissionDraft } from './customerSubmission';
 import { brandedQr } from './brandedQr';
 import { exactYuan } from './money';
 import type { Account, Page } from './types';
@@ -44,13 +44,40 @@ function OriginalSubmissionImages({ submission }: { submission: SubmissionDetail
 }
 
 export function SubmissionHistory({ data }: { data: SubmissionDetail }) {
+  return <HistoryPages key={`${data.submission.id}:${data.submission.version}`} data={data} />;
+}
+
+function HistoryPages({ data }: { data: SubmissionDetail }) {
+  const client = useQueryClient();
+  const [cursors, setCursors] = useState<string[]>([]);
+  const beforeId = cursors.at(-1);
+  const id = data.submission.id;
+  const older = useQuery({
+    queryKey: ['customer-submission', id, 'activities', beforeId], enabled: Boolean(beforeId), gcTime: 0,
+    queryFn: ({ signal }) => readQuery<SubmissionActivityPage>(`/customer-submissions/${id}/activities?beforeId=${beforeId}`, signal),
+  });
+  useEffect(() => {
+    if (older.error instanceof ApiError && [403, 404].includes(older.error.status))
+      void client.invalidateQueries({ queryKey: ['customer-submission', id], exact: true });
+  }, [older.error, client, id]);
+  const page = beforeId ? older.isError ? undefined : older.data : data;
+  const next = page?.nextBeforeId;
   const names: Record<string, string> = { SUBMITTED: '用户填写', REVIEWED: '员工核对', CONFIRMED: '确认接单', DELETED: '移出待确认列表' };
-  return <section className="panel"><h2>填写与处理记录</h2><ol className="activity-feed">{data.activities.map(activity => <li key={activity.id}><span className="activity-dot" /><div>
+  return <section className="panel"><h2>填写与处理记录</h2>
+    {beforeId && <ErrorNotice error={older.error} retry={() => void older.refetch()} />}
+    {beforeId && older.isPending && <Loading />}
+    <ol className="activity-feed">{page?.activities.map(activity => <li key={activity.id}><span className="activity-dot" /><div>
     <div className="note-meta"><strong>{activity.actorName}</strong><span>{names[activity.type] || activity.type}</span><time>{time(activity.createdAt, true)}</time></div>
     {activity.type === 'CONFIRMED' && <p>业绩归属员工：{String(activity.details.creditedEmployeeName || '已记录')}</p>}
     {activity.type === 'CONFIRMED' && Boolean(activity.details.duplicateReview) && <details><summary>已核实为独立订单</summary><DuplicateRecords historical records={(activity.details.duplicateReview as { records: SubmissionDuplicate[] }).records} /></details>}
     {activity.type === 'REVIEWED' && <details><summary>查看更正前后内容</summary><div className="submission-log"><h3>更正前</h3><ReviewSummary value={activity.details.before} /><h3>更正后</h3><ReviewSummary value={activity.details.after} /></div></details>}
-  </div></li>)}</ol></section>;
+  </div></li>)}</ol>
+    {(beforeId || next) && <div className="actions">
+      <button type="button" className="secondary" disabled={!beforeId} onClick={() => setCursors(cursors.slice(0, -1))}>上一页</button>
+      <span aria-live="polite">第 {cursors.length + 1} 页</span>
+      <button type="button" className="secondary" disabled={!next} onClick={() => next && setCursors([...cursors, next])}>下一页</button>
+    </div>}
+  </section>;
 }
 function ReviewSummary({ value }: { value: unknown }) {
   const review = value as (Partial<SubmissionReview> & { creditedEmployeeName?: string }) | null;

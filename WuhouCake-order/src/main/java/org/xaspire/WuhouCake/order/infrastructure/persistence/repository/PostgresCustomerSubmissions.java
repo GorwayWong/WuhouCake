@@ -82,8 +82,8 @@ public final class PostgresCustomerSubmissions implements CustomerSubmissions {
     @Override public void append(UUID id, String type, UUID actorId, String actorName, Map<String, Object> details, Instant now) {
         mapper.append(id.toString(), type, actorId == null ? "CUSTOMER" : "EMPLOYEE", string(actorId), actorName, json.write(details), now);
     }
-    @Override public List<Activity> activities(UUID id) {
-        return mapper.activities(id.toString()).stream().map(row -> new Activity(row.id(), row.type(), row.actorType(), uuid(row.actorId()), row.actorName(),
+    @Override public List<Activity> activities(UUID id, Long beforeId, int limit) {
+        return mapper.activities(id.toString(), beforeId, limit).stream().map(row -> new Activity(row.id(), row.type(), row.actorType(), uuid(row.actorId()), row.actorName(),
                 object(row.details()), row.createdAt())).toList();
     }
     @Override public void markOrder(UUID orderId, CustomerSubmission submission) { mapper.markOrder(orderId.toString(), submission.id().toString()); }

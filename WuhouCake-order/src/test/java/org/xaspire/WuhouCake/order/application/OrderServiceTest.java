@@ -35,7 +35,20 @@ class OrderServiceTest {
         var account = mock(IdentityFacade.AccountView.class);
         when(account.access()).thenReturn(EmployeeAccess.of(java.util.EnumSet.allOf(EmployeeAccess.Permission.class)));
         when(identity.me()).thenReturn(account);
+        when(identity.lockCurrentEmployee()).thenReturn(account);
         when(orders.lock(any())).thenAnswer(invocation -> orders.find(invocation.getArgument(0)));
+    }
+
+    @Test void paymentRechecksLockedPermissionsBeforeChangingTheOrder() {
+        var order = order();
+        when(orders.find(order.id())).thenReturn(Optional.of(order));
+        var locked = mock(IdentityFacade.AccountView.class);
+        when(locked.access()).thenReturn(EmployeeAccess.of(Set.of(EmployeeAccess.Permission.ORDER_AMOUNT_READ)));
+        when(identity.lockCurrentEmployee()).thenReturn(locked);
+        assertEquals("FORBIDDEN", assertThrows(OrderFailure.class, () -> service.changePaymentStatus(
+                order.id(), new OrderCommands.PaymentStatus(0, "PAID"), operator)).code());
+        verify(orders, never()).changePaymentStatus(any(), anyLong());
+        verifyNoInteractions(activities, events);
     }
 
     @Test void identicalPaymentChecksDatabaseVersionWithoutWriting() {
@@ -258,7 +271,7 @@ class OrderServiceTest {
     @Test void cancellationRecordsTrimmedReasonAndPreservesPaymentStageAndNotes() {
         var order = loaded(10000L); order.changePaymentStatus("PAID", NOW); order.applyProductionAction("COMPLETE_BASE", NOW); order.applyProductionAction("COMPLETE_LAYER", NOW);
         var itemId = order.activeItems().getFirst().itemId(); var items = order.activeItems();
-        when(activities.recentItemNotes(order.id())).thenReturn(List.of(OrderActivity.append(order.id(), itemId, "NOTE", "已有备注", Map.of(),
+        when(activities.recentItemNotePreviews(order.id())).thenReturn(List.of(OrderActivity.append(order.id(), itemId, "NOTE", "已有备注", Map.of(),
                 new Actor(operator.accountId(), operator.nickname()), NOW)));
         var result = service.cancel(order.id(), new OrderCommands.Cancel(3, " 客户确认取消 "), operator);
         assertEquals("CANCELLED", result.status()); assertEquals("PAID", result.paymentStatus()); assertNull(result.currentStageCode());

@@ -23,6 +23,9 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -73,6 +76,7 @@ class OrderExportIT {
     @Autowired JdbcTemplate jdbc;
     @Autowired StringRedisTemplate redis;
     @Autowired IdentityService identity;
+    @Autowired JwtDecoder tokenDecoder;
     @Autowired Changes changes;
     @Autowired ExportSnapshotMeasurements measurements;
     @Autowired javax.sql.DataSource source;
@@ -512,7 +516,7 @@ class OrderExportIT {
         var id = UUID.fromString(order.path("orderId").asText());
         var first = UUID.fromString(order.at("/items/0/itemId").asText());
         var second = UUID.fromString(order.at("/items/1/itemId").asText());
-        var author = new org.xaspire.WuhouCake.order.api.command.OrderCommands.Operator(UUID.fromString(staff.accountId), "Fixture");
+        var jwt = tokenDecoder.decode(staff.token);
         var png = picture("png");
         int mib = 1024 * 1024;
         seedImages(id.toString(), first.toString(), staff.accountId, 5 * mib, 6, true);
@@ -533,8 +537,8 @@ class OrderExportIT {
                         catch (InterruptedException failure) { Thread.currentThread().interrupt(); throw new AssertionError(failure); }
                     }));
             assertTrue(held.await(5, TimeUnit.SECONDS));
-            var a = executor.submit(() -> uploadResult(id, first, author, png));
-            var b = executor.submit(() -> uploadResult(id, second, author, png));
+            var a = executor.submit(() -> uploadResult(id, first, jwt, png));
+            var b = executor.submit(() -> uploadResult(id, second, jwt, png));
             try { assertTrue(arriving.await(5, TimeUnit.SECONDS)); }
             finally { release.countDown(); }
             lock.get(5, TimeUnit.SECONDS);
@@ -546,13 +550,19 @@ class OrderExportIT {
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE type='IMAGE_ADDED'", Integer.class));
     }
 
-    private String uploadResult(UUID order, UUID item, org.xaspire.WuhouCake.order.api.command.OrderCommands.Operator author, byte[] png) {
+    private String uploadResult(UUID order, UUID item, org.springframework.security.oauth2.jwt.Jwt jwt, byte[] png) {
+        var account = identity.authenticate(UUID.fromString(jwt.getSubject()), UUID.fromString(jwt.getClaimAsString("sid")),
+                ((Number) jwt.getClaim("ver")).longValue());
+        var authentication = new JwtAuthenticationToken(jwt, List.of());
+        authentication.setDetails(account);
+        SecurityContextHolder.getContext().setAuthentication(authentication);
         try {
+            var author = new org.xaspire.WuhouCake.order.api.command.OrderCommands.Operator(account.accountId(), account.nickname());
             uploads.upload(order, item, png, "race.png", author, UUID.randomUUID());
             return "STORED";
         } catch (org.xaspire.WuhouCake.order.domain.model.valobj.OrderFailure failure) {
             return failure.code();
-        }
+        } finally { SecurityContextHolder.clearContext(); }
     }
 
     private void seedImages(String order, String item, String author, int bytes, int count, boolean removed) {

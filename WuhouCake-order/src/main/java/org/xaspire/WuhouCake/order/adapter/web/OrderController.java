@@ -22,9 +22,7 @@ import org.xaspire.WuhouCake.order.application.service.OrderViewAccess;
 import org.xaspire.WuhouCake.shared.response.*;
 
 import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_AMOUNT_READ;
-import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_EDIT;
-import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_ITEM_EDIT;
-import static org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_PAYMENT_UPDATE;
+import static org.xaspire.WuhouCake.order.application.service.OrderWriteAccess.*;
 
 @RestController
 @RequestMapping("/api/orders")
@@ -47,7 +45,6 @@ public class OrderController {
     }
 
     private static final Set<String> ORDER_PRICES = Set.of("totalAmountCents", "originalAmountCents", "memberAmountCents");
-    private static final Set<String> ITEM_PRICES = Set.of("unitPriceCents", "memberPriceCents", "referenceUnitPriceCents", "referenceMemberPriceCents");
 
     private final OrderService orders;
     private final OrderCreationService creations;
@@ -67,16 +64,10 @@ public class OrderController {
                     .body(ApiResponse.failure("ORDER_CREATE_CLIENT_UPDATE_REQUIRED", "录单页面需要更新，请刷新后继续核对原单"));
         }
         var account = (IdentityFacade.AccountView) authentication.getDetails();
-        boolean recordsPayment = command.paymentMethods() != null && !command.paymentMethods().isEmpty() || command.paymentMethod() != null && !"UNPAID".equals(command.paymentMethod());
-        requireAmountAccess(authentication, recordsPayment || command.totalAmountCents() != null
-                || command.originalAmountCents() != null || command.memberAmountCents() != null
-                || command.items().stream().anyMatch(OrderController::hasItemPrice));
-        if (recordsPayment && !account.access().allows(ORDER_PAYMENT_UPDATE)) {
-            throw new AccessDeniedException("ORDER_PAYMENT_UPDATE required");
-        }
+        requireCreation(command, account.access());
         try {
             return ResponseEntity.status(HttpStatus.CREATED)
-                    .body(visible(orders.detail(creations.create(command, operator(authentication), requestId, duplicateCheckToken)), authentication));
+                    .body(visible(creations.create(command, operator(authentication), requestId, duplicateCheckToken), authentication));
         } catch (PackageImageChanged failure) {
             return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore())
                     .body(new ApiResponse<>(false, java.util.Map.of("itemId", failure.itemId), "PACKAGE_IMAGE_CHANGED", failure.getMessage()));
@@ -90,7 +81,7 @@ public class OrderController {
 
     @PatchMapping("/{id}")
     public ApiResponse<OrderViews.Detail> revise(@PathVariable UUID id, @Valid @RequestBody OrderCommands.Revise command, Authentication authentication) {
-        requireItemPriceAccess(authentication, command.changes().keySet().stream().anyMatch(ITEM_PRICES::contains));
+        requireItemPriceAccess(((IdentityFacade.AccountView) authentication.getDetails()).access(), command.changes().keySet());
         return visible(orders.revise(id, command, operator(authentication)), authentication);
     }
     @PostMapping("/{id}/notes") @ResponseStatus(HttpStatus.CREATED)
@@ -141,6 +132,10 @@ public class OrderController {
             @Valid @RequestBody OrderCommands.SimpleItemCompletion command, Authentication authentication) {
         return visible(orders.completeSimpleItem(id, itemId, command, operator(authentication)), authentication);
     }
+    @GetMapping("/{id}/notes/{noteId}")
+    public ApiResponse<OrderViews.Activity> note(@PathVariable UUID id, @PathVariable long noteId) {
+        return ApiResponse.success(orders.noteById(id, noteId));
+    }
     @GetMapping("/{id}/notes")
     public ApiResponse<Page<OrderViews.Activity>> notes(@PathVariable UUID id,
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
@@ -168,19 +163,6 @@ public class OrderController {
         return visible(orders.restore(id, command, operator(authentication)), authentication);
     }
 
-    private static boolean hasItemPrice(OrderCommands.Item item) {
-        return item.unitPriceCents() != null || item.memberPriceCents() != null
-                || item.referenceUnitPriceCents() != null || item.referenceMemberPriceCents() != null;
-    }
-
-    private static void requireItemPriceAccess(Authentication authentication, boolean writesPrice) {
-        if (!writesPrice) return;
-        requireAmountAccess(authentication, true);
-        var access = ((IdentityFacade.AccountView) authentication.getDetails()).access();
-        if (!access.allows(ORDER_EDIT) && !access.allows(ORDER_ITEM_EDIT))
-            throw new AccessDeniedException("Item price editing requires item edit permission");
-    }
-
     private static void requireAmountAccess(Authentication authentication, boolean writesAmount) {
         var account = (IdentityFacade.AccountView) authentication.getDetails();
         if (writesAmount && !account.access().allows(ORDER_AMOUNT_READ)) {
@@ -188,6 +170,7 @@ public class OrderController {
         }
     }
 
+    // 写响应在事务内已按锁定的岗位权限裁剪。这里再以请求入口权限为上限，避免在途提权扩大可见范围。
     private static ApiResponse<OrderViews.Detail> visible(OrderViews.Detail detail, Authentication authentication) {
         var account = (IdentityFacade.AccountView) authentication.getDetails();
         return ApiResponse.success(OrderViewAccess.detail(detail, account.access()));

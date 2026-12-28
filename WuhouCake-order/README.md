@@ -31,6 +31,7 @@ JSON 使用 ApiResponse。创建订单、追加商品、备注和图片返回 20
 | POST /api/orders/{id}/fulfillment-actions | expectedVersion + action |
 | POST /api/orders/{id}/cancel | expectedVersion + reason |
 | POST /api/orders/{id}/restart | expectedVersion，仅已取消订单；须同时具有 ORDER_CANCEL 与 ORDER_PRODUCTION_UPDATE |
+| GET /api/orders/{id}/notes/{noteId} | 按订单 ID 和备注 ID 读取一条 NOTE 原文，沿用订单与已删除读取权限 |
 | POST /api/orders/{id}/notes | content、可选 itemId，空 itemId 为整单备注 |
 | GET /api/orders/{id}/activities | 可选 itemId/type，page 从 1 起、size 默认 20/最大 100 |
 | GET /api/orders/calendar/days | from/to，按取货日汇总 [from,to)，最多 42 天；每日返回总单数、未完成数、首单 ID、首件商品名及按权限显示的手机号后四位 |
@@ -142,7 +143,7 @@ V18 为 V17 的增量迁移，保留既有商品和创建时间并初始化版�
 
 升级由 Flyway V25 执行。旧待制作和未确认夹层的制作中单转为出胚，旧已夹层转为抹面，旧已抹面和其他已确认转为装饰。旧待自提及配送中转为待配送。保留交接方式、原有勾选、付款、版本及审计记录。部署时暂停写入并备份数据库，迁移前后按状态核对数量，前后端同批切换并刷新已打开页面，再恢复写入。
 
-活动包含服务端操作者和昵称快照、时间、动作及适用的 before/after；按 createdAt/id 倒序分页。各商品最近三条 NOTE 只属于该商品，整单备注不混入。历史导出活动继续可读，不再新增。
+活动包含服务端操作者和昵称快照、时间、动作及适用的 before/after；按 createdAt/id 倒序分页。各商品最近三条 NOTE 只属于该商品，整单备注不混入。详情及写响应中的商品备注超过 1024 字符时只返回前 1024 字符与省略号，`details.contentTruncated=true`。备注接口和导出仍保留全文。历史导出活动继续可读，不再新增。
 
 ## 查询与 SSE
 
@@ -150,7 +151,7 @@ V18 为 V17 的增量迁移，保留既有商品和创建时间并初始化版�
 
 `GET /api/orders/workbench` 的 `includeMetrics` 默认 `true`，继续返回上述统计；显式传 `false` 时 `metrics` 为 `null`，只读取当天订单、商品及备注，不计算全局统计。页面统计使用当天全部有效订单。
 
-工作台使用 `GET /api/orders/workbench/cards`，必填 `date`，可提供 `status`、`fulfillmentType`（`DELIVERY` 或 `PICKUP`）、`paymentStatus`、`view`、`cursor`、`focusOrderId`。省略 `view` 时按取货时间分页。`view=production` 按取货日选单，先列待处理订单，再列已交接、未知状态和已取消订单。各组按出品时间、订单号、ID 分页，出品待定排在组末。`view=delivery` 按配送时间分页，已送达排在最后。付款筛选需要金额权限。返回最多 50 张卡片、`nextCursor`、筛选后的总数和分组计数、当日运营统计及符合筛选的可选定位卡片。游标仅用于相同日期、视图和筛选。卡片中的超长规格和备注提示查看订单详情。原完整接口单日超过 100 单或约 4 MiB 的读取预算时返回 `413 WORKBENCH_RESULT_TOO_LARGE`。
+工作台使用 `GET /api/orders/workbench/cards`，必填 `date`，可提供 `status`、`fulfillmentType`（`DELIVERY` 或 `PICKUP`）、`paymentStatus`、`view`、`cursor`、`focusOrderId`。省略 `view` 时依次按待处理、已交接、未知状态和已取消分组，组内按取货时间、订单号、ID 分页，时刻待定排在组末。游标包含状态分组，更新前已打开的页面如翻页失败请刷新。`view=production` 按取货日选单，先列待处理订单，再列已交接、未知状态和已取消订单。各组按出品时间、订单号、ID 分页，出品待定排在组末。`view=delivery` 按配送时间分页，已送达排在最后。付款筛选需要金额权限。返回最多 50 张卡片、`nextCursor`、筛选后的总数和分组计数、当日运营统计及符合筛选的可选定位卡片。游标仅用于相同日期、视图和筛选。卡片中的超长规格和备注提示查看订单详情。原完整接口单日超过 100 单或约 4 MiB 的读取预算时返回 `413 WORKBENCH_RESULT_TOO_LARGE`。
 
 正式订单新增和修改的地址限制为 2,000 个字符，规范化商品规格最多每件 128 KiB、有效商品合计 1 MiB。历史超限记录可读取、修改其他字段或缩短已有超限字段。
 

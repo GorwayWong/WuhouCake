@@ -27,12 +27,18 @@ public interface OrderActivityMapper {
     @Select("SELECT " + COLUMNS + " FROM cake_order_activity WHERE order_id=CAST(#{orderId} AS uuid)"
             + " AND actor_id=CAST(#{actorId} AS uuid) AND note_request_id=CAST(#{requestId} AS uuid)")
     Row findNote(@Param("orderId") String orderId, @Param("actorId") String actorId, @Param("requestId") String requestId);
-    @Select("SELECT " + COLUMNS + " FROM (SELECT *, row_number() OVER (PARTITION BY item_id ORDER BY created_at DESC, id DESC) AS note_rank"
+    @Select("SELECT " + COLUMNS + " FROM cake_order_activity WHERE order_id=CAST(#{orderId} AS uuid) AND type='NOTE' AND id=#{noteId}")
+    Row findNoteById(@Param("orderId") String orderId, @Param("noteId") long noteId);
+    @Select("SELECT id,order_id::text,item_id::text,type,"
+            + " CASE WHEN #{preview} AND char_length(content)>1024 THEN left(content,1024)||'…' ELSE content END AS content,"
+            + " CASE WHEN #{preview} AND char_length(content)>1024 THEN jsonb_build_object('contentTruncated',true) ELSE details END::text AS details,"
+            + " actor_id::text,actor_name_snapshot,created_at,note_request_id::text"
+            + " FROM (SELECT *, row_number() OVER (PARTITION BY item_id ORDER BY created_at DESC, id DESC) AS note_rank"
             + " FROM cake_order_activity activity WHERE order_id=CAST(#{orderId} AS uuid) AND type='NOTE'"
             + " AND EXISTS (SELECT 1 FROM cake_order_item item"
             + " WHERE item.id=activity.item_id AND item.order_id=activity.order_id AND NOT item.is_removed)) AS notes"
             + " WHERE note_rank <= 3 ORDER BY created_at DESC, id DESC")
-    List<Row> recentItemNotes(String orderId);
+    List<Row> recentItemNotes(@Param("orderId") String orderId, @Param("preview") boolean preview);
     @Select("SELECT " + COLUMNS + " FROM cake_order_activity WHERE order_id=CAST(#{orderId} AS uuid) AND item_id IS NULL"
             + " AND type='NOTE' ORDER BY created_at DESC, id DESC")
     List<Row> orderNotes(String orderId);

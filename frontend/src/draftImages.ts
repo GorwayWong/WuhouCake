@@ -217,6 +217,22 @@ export async function imageQueue(accountId: string, orderId: string): Promise<St
 export async function imageQueueMetadata(accountId: string, orderId: string): Promise<QueuedImage[]> {
   return (await imageQueue(accountId, orderId)).map(({ file: _file, ...metadata }) => metadata);
 }
+/** 在同一事务中暂停本批剩余上传，保留其他标签页已移除、已替换或已标记的记录。 */
+export async function pauseDeniedUploads(rows: QueuedImage[], message: string) {
+  await write(['files'], tx => {
+    const store = tx.objectStore('files');
+    rows.forEach((row, index) => {
+      const request = store.get(row.key);
+      request.onsuccess = () => {
+        const stored: StoredImage | undefined = request.result;
+        if (!stored || stored.accountId !== row.accountId || stored.orderId !== row.orderId
+            || stored.id !== row.id || stored.error && index > 0) return;
+        store.put({ ...stored, error: index === 0 ? message : '上传权限已变更，请恢复权限后重试。' });
+      };
+    });
+  });
+}
+
 export async function updateQueuedImage(image: StoredImage, error?: string, needsNewFile = false) {
   await write(['files'], tx => {
     const store = tx.objectStore('files');

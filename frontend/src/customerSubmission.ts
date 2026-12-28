@@ -29,7 +29,8 @@ export interface SubmissionDuplicate {
   totalAmountCents: number | null; handledBy: string; createdAt: string; requiresAcknowledgement: boolean;
   fulfillmentType?: 'DELIVERY' | 'PICKUP' | null;
 }
-export interface SubmissionDetail { submission: Submission; duplicates: SubmissionDuplicate[]; duplicateCheckToken: string | null; activities: SubmissionActivity[] }
+export interface SubmissionActivityPage { activities: SubmissionActivity[]; nextBeforeId?: string | null }
+export interface SubmissionDetail extends SubmissionActivityPage { submission: Submission; duplicates: SubmissionDuplicate[]; duplicateCheckToken: string | null }
 export interface EntryLink { ownerId: string; ownerName: string; url: string; enabled: boolean; ownerEligible: boolean }
 export interface SubmissionOrigin { submissionId: string; entryOwnerName: string; submittedAt: string; requestedReceiveAt: string }
 export type SubmissionItemDraft = ItemDraft & { imageIds?: string[] | null };

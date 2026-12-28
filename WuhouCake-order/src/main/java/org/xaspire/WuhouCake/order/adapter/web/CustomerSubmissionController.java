@@ -21,6 +21,10 @@ public class CustomerSubmissionController {
         return ApiResponse.success("summary".equals(view) ? service.searchSummary(mine, status, keyword, page, size)
                 : service.search(mine, status, keyword, page, size));
     }
+    @GetMapping("/{id}/activities")
+    public ApiResponse<SubmissionViews.ActivityPage> history(@PathVariable UUID id, @RequestParam long beforeId) {
+        return ApiResponse.success(service.history(id, beforeId));
+    }
     @GetMapping("/{id}") public ApiResponse<SubmissionViews.Detail> detail(@PathVariable UUID id) { return ApiResponse.success(service.detail(id)); }
     @PostMapping(value = "/{id}/items/{item}/images/{image}", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<UUID> uploadImage(@PathVariable UUID id, @PathVariable UUID item, @PathVariable UUID image,

@@ -34,6 +34,7 @@ class CustomerSubmissionServiceTest {
                         org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_CUSTOMER_READ,
                         org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_AMOUNT_READ,
                         org.xaspire.WuhouCake.identity.api.facade.EmployeeAccess.Permission.ORDER_CREATE))));
+        when(identity.lockCurrentEmployee()).thenAnswer(invocation -> identity.me());
         var content = new CustomerSubmission.Content("13800000000", null, "PICKUP", null, NOW,
                 List.of(new CustomerSubmission.Product("蛋糕", "CAKE", 1, Map.of("size", "8"))));
         var submission = new CustomerSubmission(id, UUID.randomUUID(), owner, "客服", 1, "PENDING", content,

@@ -12,30 +12,16 @@ public interface OrderManagementQueries {
     List<ReviewRow> review(String issue, long offset);
     record Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
             String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName, String orderingMethod, String paymentMethod, boolean hasWorkNotes) {
-        public Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
-            String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName, String orderingMethod, String paymentMethod) {
-            this(from, to, status, paymentStatus, fulfillmentType, size, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, allUnpaid, deleted, productName, orderingMethod, paymentMethod, false);
+        public static Filter forPeriod(LocalDate from, LocalDate to, String status) {
+            return new Filter(from, to, status, null, null, null, null, false, false, null, null,
+                    false, false, null, null, null, false);
         }
-        public Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
-            String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName, String orderingMethod) {
-            this(from, to, status, paymentStatus, fulfillmentType, size, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, allUnpaid, deleted, productName, orderingMethod, null);
+
+        public static Filter historicalUnpaid() {
+            return new Filter(null, null, null, null, null, null, null, false, false, null, null,
+                    true, false, null, null, null, false);
         }
-        public Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
-                String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted, String productName) {
-            this(from, to, status, paymentStatus, fulfillmentType, size, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, allUnpaid, deleted, productName, null);
-        }
-        public Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
-                String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid, boolean deleted) {
-            this(from, to, status, paymentStatus, fulfillmentType, size, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, allUnpaid, deleted, null);
-        }
-        public Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
-                String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis, boolean allUnpaid) {
-            this(from, to, status, paymentStatus, fulfillmentType, size, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, allUnpaid, false);
-        }
-        public Filter(LocalDate from, LocalDate to, String status, String paymentStatus, String fulfillmentType,
-                String size, UUID creditedEmployeeId, boolean unassigned, boolean includeCancelled, String keyword, String dateBasis) {
-            this(from, to, status, paymentStatus, fulfillmentType, size, creditedEmployeeId, unassigned, includeCancelled, keyword, dateBasis, false);
-        }
+
         public Filter {
             if (deleted) {
                 allUnpaid = false; includeCancelled = true;

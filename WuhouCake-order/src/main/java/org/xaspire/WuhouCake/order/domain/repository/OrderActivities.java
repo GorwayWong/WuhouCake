@@ -10,6 +10,8 @@ public interface OrderActivities {
     void appendItemAddition(OrderActivity activity, UUID requestId, String fingerprint);
     String itemAdditionFingerprint(UUID orderId, UUID actorId, UUID requestId);
     OrderActivity findNote(UUID orderId, UUID actorId, UUID requestId);
+    OrderActivity findNoteById(UUID orderId, long noteId);
+    List<OrderActivity> recentItemNotePreviews(UUID orderId);
     List<OrderActivity> recentItemNotes(UUID orderId);
     List<OrderActivity> recentItemNotesForOrders(List<UUID> ids);
     List<OrderActivity> search(UUID orderId, UUID itemId, String type, int size, long offset);

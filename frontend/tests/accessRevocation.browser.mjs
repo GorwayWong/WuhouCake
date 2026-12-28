@@ -996,3 +996,173 @@ test('报表只在下载仍获授权时保存迟到的文件', async t => {
     });
   }
 });
+
+test('录单写入前撤权，恢复后仅由本人手动重试同一请求', async t => {
+  const { context, page, model, complete, errors } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  await complete();
+  const keys = [];
+  await context.route('**/api/orders', route => {
+    keys.push(route.request().headers()['idempotency-key']);
+    if (keys.length > 1) return route.fallback();
+    model.permissions = model.permissions.filter(value => value !== 'ORDER_CREATE');
+    return fail(route, 403, 'FORBIDDEN');
+  });
+  await page.getByRole('button', { name: '创建订单', exact: true }).click();
+  await page.getByText('当前岗位不显示接单信息。').waitFor();
+  model.permissions.push('ORDER_CREATE');
+  await page.reload();
+  const retry = page.getByRole('button', { name: '重试提交', exact: true });
+  await retry.waitFor();
+  assert.equal(await page.locator('#phone').inputValue(), '13800000000');
+  assert.equal(keys.length, 1);
+  await retry.click();
+  await page.waitForURL('**/#/?date=*');
+  assert.ok(keys[0]);
+  assert.deepEqual(keys, [keys[0], keys[0]]);
+  assert.deepEqual(errors, []);
+});
+
+test('付款失权后重新获权，同版本仍保留已选渠道且不自动写入', async t => {
+  const { context, page, model, complete, errors } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  await complete();
+  await page.getByRole('button', { name: '创建订单', exact: true }).click();
+  await page.waitForURL('**/#/?date=*');
+  model.permissions.push('ORDER_PAYMENT_UPDATE');
+  model.order.totalAmountCents = 12800;
+  await page.goto(base + '/?case=payment-permission#/orders/' + orderId);
+  const cash = page.getByRole('checkbox', { name: '现金', exact: true });
+  await cash.click();
+  let attempts = 0;
+  await context.route(`**/api/orders/${orderId}/payment-status`, route => {
+    attempts++;
+    model.permissions = model.permissions.filter(value => value !== 'ORDER_PAYMENT_UPDATE');
+    return fail(route, 403, 'FORBIDDEN');
+  });
+  await page.getByRole('button', { name: '确认已付款', exact: true }).click();
+  await cash.waitFor({ state: 'hidden' });
+  model.permissions.push('ORDER_PAYMENT_UPDATE');
+  const refreshed = page.waitForResponse(response => response.url().endsWith('/api/me'));
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+  });
+  await refreshed;
+  await cash.waitFor();
+  assert.ok(await cash.isChecked());
+  assert.equal(attempts, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('上传失权后保留本批未传图片，重新获权不会自动续传', async t => {
+  const { context, page, model, complete, select, queue, errors } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  await complete();
+  await select(['first.png', 'second.png']);
+  await page.getByAltText('second.png', { exact: true }).waitFor();
+  let attempts = 0;
+  await context.route(`**/api/orders/${orderId}/images`, route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    attempts++;
+    if (attempts > 1) return route.fallback();
+    model.permissions = model.permissions.filter(value => value !== 'ORDER_IMAGE_UPLOAD');
+    return fail(route, 403, 'FORBIDDEN');
+  });
+  await page.getByRole('button', { name: '创建订单', exact: true }).click();
+  await page.waitForURL(`**/#/orders/${orderId}`);
+  await page.getByText('上传权限已变更，请恢复权限后重试。').waitFor();
+  assert.equal(attempts, 1);
+  assert.equal((await queue()).filter(row => row.error).length, 2);
+  model.permissions.push('ORDER_IMAGE_UPLOAD');
+  await page.reload();
+  const retry = page.getByRole('button', { name: '重试上传' });
+  await retry.first().waitFor();
+  assert.equal(attempts, 1);
+  await retry.first().click();
+  await page.waitForFunction(() => document.querySelectorAll('.draft-image-thumbnail').length === 1);
+  assert.equal(attempts, 2);
+  assert.equal((await queue()).length, 1);
+  assert.deepEqual(errors, []);
+});
+
+for (const phase of ['补读前', '补读中']) test(`录单撤权后${phase}断网，释放导航并保留原请求及图片`, async t => {
+  const { context, page, model, complete, select, saved, errors } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  await complete();
+  await select(['pending.png']);
+  await page.getByAltText('pending.png', { exact: true }).waitFor();
+  const keys = [];
+  const original = [...model.permissions];
+  let disconnected = false;
+  async function disconnect() {
+    disconnected = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  }
+  await context.route('**/api/me', async route => {
+    if (keys.length && !disconnected && phase === '补读中') {
+      await disconnect();
+      return route.abort('internetdisconnected');
+    }
+    return route.fallback();
+  });
+  await context.route('**/api/orders', async route => {
+    keys.push(route.request().headers()['idempotency-key']);
+    if (keys.length > 1) return route.fallback();
+    model.permissions = model.permissions.filter(value => value !== 'ORDER_CREATE');
+    if (phase === '补读前') await disconnect();
+    return fail(route, 403, 'FORBIDDEN');
+  });
+  const offline = phase === '补读中' && page.waitForEvent('requestfailed', req => req.url().endsWith('/api/me'), { timeout: 5000 });
+  await page.getByRole('button', { name: '创建订单', exact: true }).click();
+  if (phase === '补读中') await offline;
+  await page.getByRole('button', { name: '重试提交', exact: true }).waitFor();
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="退出登录"]')?.disabled);
+  const held = await saved();
+  assert.ok(held?.pending);
+  assert.equal(held.value.items[0].images.length, 1);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.getByText('当前岗位不显示接单信息。').waitFor();
+  assert.equal((await saved())?.revision, held.revision);
+  model.permissions = original;
+  await page.reload();
+  await page.getByAltText('pending.png', { exact: true }).waitFor();
+  assert.equal(await page.locator('#phone').inputValue(), '13800000000');
+  assert.equal(keys.length, 1);
+  const uploaded = page.waitForResponse(res => res.url().endsWith('/images') && res.request().method() === 'POST');
+  await page.getByRole('button', { name: '重试提交', exact: true }).click();
+  assert.equal((await uploaded).status(), 201);
+  assert.ok(keys[0]);
+  assert.deepEqual(keys, [keys[0], keys[0]]);
+  assert.deepEqual(errors, []);
+});
+
+test('撤销读取和上传权限时，卸载详情前整批图片均已暂停', async t => {
+  const { context, page, model, complete, select, queue, errors } = await createOrderFixture(browser, base);
+  t.after(() => closeTestContext(context));
+  await complete();
+  await select(['1.png', '2.png', '3.png', '4.png', '5.png']);
+  await page.getByAltText('5.png', { exact: true }).waitFor();
+  const original = [...model.permissions];
+  let attempts = 0;
+  await context.route(`**/api/orders/${orderId}/images`, route => {
+    if (route.request().method() !== 'POST' || ++attempts > 1) return route.fallback();
+    model.permissions = [];
+    return fail(route, 403, 'FORBIDDEN');
+  });
+  await page.getByRole('button', { name: '创建订单', exact: true }).click();
+  await page.getByText('当前账号不能查看订单。').waitFor();
+  const held = await queue();
+  assert.equal(held.length, 5);
+  assert.ok(held.every(row => row.error));
+  model.permissions = original;
+  await page.reload();
+  const retry = page.getByRole('button', { name: '重试上传' });
+  await retry.nth(4).waitFor();
+  assert.equal(attempts, 1);
+  await retry.first().click();
+  await page.waitForFunction(() => document.querySelectorAll('.draft-image-thumbnail').length === 4);
+  assert.equal(attempts, 2);
+  assert.equal((await queue()).length, 4);
+  assert.deepEqual(errors, []);
+});

@@ -268,6 +268,12 @@ class OrderIT {
         assertTrue(card.path("deliveryAddressPreview").isNull());
         assertTrue(compact.toString().length() < 2048);
         assertEquals(900000, query(staff, base + "-orders?group=today").at("/orders/0/items/0/attributes/requirements").asText().length());
+        jdbc.update("UPDATE cake_order SET delivery_address=repeat('x', 4200000) WHERE id=?::uuid", today);
+        var oversized = staff.request("GET", base + "-orders?group=today", null);
+        assertEquals(413, oversized.status);
+        assertEquals("WORKBENCH_RESULT_TOO_LARGE", oversized.body.path("code").asText());
+        assertEquals(today, query(staff, base + "-orders?group=today&view=summary").at("/orders/0/orderId").asText());
+        jdbc.update("UPDATE cake_order SET delivery_address=NULL WHERE id=?::uuid", today);
         jdbc.update("UPDATE cake_order SET planned_finish_at=?::timestamptz WHERE id=?::uuid", now.plusSeconds(30).toString(), today);
         doReturn(now.plusSeconds(31)).when(clock).instant();
         assertEquals(List.of(overdue, today), orderIds(query(staff, base + "-orders?group=overdue").path("orders")));
@@ -316,7 +322,7 @@ class OrderIT {
         assertEquals("原味奶油", old.at("/attributes/flavor").asText());
         assertEquals("芒果", old.at("/attributes/filling").asText()); assertEquals("原味", old.at("/attributes/base").asText());
         assertNull(jdbc.queryForObject("SELECT attributes->>'flavor' FROM cake_order_item WHERE id=?::uuid", String.class, cakeId));
-        var filter = new org.xaspire.WuhouCake.order.domain.port.OrderManagementQueries.Filter(null, null, null, null, null, null, null, false, false, null, null, true);
+        var filter = org.xaspire.WuhouCake.order.domain.port.OrderManagementQueries.Filter.historicalUnpaid();
         var exportedCake = managementMapper.products(filter, 100).stream().filter(product -> "CAKE".equals(product.productType())).findFirst().orElseThrow();
         assertEquals("原味奶油", exportedCake.flavor());
         var saved = staff.request("PATCH", "/api/orders/" + id, patch(cakeId, 0, Map.of("quantity", 2)));
@@ -374,6 +380,23 @@ class OrderIT {
         jdbc.update("UPDATE cake_order SET requested_receive_at=NULL WHERE id=?::uuid", id);
         var dateOnly = query(staff, "/api/orders/calendar/days?from=2026-11-05&to=2026-11-06");
         assertEquals("2026-11-05", dateOnly.at("/0/calendarDate").asText());
+    }
+
+    @Test void detailPreviewsLongItemNotesWithoutChangingTheOriginal() throws Exception {
+        var staff = staff();
+        var order = staff.request("POST", "/api/orders", create()).body.path("data");
+        String id = order.path("orderId").asText(), item = order.at("/items/0/itemId").asText();
+        String path = "/api/orders/" + id;
+        String text = "备注".repeat(513);
+        var saved = staff.request("POST", path + "/notes", Map.of("itemId", item, "content", text)).body.path("data");
+        var preview = query(staff, path).at("/items/0/recentNotes/0");
+        assertEquals("备注".repeat(512) + "…", preview.path("content").asText());
+        assertTrue(preview.at("/details/contentTruncated").asBoolean());
+        var suffix = "/notes/" + saved.path("id").asText();
+        assertEquals(text, query(staff, path + suffix).path("content").asText());
+        assertEquals(text, activities.recentItemNotes(UUID.fromString(id)).getFirst().content());
+        var other = staff.request("POST", "/api/orders", create()).body.at("/data/orderId").asText();
+        assertEquals(404, staff.request("GET", "/api/orders/" + other + suffix, null).status);
     }
 
     @Test void multiItemWorkflowPersistsChangesHistoryAndIndependentRecentNotes() throws Exception {
@@ -1271,6 +1294,24 @@ class OrderIT {
         reset(employeeAccess);
     }
 
+    @Test void frontDeskPaginatesPendingOrdersBeforeEarlierCompletedAndCancelledOrders() throws Exception {
+        var staff = staff();
+        String day = "2026-09-30";
+        var early = new ArrayList<String>();
+        for (int i = 0; i < 50; i++) early.add(createOn(staff, day, "09:00", "PICKUP").path("orderId").asText());
+        jdbc.update("UPDATE cake_order SET status='COMPLETED' WHERE requested_receive_date=?::date", day);
+        jdbc.update("UPDATE cake_order SET status='CANCELLED' WHERE id=?::uuid", early.getFirst());
+        var late = createOn(staff, day, "18:00", "DELIVERY").path("orderId").asText();
+        String path = "/api/orders/workbench/cards?date=" + day;
+        var first = query(staff, path);
+        assertEquals(1, first.at("/groupCounts/pending").asInt());
+        assertEquals(late, first.at("/orders/0/orderId").asText());
+        assertEquals(early.subList(1, 50), orderIds(first.path("orders")).subList(1, 50));
+        var second = query(staff, path + "&cursor=" + first.path("nextCursor").asText());
+        assertEquals(List.of(early.getFirst()), orderIds(second.path("orders")));
+        assertTrue(second.path("nextCursor").isNull());
+    }
+
     @Test void workbenchFiltersDetailStatusesBeforeCountingFocusingAndPaging() throws Exception {
         var staff = staff();
         jdbc.execute("""
@@ -2087,6 +2128,103 @@ class OrderIT {
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE order_id=?::uuid AND type='CREATED'", Integer.class, id));
     }
 
+    @Test void realRoleChangeBetweenHttpAuthenticationAndOrderWriteLimitsBothReadAndWrite() throws Exception {
+        var staff = staff();
+        var admin = new Client();
+        admin.login("0001", PASSWORD);
+        var profile = query(staff, "/api/me");
+        var input = new LinkedHashMap<>(create());
+        input.put("totalAmountCents", 10000);
+        var first = staff.request("POST", "/api/orders", input).body.path("data");
+        var second = staff.request("POST", "/api/orders", input).body.path("data");
+        var firstId = UUID.fromString(first.path("orderId").asText());
+        var secondId = UUID.fromString(second.path("orderId").asText());
+        var loaded = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            var order = invocation.callRealMethod();
+            loaded.countDown();
+            if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("role update did not finish");
+            return order;
+        }).when(orders).find(argThat(id -> firstId.equals(id) || secondId.equals(id)));
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var phone = pool.submit(() -> staff.request("PATCH", "/api/orders/" + firstId + "/information",
+                    Map.of("expectedVersion", 0, "changes", Map.of("phone", "13900000001"))));
+            var quote = pool.submit(() -> staff.request("PATCH", "/api/orders/" + secondId,
+                    patch(second.at("/items/0/itemId").asText(), 0, Map.of("referenceUnitPriceCents", 4200))));
+            try {
+                assertTrue(loaded.await(10, TimeUnit.SECONDS));
+                var changed = admin.request("PATCH", "/api/admin/employees/" + staff.accountId,
+                        Map.of("expectedVersion", profile.path("version").asLong(), "nickname", "烘焙师", "jobRoles", List.of("BAKER")));
+                assertEquals(200, changed.status, changed.body.toString());
+            } finally { release.countDown(); }
+            var revised = phone.get(10, TimeUnit.SECONDS);
+            assertEquals(200, revised.status);
+            assertEquals("13900000001", revised.body.at("/data/customer/phone").asText());
+            assertTrue(revised.body.at("/data/fulfillment/address").isNull());
+            assertTrue(revised.body.at("/data/totalAmountCents").isNull());
+            assertEquals(403, quote.get(10, TimeUnit.SECONDS).status);
+        }
+        assertEquals(0, jdbc.queryForObject("SELECT version FROM cake_order WHERE id=?", Long.class, secondId));
+    }
+
+    @Test void lockedRoleRestrictsTheWriteResponseAndItemPricesAfterHttpAuthorization() throws Exception {
+        var staff = staff();
+        var input = new LinkedHashMap<>(create());
+        input.put("totalAmountCents", 10000);
+        var order = staff.request("POST", "/api/orders", input).body.path("data");
+        var path = "/api/orders/" + order.path("orderId").asText();
+        var item = order.at("/items/0/itemId").asText();
+        var initial = EmployeeAccess.of(EnumSet.allOf(EmployeeAccess.Permission.class));
+        var limited = EmployeeAccess.of(Set.of(EmployeeAccess.Permission.ORDER_READ, EmployeeAccess.Permission.ORDER_EDIT,
+                EmployeeAccess.Permission.ORDER_PHONE_READ));
+        doReturn(initial, limited).when(employeeAccess).access(any());
+        var revised = staff.request("PATCH", path + "/information",
+                Map.of("expectedVersion", 0, "changes", Map.of("phone", "13900000001")));
+        assertEquals(200, revised.status);
+        assertEquals("13900000001", revised.body.at("/data/customer/phone").asText());
+        for (var field : List.of("customer/customerName", "fulfillment/address", "totalAmountCents", "paymentStatus", "creditedEmployee"))
+            assertTrue(revised.body.at("/data/" + field).isNull(), field);
+        for (String field : List.of("referenceUnitPriceCents", "referenceMemberPriceCents")) {
+            doReturn(initial, limited).when(employeeAccess).access(any());
+            var denied = staff.request("PATCH", path, patch(item, 1, Map.of(field, 2500, "quantity", 2)));
+            assertEquals(403, denied.status, field);
+            doReturn(initial, limited).when(employeeAccess).access(any());
+            assertEquals(403, staff.request("POST", path + "/items",
+                    Map.of("expectedVersion", 1, "item", Map.of("name", "纸杯", "quantity", 1, field, 2500))).status);
+        }
+        doReturn(initial, limited).when(employeeAccess).access(any());
+        var allowed = staff.request("PATCH", path, patch(item, 1, Map.of("quantity", 2)));
+        assertEquals(200, allowed.status);
+        assertEquals(2, allowed.body.at("/data/version").asInt());
+        assertTrue(allowed.body.at("/data/totalAmountCents").isNull());
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE type='ITEM_CHANGED'", Integer.class));
+        doReturn(initial, limited).when(employeeAccess).access(any());
+        var unpriced = new LinkedHashMap<>(create());
+        unpriced.put("items", List.of(Map.of("name", "蛋糕", "quantity", 1)));
+        var created = staff.request("POST", "/api/orders", unpriced);
+        assertEquals(403, created.status);
+        var creator = EmployeeAccess.of(Set.of(EmployeeAccess.Permission.ORDER_CREATE, EmployeeAccess.Permission.ORDER_READ));
+        doReturn(initial, creator).when(employeeAccess).access(any());
+        var redacted = staff.request("POST", "/api/orders", unpriced);
+        assertEquals(201, redacted.status);
+        assertTrue(redacted.body.at("/data/customer").isNull());
+        assertTrue(redacted.body.at("/data/fulfillment/address").isNull());
+    }
+
+    @Test void creationRejectsPaymentPermissionLostAfterHttpAuthorization() throws Exception {
+        var staff = staff();
+        var input = new LinkedHashMap<>(create());
+        input.put("totalAmountCents", 10000);
+        input.put("paymentMethods", List.of("CASH"));
+        var initial = EmployeeAccess.of(EnumSet.allOf(EmployeeAccess.Permission.class));
+        var revoked = EmployeeAccess.of(Set.of(EmployeeAccess.Permission.ORDER_READ, EmployeeAccess.Permission.ORDER_CREATE,
+                EmployeeAccess.Permission.ORDER_AMOUNT_READ));
+        doReturn(initial, revoked).when(employeeAccess).access(any());
+        assertEquals(403, staff.request("POST", "/api/orders", input).status);
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM cake_order", Integer.class));
+    }
+
     @Test void itemPositionsPreserveCreationOrderAndAppendAfterRemovedItems() throws Exception {
         var staff = staff();
         String first = "00000000-0000-0000-0000-000000000003";
@@ -2312,10 +2450,8 @@ class OrderIT {
             doThrow(new DataAccessResourceFailureException("activity unavailable")).when(activities).append(argThat(activity -> "RESTART_CANCELLED".equals(activity.details().get("action"))));
             assertEquals(503, staff.request("POST", "/api/orders/" + id + "/restart", Map.of("expectedVersion", expected)).status);
             reset(activities); stream.noChange(); assertEquals(cancelled, query(staff, "/api/orders/" + id));
-            new TransactionTemplate(transactions).executeWithoutResult(status -> {
-                orderService.restartCancelled(UUID.fromString(id), new OrderCommands.Restart(expected), new OrderCommands.Operator(UUID.fromString(staff.accountId), "前台员工"));
-                status.setRollbackOnly();
-            });
+            rollbackAs(staff, () -> orderService.restartCancelled(UUID.fromString(id), new OrderCommands.Restart(expected),
+                    new OrderCommands.Operator(UUID.fromString(staff.accountId), "前台员工")));
             stream.noChange(); assertEquals(cancelled, query(staff, "/api/orders/" + id));
             assertEquals(count, jdbc.queryForObject("SELECT count(*) FROM cake_order_activity WHERE order_id=?::uuid", Long.class, id));
             var restarted = staff.request("POST", "/api/orders/" + id + "/restart", Map.of("expectedVersion", expected));

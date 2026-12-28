@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ManagementFilterTest {
     private Filter filter(String name, boolean allUnpaid) {
         return new Filter(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 11, 1), null, null, null,
-                null, null, false, false, null, null, allUnpaid, false, name);
+                null, null, false, false, null, null, allUnpaid, false, name, null, null, false);
     }
     @Test void normalizesOptionalProductNameWithoutInterpretingSpecialCharacters() {
         assertNull(filter(null, false).productName());
@@ -22,9 +22,10 @@ class ManagementFilterTest {
         var filter = filter("糕".repeat(101), true);
         assertNull(filter.productName()); assertEquals("UNPAID", filter.paymentStatus());
     }
-    @Test void existingFilterConstructorKeepsProductNameOptional() {
-        assertNull(new Filter(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 11, 1), null, null, null,
-                null, null, false, false, null, null).productName());
+    @Test void namedFiltersPreserveRegularAndHistoricalDefaults() {
+        var period = Filter.forPeriod(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 11, 1), null);
+        assertEquals(filter(null, false), period);
+        assertEquals(filter(null, true), Filter.historicalUnpaid());
     }
     @Test void orderingMethodPreservesLiteralTextAndValidatesLengthExceptInUnpaidShortcut() {
         for (String method : new String[]{null, "　 ", "下单人", "小程序", "到店", "客服号", " 微信%_'\\ ", "长".repeat(80)}) {
@@ -37,6 +38,6 @@ class ManagementFilterTest {
     }
     private Filter methodFilter(String method, boolean allUnpaid) {
         return new Filter(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 11, 1), null, null, null,
-                null, null, false, false, null, null, allUnpaid, false, null, method);
+                null, null, false, false, null, null, allUnpaid, false, null, method, null, false);
     }
 }
