@@ -27,7 +27,11 @@ docker inspect -f '{{range .Mounts}}{{if eq .Destination "/srv"}}{{.Source}}{{en
 
 应用使用 `prod` profile，保留 Secure Cookie 和 CSRF 校验。客户填单 origin 为 `https://47.106.168.39`。Caddy 配置 `default_sni`，兼容直接访问 IP 时不发送 SNI 的客户端；API 与前端同源，Caddy 根据事件流响应头即时转发 SSE。公网仅发布 80/443；后端 8080 绑定回环地址，数据库和 Redis 不发布宿主机端口。
 
-最近记录的服务器规格为 2 核、约 1.6 GiB 内存。仓库候选配置限制 app 为 640 MiB / 1.5 CPU / 160 PIDs，图片端为 320 MiB / 1 CPU / 64 PIDs，PostgreSQL、Redis 和网关分别为 256、96 和 64 MiB。发布前以实际服务器及其他容器占用复核容量。稳态内存上限合计 1,376 MiB，约占 1.6 GiB 的 84%。另运行 Certbot 时上限合计 1,568 MiB，执行续期前核对宿主机余量。PostgreSQL、Redis 参数与标准生产 Compose 一致。配置校验和证书重载统一通过 [reload-ip-gateway.sh](compose/reload-ip-gateway.sh) 执行。脚本按当前网关容器选择镜像、只读挂载和回环管理接口，临时维护容器有独立的 96 MiB 上限。Certbot 退出后才启动维护容器。将该脚本与续期脚本一同安装到部署目录。计算和边界见[本轮稳定性验收](../verification/2026-11-16-stability-followup.md)。
+生产主机为 2 核、1,613 MiB，无交换分区。IP 部署限制 app 为 640 MiB / 1.5 CPU / 160 PIDs，图片端为 288 MiB / 1 CPU / 64 PIDs，PostgreSQL、Redis 和网关分别为 256、96 和 96 MiB。常驻容器上限合计 1,376 MiB，名义余量 237 MiB。Certbot 运行时合计 1,568 MiB，执行续期前检查宿主机可用内存，避免与大批量导出或发布重叠。PostgreSQL、Redis 参数与标准生产 Compose 一致。
+
+网关使用 gzip，订单推送流跳过压缩。容器的 96 MiB 上限包括文件页和内核开销。Compose 中的 `GOMEMLIMIT=40MiB` 是 Go 运行时软目标，新建网关容器时生效。在线调整容器限额和 Caddy 热重载均不会修改已有进程的环境变量。
+
+配置校验和证书重载统一通过 [reload-ip-gateway.sh](compose/reload-ip-gateway.sh) 执行。脚本按当前网关容器选择镜像、只读挂载和回环管理接口，临时维护容器有独立的 96 MiB 上限。Certbot 退出后才启动维护容器。将该脚本与续期脚本一同安装到部署目录。网关巡检和故障处理见[生产指标采集](monitoring/README.md#网关巡检与处置)。
 
 在部署目录的 `.env` 将 `COMPOSE_FILE` 设为当前环境唯一的文件清单。使用冒号分隔，从 `compose.yml` 开始，按顺序追加已启用的覆盖文件：
 

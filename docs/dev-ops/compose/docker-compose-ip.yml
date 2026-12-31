@@ -94,7 +94,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     tmpfs: ["/tmp:size=16m,mode=1777"]
-    mem_limit: 320m
+    mem_limit: 288m
     cpus: 1
     pids_limit: 64
     healthcheck:
@@ -112,6 +112,8 @@ services:
         ipv4_address: *gateway-ip
     environment:
       PUBLIC_IP: ${PUBLIC_IP:?required}
+      # 给可执行文件映射、静态资源页缓存和内核开销留出空间。
+      GOMEMLIMIT: 40MiB
     ports:
       - "80:80"
       - "443:443"
@@ -120,7 +122,7 @@ services:
       - ${RELEASE_DIR:?required}/dist:/srv:ro
       - ./acme:/var/www/acme:ro
       - ./letsencrypt:/etc/letsencrypt:ro
-    mem_limit: 64m
+    mem_limit: 96m
     restart: unless-stopped
     logging: *logging
   certbot:

@@ -272,7 +272,8 @@ def runtime_health(previous, instant):
     except errors:
         alerts.append("SERVICE_DOWN")
     try:
-        address = str(ipaddress.ip_address(docker_output("exec", "wuhou-ip-gateway-1", "printenv", "PUBLIC_IP").strip()))
+        public_ip = '{{range .Config.Env}}{{if eq (index (split . "=") 0) "PUBLIC_IP"}}{{index (split . "=") 1}}{{end}}{{end}}'
+        address = str(ipaddress.ip_address(docker_output("inspect", "--format", public_ip, "wuhou-ip-gateway-1").strip()))
         with socket.create_connection(("127.0.0.1", 443), timeout=4) as raw:
             with ssl.create_default_context().wrap_socket(raw, server_hostname=address) as tls:
                 expiry = ssl.cert_time_to_seconds(tls.getpeercert().get("notAfter", ""))

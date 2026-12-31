@@ -18,6 +18,30 @@ SSE 通过 `wuhou_sse_refusals_total` 按账号限制、全局限制和关闭中
 
 后台标签页暂停发起连接和重试，并设置 30 秒定时器中止已有连接。后台休眠可能推迟定时器执行。浏览器触发 `pagehide` 时立即中止连接，恢复前台后按服务端的 `Retry-After` 继续等待或重连。同一账号连接上限为 6 条，整站上限为 24 条。
 
+## 网关巡检与处置
+
+将 [gateway-health.py](../compose/gateway-health.py) 安装到 `/srv/wuhou/`，由 root 管理，使用已有的 `maintenance/` 目录。该脚本只读检查服务，不重启、不重载、不修改限额。它与五分钟一次的备份状态采集相互独立。主机需安装 curl，使用 cgroup v2。先手动运行并核对输出文件。
+
+```sh
+sudo /usr/bin/python3 -IB /srv/wuhou/gateway-health.py 8.163.112.40
+sudo cat /srv/wuhou/maintenance/gateway-health.json
+sudo journalctl -t wuhou-gateway --since today
+```
+
+生产主机的 `/etc/cron.d/wuhou-gateway-health` 使用以下内容。迁移时将参数改为证书对应的公网 IP。探测始终连接本机 443，保留证书校验和站点 Host。
+
+```cron
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+* * * * * root /usr/bin/python3 -IB /srv/wuhou/gateway-health.py 8.163.112.40 >/dev/null 2>&1
+```
+
+每分钟验证 HTTPS 首页及 8080 后端就绪状态。连接超时、连接失败或空响应时隔 2 秒重试，总共最多 3 次。证书和首页内容错误立即记录。对同一次网关启动的相邻样本，内存触顶同时出现 I/O 压力或大量文件页重读时记录 `reclaim_stall`。还会检查宿主可用内存低于 128 MiB、连续两次匿名内存至少 56 MiB、单周期触顶至少 100 次、OOM 终止和限额低于 96 MiB。告警变化与恢复写入主机日志。巡检文件超过 3 分钟未更新时检查 cron、容器与日志。主机日志需要另接外部通知渠道才能主动通知值班人员。
+
+1. 公网失败时先对照本机 HTTPS、后端就绪和外部网络。仅有内存占用高、单次超时或推送断开时，避免中断正常请求。
+2. 若网关降回 64 MiB、后端正常且出现持续回收，检查宿主余量后可在线恢复 `sudo docker update --memory 96m wuhou-ip-gateway-1`。同时核对生产 `compose.yml` 和下一次发布的配置。确认触顶计数停止增长，并复测首页、JS、CSS 和登录前接口。
+3. 活跃配置调整优先使用部署目录中的 `sudo ./reload-ip-gateway.sh`。若本机持续超时，先排除证书、网络、后台发布、续期及主机资源耗尽，核对业务在途操作。只有在影响范围和授权都明确时，才考虑单独重启网关。重启会中断连接，付款和下单等写请求应先核对结果。
+
 ## 可选外部采集
 
 将 [scrape.yml](scrape.yml) 合并到已有的外部 Prometheus 配置。用可信运维采集器执行以下只读命令，将输出通过私网 HTTPS 和采集凭据分别提供给 `/app` 与 `/worker` 两个采集路径。IP 部署在服务器 Compose 目录执行命令。标准部署追加 `--env-file` 和对应 app Compose 的 `-f` 参数。采集服务要保留抓取错误状态，抓取间隔可用 30 秒。

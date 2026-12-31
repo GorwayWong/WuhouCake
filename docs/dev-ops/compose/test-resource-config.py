@@ -1,5 +1,6 @@
 """Validate resolved Compose resource contracts with synthetic configuration."""
 import ipaddress
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 COMPOSE = Path(__file__).resolve().parent
 FIXTURE = {
@@ -22,6 +24,92 @@ FIXTURE = {
     "JDK_JAVA_OPTIONS": "-Xss8m", "_JAVA_OPTIONS": "-Xmx900m",
 }
 MIB = 1024**2
+spec = importlib.util.spec_from_file_location("gateway_health", COMPOSE / "gateway-health.py")
+health = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(health)
+
+
+class GatewayHealth(unittest.TestCase):
+    def setUp(self):
+        self.normal = dict(started="first", limit=96 * MIB, available=450 * MIB, ready=True, site="ok",
+                           current=95 * MIB, anon=38 * MIB, max=20, oom=0, refault=1024, io10=0)
+
+    def test_page_cache_alone_is_not_a_pressure_alarm(self):
+        self.assertEqual([], health.alerts(self.normal, self.normal))
+        self.assertEqual([], health.alerts(dict(self.normal, started="second", max=200, refault=4000), self.normal))
+        self.assertEqual(["limit_below_96m"], health.alerts(dict(self.normal, limit=64 * MIB), {}))
+
+    def test_pressure_and_oom_are_detected_without_waiting_for_an_exit(self):
+        for changes, alarm in [
+            (dict(max=21, io10=80), "reclaim_stall"), (dict(max=21, refault=4096), "reclaim_stall"),
+            (dict(max=150), "memory_limit_hits"), (dict(oom=1), "oom_kill"),
+            (dict(available=96 * MIB), "host_memory_low"), (dict(ready=False), "app_not_ready"),
+        ]:
+            with self.subTest(alarm=alarm):
+                self.assertEqual([alarm], health.alerts(dict(self.normal, **changes), self.normal))
+        high = dict(self.normal, anon=58 * MIB)
+        self.assertEqual([], health.alerts(high, self.normal))
+        self.assertEqual(["anonymous_memory_high"], health.alerts(high, high))
+
+    def test_https_probe_checks_deadline_certificate_and_home_content(self):
+        for code, body, expected in [(0, b"<script src='/a.js'>\n200", "ok"), (0, b"maintenance\n200", "invalid_home"),
+                                     (0, b"<script>\n503", "invalid_home"), (28, b"", "timeout"), (60, b"", "curl_60")]:
+            with patch.object(health.subprocess, "run", return_value=subprocess.CompletedProcess([], code, body)) as run:
+                self.assertEqual(expected, health.probe("192.0.2.10"))
+                args = run.call_args.args[0]
+                self.assertIn("192.0.2.10:443:127.0.0.1:443", args)
+                self.assertNotIn("--insecure", args)
+                self.assertIn("--max-time", args)
+                self.assertLessEqual(run.call_args.kwargs["timeout"], 6)
+
+    def test_unavailable_app_is_distinct_from_gateway_timeout(self):
+        with patch.object(health.subprocess, "check_output", side_effect=[
+                b'{"status":"UP"}', b'{"status":"DOWN"}', b'[]', b'broken', subprocess.TimeoutExpired("curl", 3)]):
+            self.assertEqual([True, False, False, False, False], [health.ready() for _ in range(5)])
+
+    def test_transient_timeouts_retry_but_never_restart_a_service(self):
+        for checks, result in [(["timeout", "ok"], ("ok", 2)), (["timeout"] * 3, ("timeout", 3)),
+                               (["curl_60"], ("curl_60", 1)), (["invalid_home"], ("invalid_home", 1))]:
+            with patch.object(health, "probe", side_effect=checks), patch.object(health.time, "sleep") as delay, \
+                    patch.object(health.subprocess, "run") as command:
+                self.assertEqual(result, health.check_home("192.0.2.10"))
+                self.assertEqual(result[1] - 1, delay.call_count)
+                command.assert_not_called()
+
+    def test_monitor_records_outage_and_recovery_without_repeating_alerts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "gateway-health.json"
+            state.write_text("interrupted")
+            meminfo = root / "meminfo"
+            meminfo.write_text("MemAvailable: 480000 kB")
+            sample = dict(max=10, anon=38 * MIB, file=38 * MIB, current=78 * MIB, oom=0, refault=100, io10=0)
+            with patch.multiple(health, MAINTENANCE=root, STATE=state), \
+                    patch.object(health, "inspect_gateway", side_effect=lambda: dict(pid=15, started="first", limit=96 * MIB)), \
+                    patch.object(health, "check_home", side_effect=[("timeout", 3), ("timeout", 3), ("ok", 1)]), \
+                    patch.object(health, "ready", return_value=True), patch.object(health, "pressure", return_value=sample), \
+                    patch.object(health, "Path", side_effect=lambda name: meminfo if name == "/proc/meminfo" else Path(name)), \
+                    patch.object(health, "report") as report:
+                for expected in (["timeout"], ["timeout"], []):
+                    self.assertEqual(expected, health.check("192.0.2.10")["alerts"])
+                self.assertEqual(2, report.call_count)
+                self.assertTrue(report.call_args_list[0].args[0].startswith("gateway_alert"))
+                self.assertEqual("gateway_recovered", report.call_args_list[1].args[0])
+            self.assertEqual("ok", json.loads(state.read_text())["site"])
+
+    def test_cgroup_v2_file_reclaim_is_distinct_from_oom(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "system.slice/docker-test.scope"
+            group.mkdir(parents=True)
+            (root / "cgroup").write_text("0::/system.slice/docker-test.scope\n")
+            (group / "memory.current").write_text("67108864\n")
+            (group / "memory.events").write_text("max 664241\noom_kill 0\n")
+            (group / "memory.stat").write_text("anon 40071168\nfile 25423872\nworkingset_refault_file 41031201\n")
+            (group / "io.pressure").write_text("some avg10=81.51 avg60=81.76 avg300=55.81 total=878367646\n")
+            with patch.object(health, "Path", side_effect=[root / "cgroup", root]):
+                data = health.pressure(321)
+            self.assertEqual((664241, 0, 41031201, 81.51), (data["max"], data["oom"], data["refault"], data["io10"]))
 
 
 def resolve_config(*files, development=False):
@@ -50,6 +138,16 @@ def resolve(*files, development=False):
 
 
 class ResourceContract(unittest.TestCase):
+    def test_gateway_reserves_file_cache_and_excludes_stream_from_compression(self):
+        services = resolve("ip")
+        gateway = services["gateway"]
+        self.assertEqual(96 * MIB, int(gateway["mem_limit"]))
+        self.assertEqual(288 * MIB, int(services["image-worker"]["mem_limit"]))
+        self.assertEqual("40MiB", gateway["environment"]["GOMEMLIMIT"])
+        caddy = (COMPOSE / "Caddyfile.ip").read_text()
+        self.assertRegex(caddy, r"(?m)^  @compressible not path /api/orders/stream$")
+        self.assertEqual(["@compressible gzip"], re.findall(r"(?m)^  encode (.+)$", caddy))
+
     def test_only_the_gateway_can_hold_the_trusted_entry_address(self):
         config = resolve_config("ip")
         services = config["services"]
@@ -76,8 +174,12 @@ class ResourceContract(unittest.TestCase):
 case "$1:$2" in
   compose:run) exit 0 ;;
   compose:ps) echo live-gateway ;;
-  inspect:--format) echo sha256:running-image ;;
-  exec:live-gateway) test "$3 $4" = 'printenv PUBLIC_IP' && echo 192.0.2.10 ;;
+  inspect:--format)
+    case "$3" in
+      *PUBLIC_IP*) echo 192.0.2.10 ;;
+      '{{.Image}}') echo sha256:running-image ;;
+      *) exit 99 ;;
+    esac ;;
   run:--rm) printf '%s\n' "$@" > maintenance-args; exit "$RELOAD_EXIT" ;;
   *) exit 99 ;;
 esac
@@ -97,6 +199,7 @@ esac
             self.assertEqual("live-gateway:ro", args[args.index("--volumes-from") + 1])
             self.assertEqual("96m", args[args.index("--memory") + 1])
             self.assertIn("sha256:running-image", args)
+            self.assertIn("PUBLIC_IP=192.0.2.10", args)
             self.assertTrue(any("caddy reload --force" in arg for arg in args))
 
     def test_gateway_only_extends_package_multipart_body_deadline(self):

@@ -23,7 +23,9 @@ http://{$PUBLIC_IP} {
 
 https://{$PUBLIC_IP} {
   tls /etc/letsencrypt/live/{$PUBLIC_IP}/fullchain.pem /etc/letsencrypt/live/{$PUBLIC_IP}/privkey.pem
-  encode zstd gzip
+  # 长连接需要及时转发，普通响应只使用 gzip，控制并发压缩的内存开销。
+  @compressible not path /api/orders/stream
+  encode @compressible gzip
   header X-Content-Type-Options nosniff
   header Referrer-Policy same-origin
   @orderUpload {
