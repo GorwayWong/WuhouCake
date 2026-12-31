@@ -11,10 +11,25 @@ public final class PostgresOrderImages implements OrderImages {
     private final OrderImageMapper mapper;
     public PostgresOrderImages(OrderImageMapper mapper) { this.mapper = mapper; }
     @Override public boolean lockOrder(UUID id) { return mapper.lockOrder(id.toString()) != null; }
-    @Override public boolean activeItem(UUID orderId, UUID itemId) { return mapper.activeItem(orderId.toString(), itemId.toString()); }
-    @Override public int count(UUID orderId) { return mapper.count(orderId.toString()); }
-    @Override public long storedBytes(UUID orderId) { return mapper.storedBytes(orderId.toString()); }
-    @Override public int countItem(UUID orderId, UUID itemId) { return mapper.countItem(orderId.toString(), itemId.toString()); }
+    @Override public Optional<Boolean> orderDeleted(UUID orderId) {
+        return Optional.ofNullable(mapper.orderDeleted(orderId.toString()));
+    }
+    @Override public Usage usage(UUID orderId, UUID itemId) {
+        var row = mapper.usage(orderId.toString(), itemId.toString());
+        return new Usage(row.itemCount(), row.orderCount(), row.storedBytes());
+    }
+    @Override public Map<UUID, UUID> uploadReceipts(UUID orderId, List<UUID> requestIds) {
+        if (requestIds.isEmpty()) return Map.of();
+        var ids = requestIds.stream().distinct().map(UUID::toString).toList();
+        var items = new HashMap<UUID, UUID>();
+        for (var row : mapper.uploadReceipts(orderId.toString(), ids))
+            items.put(UUID.fromString(row.requestId()), UUID.fromString(row.itemId()));
+        var receipts = new LinkedHashMap<UUID, UUID>();
+        for (UUID id : requestIds) {
+            if (items.containsKey(id)) receipts.put(id, items.get(id));
+        }
+        return receipts;
+    }
     @Override public Optional<Upload> findUpload(UUID orderId, UUID requestId) {
         return Optional.ofNullable(mapper.findUpload(orderId.toString(), requestId.toString()))
                 .map(row -> new Upload(UUID.fromString(row.imageId()), row.fingerprint()));

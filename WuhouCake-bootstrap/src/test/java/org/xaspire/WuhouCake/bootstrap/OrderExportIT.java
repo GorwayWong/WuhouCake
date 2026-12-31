@@ -315,7 +315,17 @@ class OrderExportIT {
         assertEquals(409, staff.upload(id, first, png, "different.png", uploadId).statusCode());
         assertEquals(409, staff.upload(id, first, picture("jpeg"), "same.png", uploadId).statusCode());
         for (int i = 0; i < 4; i++) assertEquals(201, staff.upload(id, first, png, "first.png").statusCode());
-        for (int i = 0; i < 5; i++) assertEquals(201, staff.upload(id, second, png, "second.png").statusCode());
+        UUID secondUploadId = UUID.randomUUID();
+        assertEquals(201, staff.upload(id, second, png, "second.png", secondUploadId).statusCode());
+        for (int i = 0; i < 4; i++) assertEquals(201, staff.upload(id, second, png, "second.png").statusCode());
+        clearInvocations(images);
+        var batch = data(staff.request("GET", receipt + "&requestId=" + secondUploadId + "&requestId=" + uploadId, null));
+        assertEquals(2, batch.size());
+        assertEquals(first, batch.path(uploadId.toString()).asText());
+        assertEquals(second, batch.path(secondUploadId.toString()).asText());
+        verify(images).uploadReceipts(eq(UUID.fromString(id)), anyList());
+        verify(images, never()).findUpload(any(), any());
+        verify(images, never()).find(any(), any());
         assertEquals(10, data(staff.request("GET", "/api/orders/" + id + "/images", null)).size());
         assertEquals(imageId, data(staff.upload(id, first, png, "same.png", uploadId)).path("imageId").asText());
         assertEquals(409, staff.upload(id, second, png, "sixth.png").statusCode());
@@ -326,6 +336,23 @@ class OrderExportIT {
         assertEquals(0, data(staff.request("GET", receipt, null)).size());
         assertEquals(409, staff.upload(id, first, png, "same.png", uploadId).statusCode());
         assertEquals(201, staff.upload(id, first, png, "replacement.png").statusCode());
+    }
+
+    @Test void imageListChecksOrderAndReadsMetadataFromOneSnapshot() throws Exception {
+        var staff = staff();
+        String id = data(staff.request("POST", "/api/orders", create("2026-10-16"))).path("orderId").asText();
+        String image = data(staff.upload(id, null, picture("png"), "snapshot.png")).path("imageId").asText();
+        var concurrent = new org.springframework.transaction.support.TransactionTemplate(transactions);
+        concurrent.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        doAnswer(invocation -> {
+            var deleted = invocation.callRealMethod();
+            concurrent.executeWithoutResult(status ->
+                    jdbc.update("UPDATE cake_order_image SET is_removed=true WHERE id=?::uuid", image));
+            return deleted;
+        }).doCallRealMethod().when(images).orderDeleted(UUID.fromString(id));
+        String path = "/api/orders/" + id + "/images";
+        assertEquals(image, data(staff.request("GET", path, null)).at("/0/imageId").asText());
+        assertEquals(0, data(staff.request("GET", path, null)).size());
     }
 
     @Test void uploadsMetadataContentAndSingleExportHaveAuthenticatedImmutableHistory() throws Exception {

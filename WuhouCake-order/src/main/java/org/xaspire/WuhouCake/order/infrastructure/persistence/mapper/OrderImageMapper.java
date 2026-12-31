@@ -12,17 +12,29 @@ public interface OrderImageMapper {
             + " uploaded_by::text, uploader_name_snapshot, uploaded_at, processing_version";
     @Select("SELECT id::text FROM cake_order WHERE id=CAST(#{id} AS uuid) FOR UPDATE")
     String lockOrder(String id);
-    @Select("SELECT EXISTS(SELECT 1 FROM cake_order_item WHERE order_id=CAST(#{orderId} AS uuid) AND id=CAST(#{itemId} AS uuid) AND NOT is_removed)")
-    boolean activeItem(@Param("orderId") String orderId, @Param("itemId") String itemId);
-    @Select("SELECT count(*) FROM cake_order_image WHERE order_id=CAST(#{id} AS uuid) AND NOT is_removed")
-    int count(String id);
-    @Select("SELECT COALESCE(sum(size), 0) FROM cake_order_image WHERE order_id=CAST(#{id} AS uuid)")
-    long storedBytes(String id);
-    @Select("SELECT count(*) FROM cake_order_image WHERE order_id=CAST(#{orderId} AS uuid) AND item_id=CAST(#{itemId} AS uuid) AND NOT is_removed")
-    int countItem(@Param("orderId") String orderId, @Param("itemId") String itemId);
+    @Select("SELECT deleted_at IS NOT NULL FROM cake_order WHERE id=CAST(#{id} AS uuid)")
+    Boolean orderDeleted(String id);
+    record UsageRow(int itemCount, int orderCount, long storedBytes) { }
+    @Select("""
+            SELECT count(*) FILTER (WHERE NOT is_removed AND item_id=CAST(#{itemId} AS uuid)) AS item_count,
+                   count(*) FILTER (WHERE NOT is_removed) AS order_count, COALESCE(sum(size), 0) AS stored_bytes
+            FROM cake_order_image WHERE order_id=CAST(#{orderId} AS uuid)
+            """)
+    UsageRow usage(@Param("orderId") String orderId, @Param("itemId") String itemId);
     record UploadRow(String imageId, String fingerprint) { }
     @Select("SELECT image_id::text,fingerprint FROM cake_order_image_upload WHERE order_id=CAST(#{orderId} AS uuid) AND request_id=CAST(#{requestId} AS uuid)")
     UploadRow findUpload(@Param("orderId") String orderId, @Param("requestId") String requestId);
+    record ReceiptRow(String requestId, String itemId) { }
+    @Select("""
+            <script>
+            SELECT u.request_id::text, i.item_id::text
+            FROM cake_order_image_upload u JOIN cake_order_image i ON i.id=u.image_id AND i.order_id=u.order_id
+            WHERE u.order_id=CAST(#{orderId} AS uuid) AND NOT i.is_removed AND i.item_id IS NOT NULL
+              AND u.request_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">CAST(#{id} AS uuid)</foreach>
+            </script>
+            """)
+    List<ReceiptRow> uploadReceipts(@Param("orderId") String orderId, @Param("ids") List<String> ids);
     @Insert("INSERT INTO cake_order_image_upload(order_id,request_id,image_id,fingerprint) VALUES(CAST(#{orderId} AS uuid),CAST(#{requestId} AS uuid),CAST(#{imageId} AS uuid),#{fingerprint})")
     void recordUpload(@Param("orderId") String orderId, @Param("requestId") String requestId, @Param("imageId") String imageId, @Param("fingerprint") String fingerprint);
     @Insert("INSERT INTO cake_order_image (id, order_id, item_id, content_type, filename, size, width, height, uploaded_by,"

@@ -186,7 +186,7 @@ class OrderStreamTransactionsTest {
         var image = new OrderImage(UUID.randomUUID(), order.id(), null, "image/png", "cake.png", 1, 1, 1,
                 operator.accountId(), operator.nickname(), NOW);
         when(images.lockOrder(order.id())).thenReturn(true);
-        when(images.activeItem(eq(order.id()), any())).thenReturn(true);
+        when(images.usage(eq(order.id()), any())).thenReturn(new OrderImages.Usage(0, 0, 0));
         when(images.find(order.id(), image.imageId())).thenReturn(Optional.of(image));
         when(validator.validate(any(), anyString())).thenReturn(new OrderImageValidator.Checked("image/png", "cake.png", 1, 1));
         var service = new OrderImageService(orders, images, validator, new TransactionTemplate(manager), UUID::randomUUID,

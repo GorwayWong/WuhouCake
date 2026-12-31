@@ -13,7 +13,7 @@ JSON 使用 ApiResponse。创建订单、追加商品、备注和图片返回 20
 员工建单 `POST /api/orders` 要求 `X-Wuhou-Order-Submission: 3`。有效请求缺少该头或协议不匹配时返回 `503 ORDER_CREATE_CLIENT_UPDATE_REQUIRED`，不执行建单。更新客户端后用原幂等键重试。
 具有订单及电话读取权限的员工手工录单时，若存在同联系电话、同北京时间取货日的正式订单（已取消和已删除除外），接口返回 `409 DUPLICATE_REVIEW_REQUIRED` 和 `data` 中的 `count`、最多三个 `orderNos`、`token`。核实为独立订单后使用原请求和幂等键，通过 `X-Wuhou-Duplicate-Check` 请求头传递该 token 后重试。
 
-订单图片恢复通过 `GET /api/orders/{id}/image-upload-receipts?requestId=...` 核对上传结果。可重复传入最多 40 个请求标识，返回该订单中未移除图片的上传请求标识到商品 ID 的映射，要求 `ORDER_READ`。
+订单图片恢复通过 `GET /api/orders/{id}/image-upload-receipts?requestId=...` 核对上传结果。每批最多传入 40 个请求标识，去重后一次查询本单未移除图片的上传请求标识和商品 ID。图片列表、内容及回执各自在同一个只读事务中核对订单删除状态并读取结果。读取要求 `ORDER_READ`，已删除订单还需 `ORDER_DELETED_READ`。
 
 正式订单按录单或确认时的商品顺序展示及导出，追加商品排在末尾，编辑和移除保留其余商品的相对顺序。V32 按既有的创建时间和商品 ID 顺序回填位置。部署 V32 时先短暂停写，完成迁移并切换应用后恢复接单。
 

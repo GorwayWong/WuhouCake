@@ -1051,6 +1051,14 @@ class WorkflowManagementIT {
         var list = admin.data("GET", "/api/admin/orders?deleted=true&from=" + today.minusDays(801) + "&to=" + today.minusDays(799), null);
         assertEquals(id, list.at("/items/0/orderId").asText());
         assertEquals(200, admin.raw("GET", "/api/orders/" + id + "/images", null).statusCode());
+        assertEquals(200, a.raw("GET", "/api/orders/" + id + "/images", null).statusCode());
+        var profile = b.data("GET", "/api/me", null);
+        admin.data("PATCH", "/api/admin/employees/" + b.id, Map.of("expectedVersion", profile.path("version").asLong(),
+                "nickname", "烘焙师", "jobRoles", List.of("BAKER")));
+        assertEquals(403, b.raw("GET", "/api/orders/" + id + "/images", null).statusCode());
+        assertEquals(403, b.raw("GET", "/api/orders/" + id + "/images/" + UUID.randomUUID(), null).statusCode());
+        assertEquals(403, b.raw("GET", "/api/orders/" + id + "/image-upload-receipts?requestId=" + UUID.randomUUID(), null).statusCode());
+        assertEquals(404, admin.raw("GET", "/api/orders/" + UUID.randomUUID() + "/images", null).statusCode());
         assertEquals(200, admin.raw("POST", "/api/orders/" + id + "/exports/xlsx", null).statusCode());
         assertEquals(0, admin.data("GET", search("&includeCancelled=true"), null).at("/totals/orderCount").asInt());
     }

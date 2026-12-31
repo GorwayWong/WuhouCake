@@ -8,13 +8,16 @@ import org.xaspire.WuhouCake.order.domain.model.valobj.OrderImage;
 public interface OrderImages {
     /** 在当前写事务中锁定订单行；订单不存在时返回 false。 */
     boolean lockOrder(UUID orderId);
-    boolean activeItem(UUID orderId, UUID itemId);
-    int count(UUID orderId);
-    long storedBytes(UUID orderId);
+    /** 返回订单删除标记，订单不存在时返回空。 */
+    Optional<Boolean> orderDeleted(UUID orderId);
+    /** 数量只统计有效图片，存储用量包含已移除的图片。 */
+    record Usage(int itemCount, int orderCount, long storedBytes) { }
+    Usage usage(UUID orderId, UUID itemId);
     Optional<Integer> processingVersion(UUID orderId, UUID imageId);
-    int countItem(UUID orderId, UUID itemId);
     record Upload(UUID imageId, String fingerprint) { }
     Optional<Upload> findUpload(UUID orderId, UUID requestId);
+    /** 按请求顺序返回本单仍有效的上传请求及对应商品。 */
+    Map<UUID, UUID> uploadReceipts(UUID orderId, List<UUID> requestIds);
     void recordUpload(UUID orderId, UUID requestId, UUID imageId, String fingerprint);
     void insert(OrderImage image, byte[] content);
     /** 在建单事务内取得来源套餐共享锁，后续语句据此读取已提交的图片。 */

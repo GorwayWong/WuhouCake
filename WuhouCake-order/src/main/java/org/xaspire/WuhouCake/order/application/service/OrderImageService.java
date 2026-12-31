@@ -4,12 +4,15 @@ import java.time.Clock;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
 import org.xaspire.WuhouCake.order.api.command.OrderCommands.Operator;
 import org.xaspire.WuhouCake.order.api.command.OrderCommands.PackageImage;
 import org.xaspire.WuhouCake.order.api.dto.OrderViews;
 import org.xaspire.WuhouCake.order.api.dto.OrderFileViews;
 import org.xaspire.WuhouCake.order.application.event.OrderChanged;
+import org.xaspire.WuhouCake.order.domain.model.aggregate.Order;
 import org.xaspire.WuhouCake.order.domain.model.entity.OrderActivity;
 import org.xaspire.WuhouCake.order.domain.model.valobj.*;
 import org.xaspire.WuhouCake.order.domain.model.valobj.OrderValues.Actor;
@@ -54,8 +57,9 @@ public class OrderImageService {
         return writes.execute(transaction -> {
             if (!identity.lockCurrentEmployee().access().allows(ORDER_IMAGE_UPLOAD)) throw new OrderFailure("FORBIDDEN");
             if (!images.lockOrder(orderId)) throw new OrderFailure("ORDER_NOT_FOUND");
-            orders.find(orderId).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND")).requireWritable();
-            if (!images.activeItem(orderId, itemId)) throw new OrderFailure("ORDER_NOT_FOUND");
+            var order = orders.find(orderId).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND"));
+            order.requireWritable();
+            order.requireActiveItem(itemId);
             if (requestId != null) {
                 var previous = images.findUpload(orderId, requestId);
                 if (previous.isPresent()) {
@@ -63,16 +67,16 @@ public class OrderImageService {
                     return view(images.find(orderId, previous.get().imageId()).orElseThrow(() -> new OrderFailure("IMAGE_UPLOAD_REMOVED")));
                 }
             }
-            if (images.countItem(orderId, itemId) >= IMAGES_PER_ITEM) throw new OrderFailure("ORDER_IMAGE_LIMIT_EXCEEDED");
-            if (images.count(orderId) >= IMAGES_PER_ORDER) throw new OrderFailure("ORDER_IMAGE_COUNT_EXCEEDED");
-            // Soft-removed rows still contain BYTEA and count against retained storage.
-            if (images.storedBytes(orderId) > STORED_IMAGE_BYTES_PER_ORDER - stored.length)
+            var usage = images.usage(orderId, itemId);
+            if (usage.itemCount() >= IMAGES_PER_ITEM) throw new OrderFailure("ORDER_IMAGE_LIMIT_EXCEEDED");
+            if (usage.orderCount() >= IMAGES_PER_ORDER) throw new OrderFailure("ORDER_IMAGE_COUNT_EXCEEDED");
+            if (usage.storedBytes() > STORED_IMAGE_BYTES_PER_ORDER - stored.length)
                 throw new OrderFailure("ORDER_IMAGE_STORAGE_EXCEEDED");
             var image = new OrderImage(ids.nextId(), orderId, itemId, checked.contentType(), checked.filename(), stored.length,
                     checked.width(), checked.height(), actor.accountId(), actor.nickname(), clock.instant().truncatedTo(ChronoUnit.MICROS));
             images.insert(image, stored);
             if (requestId != null) images.recordUpload(orderId, requestId, image.imageId(), fingerprint);
-            changed(image, actor, OrderChanged.Type.IMAGE_ADDED);
+            changed(order, image, actor, OrderChanged.Type.IMAGE_ADDED);
             return view(image);
         });
     }
@@ -118,18 +122,18 @@ public class OrderImageService {
         var actor = new Actor(operator.accountId(), operator.nickname());
         writes.executeWithoutResult(transaction -> {
             if (!images.lockOrder(orderId)) throw new OrderFailure("ORDER_NOT_FOUND");
-            orders.find(orderId).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND")).requireWritable();
+            var order = orders.find(orderId).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND"));
+            order.requireWritable();
             var image = images.find(orderId, imageId);
             if (image.isEmpty()) {
                 if (!images.contains(orderId, imageId)) throw new OrderFailure("IMAGE_NOT_FOUND");
                 return;
             }
             images.remove(orderId, imageId);
-            changed(image.get(), actor, OrderChanged.Type.IMAGE_REMOVED);
+            changed(order, image.get(), actor, OrderChanged.Type.IMAGE_REMOVED);
         });
     }
-    private void changed(OrderImage image, Actor actor, OrderChanged.Type type) {
-        var order = orders.find(image.orderId()).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND"));
+    private void changed(Order order, OrderImage image, Actor actor, OrderChanged.Type type) {
         recordActivity(image, actor, type,
                 Map.of("imageId", image.imageId().toString(), "filename", image.filename()));
         events.publishEvent(new OrderChanged(image.orderId(), image.itemId(), type, order.version(), order.orderNo()));
@@ -140,31 +144,27 @@ public class OrderImageService {
                 details, actor,
                 clock.instant().truncatedTo(ChronoUnit.MICROS)));
     }
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<OrderFileViews.Image> list(UUID orderId) {
         requireReadable(orderId);
         return images.list(orderId).stream().map(OrderImageService::view).toList();
     }
-    @org.springframework.transaction.annotation.Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<UUID, UUID> uploadReceipts(UUID orderId, List<UUID> requestIds) {
         if (requestIds.isEmpty() || requestIds.size() > IMAGES_PER_ORDER || requestIds.stream().anyMatch(Objects::isNull))
             throw new OrderFailure("VALIDATION_FAILED");
         requireReadable(orderId);
-        var receipts = new LinkedHashMap<UUID, UUID>();
-        for (UUID requestId : new LinkedHashSet<>(requestIds)) {
-            images.findUpload(orderId, requestId).flatMap(upload -> images.find(orderId, upload.imageId()))
-                    .map(OrderImage::itemId).ifPresent(itemId -> receipts.put(requestId, itemId));
-        }
-        return receipts;
+        return images.uploadReceipts(orderId, requestIds);
     }
-    @org.springframework.transaction.annotation.Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Content content(UUID orderId, UUID imageId) {
         requireReadable(orderId);
         var image = images.find(orderId, imageId).orElseThrow(() -> new OrderFailure("IMAGE_NOT_FOUND"));
         return new Content(view(image), images.content(orderId, imageId).orElseThrow(() -> new OrderFailure("IMAGE_NOT_FOUND")));
     }
     private void requireReadable(UUID orderId) {
-        var order = orders.find(orderId).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND"));
-        OrderReadAccess.requireReadable(order, identity);
+        if (images.orderDeleted(orderId).orElseThrow(() -> new OrderFailure("ORDER_NOT_FOUND")))
+            OrderReadAccess.requireDeletedRead(identity);
     }
     private static OrderFileViews.Image view(OrderImage image) {
         return new OrderFileViews.Image(image.imageId(), image.orderId(), image.itemId(), image.contentType(), image.filename(), image.size(),
