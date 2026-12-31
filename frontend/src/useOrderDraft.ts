@@ -3,7 +3,7 @@ import { DraftConflict, OrderSubmissionSlot, decodeOrderDraft, forOrderDraftStor
 import type { DraftCandidate, DraftEditor, DuplicateOrderMatch, OrderDraftRecord } from './orderDraftStorage';
 import type { OrderDraft } from './orderForm';
 import type { CreateOrderRequest } from './types';
-import { localImageError, removeDraftImage, removeDraftImages, restoreWorkingDraftImages, snapshotDraftImages, persistDraftImages } from './draftImages';
+import { localImageError, releaseWorkingDraftImages, removeDraftImage, removeDraftImages, restoreWorkingDraftImages, snapshotDraftImages, persistDraftImages } from './draftImages';
 import type { StoredImage } from './draftImages';
 import { CreationDraftConflict, readCreationDraft, removeCreationDraft, updateCreationDraft, DraftUpgradeBlocked } from './creationDraftStorage';
 import type { SavedCreationDraft } from './creationDraftStorage';
@@ -97,7 +97,9 @@ export function useOrderDraft() {
       for (const [id, itemId] of imageRefs(current.value)) {
         if (!savedReviewImages.current.has(id)) void removeDraftImage(current, itemId, id).catch(() => {});
       }
-    } else if (current && !current.pending && !current.createdOrderId) deleteWorkingImages(current);
+      releaseWorkingDraftImages(current);
+    } else if (current?.pending || current?.createdOrderId) releaseWorkingDraftImages(current);
+    else if (current) deleteWorkingImages(current);
     savedReviewImages.current.clear();
   }, [setLocal, deleteWorkingImages]);
   const suspend = useCallback(() => { entered.current = false; generation.current++; setDamagedDraft(null); setSaved(null); setCandidate(null); }, []);

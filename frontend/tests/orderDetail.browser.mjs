@@ -8,6 +8,101 @@ let browser;
 before(async () => { browser = await chromium.launch({ headless: true, channel: 'chrome' }); });
 after(async () => { await browser?.close(); });
 
+test('详情首屏跳过编辑文件查询，滚动时逐张生成和释放缩略图并保留上传原件', async () => {
+  const { context, page, model, complete, errors } = await createOrderFixture(browser, base);
+  try {
+    model.permissions.push('ORDER_EDIT', 'ORDER_BUSINESS_DETAILS_READ');
+    await page.reload();
+    await complete();
+    await page.getByRole('button', { name: '创建订单', exact: true }).click();
+    await page.getByRole('link', { name: '新建订单', exact: true }).waitFor();
+    await page.goto(`${base}/#/orders/${orderId}`);
+    const jpeg = Buffer.from(await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1920;
+      canvas.height = 1280;
+      return canvas.toDataURL('image/jpeg').split(',')[1];
+    }), 'base64');
+    await page.evaluate(async ({ orderId, itemId, bytes }) => {
+      const { saveDraftImages } = await import('/src/draftImages.ts');
+      const file = new File([new Uint8Array(bytes)], 'unrelated.jpg', { type: 'image/jpeg' });
+      await saveDraftImages({ accountId: 'another-account', requestId: `edit:${orderId}:session` }, itemId, [file]);
+      await saveDraftImages({ accountId: 'alice', requestId: `edit:${orderId}0:session` }, itemId, [file]);
+    }, { orderId, itemId: model.order.items[0].itemId, bytes: [...jpeg] });
+    await page.getByRole('button', { name: '编辑资料', exact: true }).click();
+    await page.getByRole('button', { name: '添加图片', exact: true }).waitFor();
+    const filenames = ['draft-a.jpg', 'draft-b.jpg'];
+    await page.getByLabel('选择当前商品图片').setInputFiles(filenames.map(name => ({ name, mimeType: 'image/jpeg', buffer: jpeg })));
+    await page.getByText('待保存：保存修改后上传', { exact: true }).nth(1).waitFor();
+    await page.setViewportSize({ width: 390, height: 480 });
+    await page.evaluate(() => scrollTo(0, 0));
+    await context.addInitScript(() => {
+      const stats = window.draftPreviews = { scans: 0, draftQueries: 0, reads: 0, active: 0, peak: 0 };
+      const { get, getAll } = IDBObjectStore.prototype;
+      IDBObjectStore.prototype.getAll = function (...args) {
+        if (this.name === 'files' && !args.length) stats.scans++;
+        return getAll.apply(this, args);
+      };
+      IDBObjectStore.prototype.get = function (...args) {
+        if (this.name === 'files') stats.reads++;
+        return get.apply(this, args);
+      };
+      const indexGetAll = IDBIndex.prototype.getAll;
+      IDBIndex.prototype.getAll = function (...args) {
+        const request = indexGetAll.apply(this, args);
+        if (this.name === 'draft') stats.draftQueries++;
+        return request;
+      };
+      const decode = window.createImageBitmap;
+      window.createImageBitmap = async (...args) => {
+        stats.peak = Math.max(stats.peak, ++stats.active);
+        const bitmap = await decode(...args);
+        const close = bitmap.close.bind(bitmap);
+        bitmap.close = () => { stats.active--; close(); };
+        return bitmap;
+      };
+    });
+    await page.reload();
+    const previews = page.locator('.staged-edit-image .draft-image-thumbnail');
+    await previews.nth(1).waitFor();
+    await page.getByRole('button', { name: '添加图片', exact: true }).waitFor();
+    assert.ok(await previews.first().evaluate(el => el.getBoundingClientRect().top > innerHeight + 120));
+    assert.deepEqual(await page.evaluate(() => window.draftPreviews), {
+      scans: 0, draftQueries: 0, reads: 0, active: 0, peak: 0,
+    });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await previews.nth(1).scrollIntoViewIfNeeded();
+    for (const name of filenames) {
+      const preview = page.getByRole('img', { name, exact: true });
+      assert.deepEqual(await preview.evaluate(async img => {
+        await img.decode();
+        return [img.naturalWidth, img.naturalHeight];
+      }), [640, 427]);
+    }
+    const { reads, active, peak } = await page.evaluate(() => window.draftPreviews);
+    assert.deepEqual({ reads, active, peak }, { reads: 2, active: 0, peak: 1 });
+    assert.equal(model.uploads.length, 0);
+    await page.setViewportSize({ width: 390, height: 480 });
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.locator('.staged-edit-image img').first().waitFor({ state: 'detached' });
+    await previews.first().scrollIntoViewIfNeeded();
+    await page.locator('.staged-edit-image img').first().waitFor();
+    const [uploads] = await Promise.all([
+      Promise.all(filenames.map(name => page.waitForResponse(response => {
+        const request = response.request();
+        return response.status() === 201 && request.method() === 'POST'
+          && new URL(request.url()).pathname === `/api/orders/${orderId}/images`
+          && request.postDataBuffer().includes(`filename="${name}"`);
+      }))),
+      page.getByRole('button', { name: '继续上传图片', exact: true }).first().click(),
+    ]);
+    assert.deepEqual(model.uploads.map(upload => upload.name).sort(), filenames);
+    assert.ok(uploads.every(response => response.request().postDataBuffer().includes(jpeg)));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test('前台订单分区、下单方式草稿和编辑、商品联动及桌面手机布局', async () => {
   const { context, page, model, complete, errors } = await createOrderFixture(browser, base);
   try {
@@ -43,6 +138,7 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
     model.order.createdAt = '2024-11-24T10:25:00Z';
     model.images = model.order.items.map((item, i) => ({ imageId: `image-${i}`, orderId, itemId: item.itemId, filename: `${i}.png`, uploadedAt: model.order.createdAt, uploaderNameSnapshot: '测试员工' }));
     const slowPhoto = Promise.withResolvers();
+    let secondPhotoReads = 0;
     for (const [index, [width, height]] of [[180, 480], [480, 180]].entries()) {
       const png = await page.evaluate(([w, h]) => {
         const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
@@ -51,6 +147,9 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
       if (index === 0) Object.assign(model.images[index], { width, height });
       await context.route(`**/images/image-${index}`, async route => {
         if (index === 0) await slowPhoto.promise;
+        if (index === 1 && ++secondPhotoReads === 1) {
+          return route.fulfill({ contentType: 'image/png', body: 'invalid image' });
+        }
         await route.fulfill({ contentType: 'image/png', body: Buffer.from(png, 'base64') });
       });
     }
@@ -77,6 +176,7 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
       assert.ok(Math.abs(dimensions[0] - dimensions[2]) <= 3);
       assert.ok(Math.abs(dimensions[0] / dimensions[1] - ratio) < 0.02);
       const scroll = await page.evaluate(() => scrollY);
+      assert.equal(await productPanel.locator('dialog img').count(), 0, '关闭的大图预览不应挂载图片');
       await thumbnail.click();
       const preview = page.getByRole('dialog', { name: `参考图片：${filename}` });
       assert.deepEqual(await preview.boundingBox(), { x: 0, y: 0, width: 390, height: 844 });
@@ -114,6 +214,9 @@ test('前台订单分区、下单方式草稿和编辑、商品联动及桌面�
     await page.getByRole('button', { name: '下一个商品', exact: true }).click();
     assert.equal(await title.innerText(), `${firstName} · 另有 1 项`);
     await page.setViewportSize({ width: 390, height: 844 });
+    await productPanel.locator('.reference-image').scrollIntoViewIfNeeded();
+    await productPanel.getByText('图片无法显示，请重试读取。').waitFor();
+    await productPanel.getByRole('button', { name: '重试读取' }).click();
     await checkPhoto('1.png', 480 / 180);
     assert.equal(await page.locator('.detail-product-selector strong').innerText(), '蛋糕B');
     assert.equal(await productPanel.locator('.front-order-requirements p').innerText(), '无');

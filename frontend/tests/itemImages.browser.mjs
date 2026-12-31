@@ -14,6 +14,33 @@ async function until(check) {
 }
 const fixture = () => createOrderFixture(browser, base);
 
+test('录单及恢复草稿时预览缩小，保存和上传仍用原始图片', async () => {
+  const { context, page, complete, saved } = await fixture();
+  try {
+    await complete();
+    const original = Buffer.from(await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1280;
+      canvas.height = 1920;
+      return canvas.toDataURL('image/jpeg').split(',')[1];
+    }), 'base64');
+    const image = page.getByAltText('portrait.jpg', { exact: true });
+    const dimensions = () => image.evaluate(async el => {
+      await el.decode();
+      return [el.naturalWidth, el.naturalHeight];
+    });
+    await page.getByLabel('选择当前商品图片').setInputFiles({ name: 'portrait.jpg', mimeType: 'image/jpeg', buffer: original });
+    assert.deepEqual(await dimensions(), [427, 640]);
+    await cycleOrderDraft(page);
+    assert.equal((await saved()).value.items[0].images[0].size, original.length);
+    assert.deepEqual(await dimensions(), [427, 640]);
+    const upload = page.waitForRequest(request => request.method() === 'POST' &&
+      new URL(request.url()).pathname === `/api/orders/${orderId}/images`);
+    await page.getByRole('button', { name: '创建订单', exact: true }).click();
+    assert.ok((await upload).postDataBuffer().includes(original));
+  } finally { await context.close(); }
+});
+
 test('查重提示后保留已保存图片，未保存的移除可通过刷新恢复', async () => {
   const { context, page, model, complete, select } = await fixture();
   const token = 'b'.repeat(32) + '.' + 'a'.repeat(64);
@@ -336,15 +363,24 @@ test('历史超额及未关联图片保留，商品切换隔离展示，上传�
     await page.goto(`${base}/#/orders/${orderId}`);
     const tiles = page.locator('#order-reference-images .reference-image');
     await until(async () => await tiles.count() === 8);
+    const viewed = [];
+    for (const tile of await tiles.all()) {
+      await tile.scrollIntoViewIfNeeded();
+      viewed.push(await tile.locator('.image-thumbnail img').getAttribute('alt'));
+    }
+    assert.deepEqual(viewed, model.images.map(image => image.filename));
+    await tiles.first().locator('.sized-placeholder').waitFor();
+    assert.equal(await tiles.count(), 8);
+    assert.equal(await page.locator('#order-reference-images').getByRole('button', { name: '添加图片', exact: true }).isDisabled(), true);
+    await page.getByRole('button', { name: '下一个商品', exact: true }).click();
+    await page.getByText('该商品暂无款式图片。', { exact: true }).waitFor();
+    await until(async () => await tiles.count() === 2);
     for (const tile of await tiles.all()) {
       await tile.scrollIntoViewIfNeeded();
       await tile.locator('.image-thumbnail').waitFor();
     }
-    await until(async () => await page.locator('#order-reference-images .image-thumbnail').count() === 8);
-    assert.equal(await page.locator('#order-reference-images').getByRole('button', { name: '添加图片', exact: true }).isDisabled(), true);
-    await page.getByRole('button', { name: '下一个商品', exact: true }).click();
-    await page.getByText('该商品暂无款式图片。', { exact: true }).waitFor();
-    assert.equal(await page.locator('#order-reference-images .image-thumbnail').count(), 2);
+    assert.deepEqual(await tiles.locator('.image-thumbnail img').evaluateAll(images => images.map(image => image.alt)),
+      ['unassigned.png', 'removed-item.png']);
     model.permissions = model.permissions.filter(permission => !['ORDER_IMAGE_UPLOAD', 'ORDER_IMAGE_DELETE'].includes(permission));
     await page.reload(); await page.locator('#order-reference-images').waitFor();
     assert.equal(await page.locator('#order-reference-images').getByRole('button', { name: '添加图片', exact: true }).count(), 0);

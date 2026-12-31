@@ -282,6 +282,9 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const detailReads = client.getQueryState(detailKey)?.dataUpdateCount ?? 0;
   const [editing, setEditing] = useState<{ kind: 'information' | 'item' | 'amount'; order: Detail; itemId?: string; reopened?: Detail; compactPayment?: boolean; compactProducts?: boolean } | null>(null);
   const imageActions = useRef<EditImageActions | null>(null);
+  // 文件只供本次保存使用，不能随 mutation 上下文进入查询缓存。
+  const preparedImages = useRef<{ request: object; files: Map<string, File> } | null>(null);
+  const uploadWarning = '资料已保存，部分图片未上传。请在图片区重试。';
   const { session: imageSession, ready: imageSessionReady } = useEditImageSession(account?.accountId || '', id);
   const [discardingImages, setDiscardingImages] = useState(false);
   const [imageDraft, setImageDraft] = useState(false);
@@ -300,6 +303,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
     page.current = {};
     return () => {
       page.current = null;
+      preparedImages.current = null;
       if (discardUnverifiedDetailOnLeave.current) client.removeQueries({ queryKey: ['order', id, 'detail'], exact: true });
       onWritingChange(false);
     };
@@ -311,7 +315,6 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
   const mutation = useMutation({
     retry: false,
     mutationFn: async ({ path, body, method = 'POST', noteRequest, addition }: { path: string; body: unknown; method?: string; noteRequest?: PendingNote; keepEditing?: boolean; addition?: { key: string; itemId?: string } }) => {
-      if (['information', '', 'items', 'images-only'].includes(path)) await imageActions.current?.validate();
       const signal = new AbortController().signal;
       if (path === 'images-only') return readQuery<Detail>(`/orders/${id}`, signal);
       const key = noteRequest?.requestId ?? addition?.key;
@@ -320,14 +323,20 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       });
       return noteRequest ? null : result;
     },
-    onMutate: () => {
+    onMutate: async variables => {
       if (!page.current) throw new DOMException('Aborted', 'AbortError');
       setMessage('');
       setReadsBeforeUnknownWrite(null);
       const current = client.getQueryData<OrderDetailRead>(['order', id, 'detail']);
-      return { page: page.current, previous: current && !('denied' in current) ? current : undefined };
+      const owner = page.current;
+      const prepared = ['information', '', 'items', 'images-only'].includes(variables.path) ? await imageActions.current?.prepare() : undefined;
+      if (owner !== page.current) throw new DOMException('Aborted', 'AbortError');
+      if (prepared) preparedImages.current = { request: variables, files: prepared };
+      return { page: owner, previous: current && !('denied' in current) ? current : undefined };
     },
     onSuccess: async (updated, variables, context) => {
+      const prepared = preparedImages.current?.request === variables ? preparedImages.current.files : undefined;
+      if (prepared) preparedImages.current = null;
       if (variables.noteRequest) clearPendingNote(noteKey, variables.noteRequest.requestId);
       if (context?.page !== page.current) return;
       const previous = context.previous;
@@ -367,15 +376,15 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
           await synchronize(client, id);
           return;
         }
-        try { if (updated) await imageActions.current?.commit(updated); }
+        try { if (updated) await imageActions.current?.commit(updated, prepared); }
         catch {
-          setMessage(variables.keepEditing && variables.path === 'images-only' ? '图片未保存，编辑内容已保留。请在图片区核对。' : '资料已保存，部分图片未上传。请在图片区重试。');
+          setMessage(variables.keepEditing && variables.path === 'images-only' ? '图片未保存，编辑内容已保留。请在图片区核对。' : uploadWarning);
           if (!variables.keepEditing) setEditing(null);
           return;
         }
         if (!variables.keepEditing) setEditing(null);
-        else if (variables.path === 'images-only') setMessage('');
-        else setMessage('其他资料已保存，金额输入已保留。');
+        if (variables.path === 'images-only') setMessage('');
+        else if (variables.keepEditing) setMessage('其他资料已保存，金额输入已保留。');
       }
       if (variables.noteRequest) removeNoteFromView(variables.noteRequest.requestId);
       if (variables.path === 'cancel') setReason('');
@@ -386,6 +395,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
         && action === 'COMPLETE_DECORATION' && updated?.status === 'WAITING_DELIVERY' && !managesOtherOnly(account, updated)) setReturnAfterDecoration(true);
     },
     onError: async (error, variables, context) => {
+      if (preparedImages.current?.request === variables) preparedImages.current = null;
       const sessionError = error instanceof ApiError && (error.status === 401 || error.status === 403);
       const failedNote = variables.noteRequest && !creationResultUnknown(error) && !sessionError;
       if (failedNote && variables.noteRequest) clearPendingNote(noteKey, variables.noteRequest.requestId);
@@ -841,7 +851,7 @@ export function OrderDetail({ account, id, returnToCalendar, returnToOrders = fa
       </dl>}
     </section>}
     {compactProduction && addingItem && <div className="panel item-add"><h3>添加商品</h3>{itemEditor}</div>}
-    <OrderImages key={id} order={order} stacked={stacked} editingItemId={editing?.itemId} accountId={account?.accountId || ''} canUpload={hasPermissions(account, 'ORDER_IMAGE_UPLOAD')} canDelete={hasPermissions(account, 'ORDER_IMAGE_DELETE')} productionView={access.productionView} hideImageManagement={isSingleJobDecorator} compact ownerSession={imageSessionReady ? imageSession.current : undefined} editSession={editing ? imageSession.current : undefined} editActions={imageActions} recover={!readOnly && canEditInformation ? session => { imageSession.current = session; setEditing({ kind: 'information', order }); mutation.reset(); } : undefined} blocked={needsFreshDetail || mutation.isPending || discardingImages || Boolean(editing?.kind === 'item' && !editing.itemId) || exportWriting || readOnly || informationEditRevoked} onDraftChange={imageDraftChange} onWritingChange={imageWritingChange}>
+    <OrderImages key={id} onUploadsComplete={() => setMessage(current => current === uploadWarning ? '' : current)} order={order} stacked={stacked} editingItemId={editing?.itemId} accountId={account?.accountId || ''} canUpload={hasPermissions(account, 'ORDER_IMAGE_UPLOAD')} canDelete={hasPermissions(account, 'ORDER_IMAGE_DELETE')} productionView={access.productionView} hideImageManagement={isSingleJobDecorator} compact ownerSession={imageSessionReady ? imageSession.current : undefined} editSession={editing ? imageSession.current : undefined} editActions={imageActions} recover={!readOnly && canEditInformation ? session => { imageSession.current = session; setEditing({ kind: 'information', order }); mutation.reset(); } : undefined} blocked={needsFreshDetail || mutation.isPending || discardingImages || Boolean(editing?.kind === 'item' && !editing.itemId) || exportWriting || readOnly || informationEditRevoked} onDraftChange={imageDraftChange} onWritingChange={imageWritingChange}>
       {imagesFor => stacked
         ? visibleItems.map((item, index) => renderProduct(index, imagesFor(item.itemId)))
         : renderProduct(selectedIndex, imagesFor(visibleItems[selectedIndex]?.itemId))}

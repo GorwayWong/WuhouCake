@@ -41,6 +41,103 @@ test('选图暂存，取消不上传；资料失败保留，成功后部分图�
   assert.deepEqual(errors,[]);
  }finally{await context.close();}
 });
+test('保存复用校验副本，重试一张后按整单剩余数量反馈', async () => {
+ const { context, page, model, select } = await fixture();
+ try {
+  const names = ['one.png', 'two.png'];
+  names.forEach(name => model.failNames.add(name));
+  await page.getByRole('button', {name:'编辑资料', exact:true}).click();
+  await select(names);
+  await page.getByText('待保存：保存修改后上传', {exact:true}).nth(1).waitFor();
+  await page.evaluate(() => {
+   const read = Blob.prototype.arrayBuffer;
+   window.fileReads = 0;
+   Blob.prototype.arrayBuffer = function () {
+    window.fileReads++;
+    return read.call(this);
+   };
+  });
+  await page.locator('.information-form').getByRole('button', {name:'保存修改', exact:true}).click();
+  const retry = page.getByRole('button', {name:'重试上传', exact:true});
+  await page.locator('.feedback').getByText('资料已保存，部分图片未上传。请在图片区重试。').waitFor();
+  assert.equal(model.uploads.length, 2);
+  assert.equal(await page.evaluate(() => window.fileReads), 4, '每张只在校验和上传时各读一次');
+  model.failNames.clear();
+  await retry.first().click();
+  await page.getByText('本次已上传 1 张，整单还有 1 张待上传。', {exact:true}).waitFor();
+  assert.equal(await page.getByText('图片已上传。', {exact:true}).count(), 0);
+  await retry.click();
+  await page.getByText('图片已上传。', {exact:true}).waitFor();
+  assert.equal(await page.getByText(/部分图片未上传|仍有图片上传未完成|整单还有/).count(), 0);
+  assert.deepEqual(model.images.map(image => image.filename).sort(), names);
+ } finally { await context.close(); }
+});
+
+test('再次编辑只发送新选图片，之前失败的图片仍需明确重试', async () => {
+ const {context, page, model, select, queue} = await fixture();
+ try {
+  const saveImage = async name => {
+   await page.getByRole('button', {name:'编辑资料', exact:true}).click();
+   await select([name]);
+   await page.getByText('待保存：保存修改后上传', {exact:true}).waitFor();
+   await page.locator('.information-form').getByRole('button', {name:'保存修改', exact:true}).click();
+   await page.getByRole('button', {name:'编辑资料', exact:true}).waitFor();
+  };
+  model.failNames.add('previous.png');
+  await saveImage('previous.png');
+  await page.getByRole('button', {name:'重试上传', exact:true}).waitFor();
+  model.failNames.clear();
+  await saveImage('new.png');
+  await page.getByText('本次已上传 1 张，整单还有 1 张待上传。', {exact:true}).waitFor();
+  assert.equal(await page.getByText('正在上传图片。', {exact:true}).count(), 0);
+  assert.deepEqual(model.uploads.map(row => row.name), ['previous.png', 'new.png']);
+  assert.deepEqual((await queue()).map(row => row.name), ['previous.png']);
+  await page.getByRole('button', {name:'重试上传', exact:true}).click();
+  await page.getByText('图片已上传。', {exact:true}).waitFor();
+  assert.equal(model.uploads.at(-1).key, model.uploads[0].key);
+  assert.deepEqual(await queue(), []);
+ } finally { await context.close(); }
+});
+test('连续拒绝上传后仍可读回两份原图，重复的失败状态不重写文件', async () => {
+ const {context, page, model, select, queue, png} = await fixture();
+ try {
+  let attempts = 0;
+  await context.route(`**/api/orders/${orderId}/images`, route => {
+   if (route.request().method() !== 'POST' || ++attempts > 2) return route.fallback();
+   return route.fulfill({status:403, json:{success:false, code:'FORBIDDEN'}});
+  });
+  await page.evaluate(() => {
+   const put = IDBObjectStore.prototype.put;
+   window.fileRewrites = 0;
+   IDBObjectStore.prototype.put = function (...args) {
+    if (this.name === 'files') window.fileRewrites++;
+    return put.apply(this, args);
+   };
+  });
+  await select(['first.png', 'second.png']);
+  const retry = page.getByRole('button', {name:'重试上传', exact:true});
+  await page.getByText('上传权限已变更，请恢复权限后重试。').waitFor();
+  const writes = await page.evaluate(() => window.fileRewrites);
+  assert.equal(writes, 2, '两条文件记录都要保存失败标记，旧标签页才能识别并暂停自动上传');
+  await retry.first().click();
+  await until(async () => attempts === 2 && await retry.first().isEnabled());
+  assert.equal(await page.evaluate(() => window.fileRewrites), writes);
+  await page.reload();
+  await retry.nth(1).waitFor();
+  assert.equal(attempts, 2);
+  const bytes = await page.evaluate(async id => {
+   const { imageQueue } = await import('/src/draftImages.ts');
+   const rows = await imageQueue('alice', id);
+   return Promise.all(rows.map(async row => Array.from(new Uint8Array(await row.file.arrayBuffer()))));
+  }, orderId);
+  assert.deepEqual(bytes, [[...png], [...png]]);
+  await retry.first().click();
+  await page.getByText('本次已上传 1 张，整单还有 1 张待上传。').waitFor();
+  await page.getByRole('button', {name:'移除待上传图片'}).click();
+  await until(async () => (await queue()).length === 0);
+  assert.equal(model.uploads.length, 1);
+ } finally { await context.close(); }
+});
 test('仅加图可以保存，重载暂存不自动上传且可取消恢复',async()=>{
  const {context,page,model,select,errors}=await fixture();
  try{
@@ -161,6 +258,31 @@ async function saveWithStagedImages({context, page, model, select}, names) {
  assert.equal(model.uploads.length, 0);
  await page.evaluate(() => { IDBDatabase.prototype.transaction = window.originalImageTransaction; });
 }
+
+test('转队列时第二张文件不可读，整批保留并可重新上传', async () => {
+ const f = await fixture(), {context, page, model, queue} = f;
+ try {
+  await saveWithStagedImages(f, ['first.png', 'second.png']);
+  await page.evaluate(() => {
+   const read = Blob.prototype.arrayBuffer;
+   let count = 0;
+   Blob.prototype.arrayBuffer = function () {
+    if (++count !== 2) return read.call(this);
+    Blob.prototype.arrayBuffer = read;
+    return Promise.reject(new DOMException('missing', 'NotFoundError'));
+   };
+  });
+  const resume = page.getByRole('button', {name:'继续上传图片', exact:true});
+  await resume.first().click();
+  await page.getByText(/second.png：暂存图片无法读取/).waitFor();
+  assert.deepEqual(await queue(), []);
+  assert.equal(await resume.count(), 2);
+  assert.equal(model.uploads.length, 0);
+  await resume.first().click();
+  await until(() => model.uploads.length === 2);
+  assert.deepEqual(model.uploads.map(row => row.name).sort(), ['first.png', 'second.png']);
+ } finally { await context.close(); }
+});
 
 test('继续上传的详情读取超时后保留原暂存，仅重试原图片', async () => {
  const f = await fixture(), {context, page, model} = f;

@@ -133,6 +133,55 @@ test('制作日历续页沿用制作视图，切换配送筛选改用配送视�
   } finally { await context.close(); }
 });
 
+test('制作日历离屏卡片释放图片并暂停轮询，滚回后核对最新款式', async () => {
+  const { context, page, model, png, errors } = await createOrderFixture(browser, base);
+  try {
+    await context.route('**/api/me', route => route.fulfill({ json: { success: true, data: {
+      accountId: model.account, nickname: '师傅', jobRoles: ['BAKER'], access: { permissions: ['ORDER_READ', 'ORDER_PRODUCTION_UPDATE'], uiCapabilities: [] },
+    } } }));
+    const rows = Array.from({ length: 18 }, (_, i) => ({
+      orderId: crypto.randomUUID(), orderNo: String(i + 1).padStart(7, '0'), calendarDate: date, status: 'CAKE_BASE',
+      fulfillmentType: 'PICKUP', plannedFinishAt: date + 'T16:00:00+08:00', plannedHandoffAt: date + 'T18:00:00+08:00',
+      items: [{ itemId: crypto.randomUUID(), name: '蛋糕', productType: 'CAKE', quantity: 1, attributes: {} }],
+    }));
+    const reads = new Map();
+    await context.route('**/api/orders/workbench/cards?**', route => route.fulfill({ json: { success: true, data: workbenchCards(route.request(), rows) } }));
+    await context.route('**/api/orders/*/images', route => {
+      const id = new URL(route.request().url()).pathname.split('/').at(-2);
+      reads.set(id, (reads.get(id) || 0) + 1);
+      return route.fulfill({ json: { success: true, data: [{ imageId: crypto.randomUUID(), itemId: null }] } });
+    });
+    await context.route('**/api/orders/*/images/*', route => route.fulfill({ contentType: 'image/png', body: png }));
+    await page.clock.install();
+    await page.addInitScript(() => {
+      const revoke = URL.revokeObjectURL;
+      window.revoked = new Set();
+      URL.revokeObjectURL = url => { window.revoked.add(url); revoke.call(URL, url); };
+    });
+    await page.goto(`${base}/#/?date=${date}`);
+    await page.reload();
+    const cards = page.locator('.order-summary-card.production-card');
+    await cards.nth(rows.length - 1).waitFor();
+    const first = cards.first(), last = cards.last();
+    await first.scrollIntoViewIfNeeded();
+    const id = await first.getAttribute('data-order-id');
+    const url = await first.locator('.production-thumbnail img').evaluate(img => img.src);
+    assert.ok(reads.size < rows.length);
+    await last.scrollIntoViewIfNeeded();
+    await last.locator('.production-thumbnail img').waitFor();
+    await page.waitForFunction(value => window.revoked.has(value), url);
+    const count = reads.get(id);
+    const lastId = await last.getAttribute('data-order-id');
+    const refresh = id => page.waitForResponse(response => response.url().endsWith(`/orders/${id}/images`) && response.ok());
+    await Promise.all([refresh(lastId), page.clock.fastForward(31_000)]);
+    assert.equal(reads.get(id), count);
+    await Promise.all([refresh(id), first.scrollIntoViewIfNeeded()]);
+    await first.locator('.production-thumbnail img').waitFor();
+    assert.ok(reads.get(id) > count);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test('制作日历准确时间、首项规格、缩略图归属、统计及权限组合', async () => {
   const { context, page, model, png, errors } = await createOrderFixture(browser, base);
   try {

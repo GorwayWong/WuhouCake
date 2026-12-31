@@ -4,6 +4,7 @@ import { Images, Trash } from '@phosphor-icons/react';
 import { localImageError, readDraftImage, removeDraftImage, saveWorkingDraftImages } from './draftImages';
 import type { DraftImage, ImageScope } from './draftImages';
 import { imagesPerItem } from './draftImageMetadata';
+import { loadBlobPreview, readDraftThumbnail } from './imagePreview';
 
 import { PackageImagePreview } from './PackageImagePreview';
 import { packageImagePath } from './orderPackages';
@@ -14,13 +15,13 @@ function DraftImageTile({ scope, itemId, image, disabled, remove }: {
 }) {
   const [url, setUrl] = useState(''), [error, setError] = useState('');
   useEffect(() => {
-    let cancelled = false, preview = '';
-    void readDraftImage(scope, itemId, image.id).then(row => {
-      if (cancelled) return;
-      if (!row) { setError('本机图片缺失，请移除后重新选择。'); return; }
-      preview = URL.createObjectURL(row.file); setUrl(preview);
-    }).catch(() => { if (!cancelled) setError('本机图片无法读取，请重试或重新选择。'); });
-    return () => { cancelled = true; if (preview) URL.revokeObjectURL(preview); };
+    setUrl(''); setError('');
+    let missing = false;
+    return loadBlobPreview(signal => readDraftThumbnail(async () => {
+      const row = await readDraftImage(scope, itemId, image.id);
+      missing = !row?.file;
+      return row?.file;
+    }, signal), setUrl, () => setError(missing ? '本机图片缺失，请移除后重新选择。' : '本机图片无法读取，请重试或重新选择。'));
   }, [scope.accountId, scope.requestId, itemId, image.id]);
   return <li className="reference-image">{url ? <img className="draft-image-thumbnail" src={url} alt={image.name} /> : <div className="image-placeholder">{error || '正在读取图片…'}</div>}<div className="image-caption"><span className="image-filename">{image.name}</span><button type="button" className="text-button danger" disabled={disabled} onClick={remove} aria-label={`移除已选图片：${image.name}`}><Trash />移除</button></div></li>;
 }

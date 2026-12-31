@@ -131,10 +131,14 @@ export async function protectMigratedDraftImages(record: OrderDraftRecord) {
     };
   });
 }
-export async function removeDraftImages(scope: ImageScope) {
+/** 释放当前录单会话的内存引用，待确认记录仍从 IndexedDB 恢复。 */
+export function releaseWorkingDraftImages(scope: ImageScope) {
   for (const [id, image] of workingFiles) {
     if (image.accountId === scope.accountId && image.requestId === scope.requestId) workingFiles.delete(id);
   }
+}
+export async function removeDraftImages(scope: ImageScope) {
+  releaseWorkingDraftImages(scope);
   await write(['files'], tx => {
     const store = tx.objectStore('files'), request = store.index('draft').getAll([scope.accountId, scope.requestId]);
     request.onsuccess = () => {
@@ -198,6 +202,7 @@ export async function promoteDraftImages(record: OrderDraftRecord, order: Detail
         } catch { tx.abort(); }
       };
     });
+    if (!missing.length) releaseWorkingDraftImages(record);
     return missing;
   }
   const missing = await promote(new Map());
@@ -214,31 +219,42 @@ export async function transferredOrder(scope: ImageScope): Promise<string | unde
 export async function imageQueue(accountId: string, orderId: string): Promise<StoredImage[]> {
   return read<StoredImage[]>('files', store => store.index('order').getAll([accountId, orderId]));
 }
+export async function queuedImage(accountId: string, orderId: string, image: QueuedImage) {
+  const row = await read<StoredImage | undefined>('files', store => store.get(image.key));
+  return row?.accountId === accountId && row.orderId === orderId ? row : undefined;
+}
 export async function imageQueueMetadata(accountId: string, orderId: string): Promise<QueuedImage[]> {
   return (await imageQueue(accountId, orderId)).map(({ file: _file, ...metadata }) => metadata);
 }
-/** 在同一事务中暂停本批剩余上传，保留其他标签页已移除、已替换或已标记的记录。 */
-export async function pauseDeniedUploads(rows: QueuedImage[], message: string) {
-  await write(['files'], tx => {
-    const store = tx.objectStore('files');
-    rows.forEach((row, index) => {
-      const request = store.get(row.key);
-      request.onsuccess = () => {
-        const stored: StoredImage | undefined = request.result;
-        if (!stored || stored.accountId !== row.accountId || stored.orderId !== row.orderId
-            || stored.id !== row.id || stored.error && index > 0) return;
-        store.put({ ...stored, error: index === 0 ? message : '上传权限已变更，请恢复权限后重试。' });
-      };
-    });
-  });
-}
 
-export async function updateQueuedImage(image: StoredImage, error?: string, needsNewFile = false) {
+/** 记录本次上传失败。权限变更时在同一事务暂停剩余文件，保留其他标签页已处理的状态。 */
+export async function markUploadFailure(image: StoredImage, file: File | undefined, message: string,
+  needsNewFile: boolean, remaining: QueuedImage[] = []) {
+  if (!image.orderId) throw new LocalImageError('图片尚未转入订单上传队列。');
+  // 更新记录不能依赖原记录的 Blob 存储位置。已发送的文件可以直接复用，只有失权才需要准备后续文件。
+  const updates = [{ image, file, error: message, needsNewFile }];
+  for (const pending of remaining) {
+    const stored = await queuedImage(image.accountId, image.orderId, pending);
+    if (!stored || stored.error) continue;
+    try {
+      updates.push({ image: stored, file: await readQueuedUpload(stored), error: '上传权限已变更，请恢复权限后重试。', needsNewFile: false });
+    } catch (failure) {
+      if (!(failure instanceof UnreadableQueuedImage)) throw failure;
+      updates.push({ image: stored, file: undefined, error: failure.message, needsNewFile: true });
+    }
+  }
   await write(['files'], tx => {
     const store = tx.objectStore('files');
-    // A late response must not resurrect a file removed in another tab.
-    const request = store.get(image.key);
-    request.onsuccess = () => { if (request.result) store.put({ ...request.result, error, needsNewFile }); };
+    for (const update of updates) {
+      const request = store.get(update.image.key);
+      request.onsuccess = () => {
+        const current: StoredImage | undefined = request.result;
+        if (!current || current.accountId !== image.accountId || current.orderId !== image.orderId
+          || current.id !== update.image.id || (current.error && current.key !== image.key)) return;
+        if (current.error === update.error && current.needsNewFile === update.needsNewFile) return;
+        store.put({ ...current, file: update.file ?? current.file, error: update.error, needsNewFile: update.needsNewFile });
+      };
+    }
   });
 }
 export async function removeQueuedImage(image: Pick<StoredImage, 'key'>) { await write(['files'], tx => { tx.objectStore('files').delete(image.key); }); }
@@ -247,31 +263,53 @@ export async function forgetImageTransfer(scope: ImageScope) {
 }
 
 export async function editImageQueue(accountId: string, orderId: string): Promise<QueuedImage[]> {
-  const rows = await read<StoredImage[]>('files', store => store.getAll());
-  return rows.filter(row => row.accountId === accountId && !row.orderId && row.requestId.startsWith(`edit:${orderId}:`))
+  // 索引按账号和请求 ID 排序，分号紧跟在冒号之后。排除分号上界即可匹配当前订单的编辑前缀。
+  const range = IDBKeyRange.bound([accountId, `edit:${orderId}:`], [accountId, `edit:${orderId};`], false, true);
+  const rows = await read<StoredImage[]>('files', store => store.index('draft').getAll(range));
+  return rows.filter(row => !row.orderId)
     .map(({ file: _file, ...row }) => row);
 }
-export async function validateEditImages(scope: ImageScope, order: Detail, expected: QueuedImage[]) {
-  if (!expected.length) return;
-  const rows = await Promise.all(expected.map(image => readDraftImage(scope, image.itemId, image.id)));
-  if (rows.some((row, index) => !row?.file || row.file.size !== expected[index].size))
-    throw new LocalImageError('暂存图片缺失，请重新选择或移除缺失图片后保存。');
+export async function prepareEditImages(scope: ImageScope, order: Detail, expected: QueuedImage[]) {
   if (expected.some(image => !order.items.some(item => item.itemId === image.itemId)))
     throw new LocalImageError('图片对应商品已移除，请移除这张暂存图片。');
+  const copies = new Map<string, File>();
+  for (const image of expected) copies.set(image.key, await copyEditFile(scope, image));
+  return copies;
 }
-export async function commitEditImages(scope: ImageScope, order: Detail, expected: QueuedImage[]) {
+
+async function copyEditFile(scope: ImageScope, image: QueuedImage) {
+  const row = await readDraftImage(scope, image.itemId, image.id);
+  if (!row?.file || row.file.size !== image.size || row.key !== image.key || row.orderId)
+    throw new LocalImageError('暂存图片缺失，请重新选择或移除缺失图片后保存。');
+  try {
+    return await readQueuedUpload(row);
+  } catch {
+    throw new LocalImageError(`${image.name}：暂存图片无法读取，请移除后重新选择。`);
+  }
+}
+
+export async function commitEditImages(scope: ImageScope, order: Detail, expected: QueuedImage[], prepared?: Map<string, File>) {
   if (!expected.length) return;
+  // 保存资料时复用本次校验生成的独立文件，恢复上传时才需要重新准备。
+  const copies = prepared ?? await prepareEditImages(scope, order, expected);
+  if (copies.size !== expected.length || expected.some(image => copies.get(image.key)?.size !== image.size))
+    throw new LocalImageError('暂存图片已变化，请重新核对后保存。');
   await write(['files'], tx => {
-    const store = tx.objectStore('files'), request = store.index('draft').getAll([scope.accountId, scope.requestId]);
-    request.onsuccess = () => {
-      const rows = request.result as StoredImage[];
-      if (expected.some(image => !rows.some(row => row.id === image.id && row.itemId === image.itemId && row.file?.size === image.size)) ||
-          expected.some(image => !order.items.some(item => item.itemId === image.itemId)) || order.deletion || order.deleted) { tx.abort(); return; }
-      for (const image of expected) {
-        const row = rows.find(row => row.id === image.id && row.itemId === image.itemId)!;
-        store.put({ ...row, orderId: order.orderId });
-      }
-    };
+    const store = tx.objectStore('files');
+    for (const image of expected) {
+      const request = store.get(image.key);
+      request.onsuccess = () => {
+        const row: StoredImage | undefined = request.result;
+        if (!row || row.orderId || row.file?.size !== image.size || row.id !== image.id || row.itemId !== image.itemId
+          || row.accountId !== scope.accountId || row.requestId !== scope.requestId
+          || !order.items.some(item => item.itemId === image.itemId) || order.deletion || order.deleted) {
+          tx.abort();
+          return;
+        }
+        store.put({ ...row, file: copies.get(image.key)!, orderId: order.orderId });
+        copies.delete(image.key);
+      };
+    }
   });
 }
 
