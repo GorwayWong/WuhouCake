@@ -16,9 +16,9 @@ function orderFilters(orderId?: string): QueryFilters[] {
 const followUps = new WeakSet<Query>();
 const lifecycleVersions = new WeakMap<QueryClient, Map<string, number>>();
 
-function synchronizeChange(client: QueryClient, orderId: string) {
+function synchronizeChange(client: QueryClient, filters: QueryFilters[]) {
   const cache = client.getQueryCache();
-  const queries = new Set(orderFilters(orderId).flatMap(filter => cache.findAll(filter)));
+  const queries = new Set(filters.flatMap(filter => cache.findAll(filter)));
   for (const query of queries) {
     query.invalidate();
     const refetch = () => client.refetchQueries({ type: 'active', predicate: candidate => candidate === query }, { cancelRefetch: false });
@@ -91,8 +91,14 @@ export async function refreshInbox(client: QueryClient) {
   await client.invalidateQueries(filter);
 }
 export function receiveEvent(client: QueryClient, event: { event?: string; data: string }) {
-  if (['ready', 'inbox.changed', 'order.changed'].includes(event.event || '')) void refreshInbox(client);
-  if (event.event === 'ready') synchronize(client);
+  if (event.event === 'ready') {
+    void refreshInbox(client);
+    void synchronize(client);
+    return;
+  }
+  // 突发通知共享在途读取，结束后只补读一次，避免未读列表在连续写入时反复被取消。
+  if (event.event === 'inbox.changed' || event.event === 'order.changed')
+    synchronizeChange(client, [{ queryKey: ['order-inbox'] }]);
   if (event.event === 'package.changed') {
     let packageId: string | undefined;
     try {
@@ -119,7 +125,7 @@ export function receiveEvent(client: QueryClient, event: { event?: string; data:
       void synchronize(client, change.orderId, change.changeType === 'ORDER_DELETED', change.version);
     } else if (typeof change.orderId === 'string' && !lifecycle) {
       // 备注和图片变化不递增订单版本。
-      synchronizeChange(client, change.orderId);
+      synchronizeChange(client, orderFilters(change.orderId));
     } else void synchronize(client);
   } catch { synchronize(client); }
 }
@@ -139,15 +145,16 @@ export function connectOrders(client: QueryClient, status: (value: Connection) =
   let retry: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
-  let suspended = false;
+  let pageHidden = false;
   let retryFloor: ReturnType<typeof setTimeout> | undefined;
   let background: ReturnType<typeof setTimeout> | undefined;
   function cancelRetry() {
     clearTimeout(retry);
     retry = undefined;
   }
+  const canConnect = () => !stopped && !pageHidden && !offline && document.visibilityState !== 'hidden';
   async function connect() {
-    if (stopped || suspended || offline || active || retryFloor !== undefined) return;
+    if (!canConnect() || active || retryFloor !== undefined) return;
     const controller = new AbortController();
     active = controller;
     status(attempts ? 'reconnecting' : 'connecting');
@@ -195,10 +202,12 @@ export function connectOrders(client: QueryClient, status: (value: Connection) =
     finally {
       clearTimeout(watchdog);
       active = undefined;
-      if (resume && !stopped && !offline && !suspended) {
-        resume = false;
+      const reconnectNow = resume;
+      resume = false;
+      const shouldReconnect = canConnect();
+      if (shouldReconnect && reconnectNow) {
         void connect();
-      } else if (!stopped && !offline && !suspended) {
+      } else if (shouldReconnect) {
         // 短暂 ready 不代表网络稳定，至少跨过两次心跳再重置退避。
         if (openedAt && Date.now() - openedAt >= 30000) attempts = 0;
         status('reconnecting'); attempts++;
@@ -222,34 +231,48 @@ export function connectOrders(client: QueryClient, status: (value: Connection) =
     offline = false;
     attempts = 1;
     cancelRetry();
-    // The previous reader may still be unwinding after abort.
-    if (active) resume = true;
-    else void connect();
+    wake();
+  }
+  function wake() {
+    if (!canConnect()) return;
+    // 等上一条连接完成清理再重连。
+    if (active?.signal.aborted) resume = true;
+    else if (retry === undefined) void connect();
   }
   function visibility() {
     clearTimeout(background);
     if (document.visibilityState === 'hidden') {
+      cancelRetry();
       // 短暂切应用时保留健康连接，长期后台页让出连接名额。
       background = setTimeout(() => {
         if (stopped) return;
-        suspended = true;
-        cancelRetry();
         active?.abort();
         status('reconnecting');
       }, 30000);
       return;
     }
     // 前台补读由 QueryClient 的 refetchOnWindowFocus 负责，避免取消刚发出的读取。
-    if (suspended) {
-      suspended = false;
-      if (active) resume = true;
-      else void connect();
-    }
+    wake();
+  }
+  function onPageHide() {
+    pageHidden = true;
+    resume = false;
+    clearTimeout(background);
+    cancelRetry();
+    // iOS 可能在后台计时器执行前挂起页面。离页时立即中止推送。
+    active?.abort();
+  }
+  function onPageShow() {
+    if (!pageHidden) return;
+    pageHidden = false;
+    wake();
   }
   document.addEventListener?.('visibilitychange', visibility);
   if (document.visibilityState === 'hidden') visibility();
   window.addEventListener('offline', onOffline);
   window.addEventListener('online', onOnline);
+  window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('pageshow', onPageShow);
   void connect();
   return close;
 
@@ -259,5 +282,7 @@ export function connectOrders(client: QueryClient, status: (value: Connection) =
     document.removeEventListener?.('visibilitychange', visibility);
     window.removeEventListener('offline', onOffline);
     window.removeEventListener('online', onOnline);
+    window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('pageshow', onPageShow);
   }
 }

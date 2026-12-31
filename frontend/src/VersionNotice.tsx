@@ -1,16 +1,15 @@
 /// <reference types="vite/client" />
 import { useEffect, useState } from 'react';
 
-export function entryScripts(html: string, origin: string): string {
-  const document = new DOMParser().parseFromString(html, 'text/html');
-  return [...document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')]
+function entryScripts(source: Document, origin: string): string {
+  return [...source.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')]
     .map(script => new URL(script.getAttribute('src')!, origin).href).sort().join('\n');
 }
 export function VersionNotice({ connection, blocked, refresh }: { connection: string; blocked: boolean; refresh: () => void }) {
   const [updated, setUpdated] = useState(false);
   useEffect(() => {
     if (!import.meta.env.PROD) return;
-    const baseline = entryScripts(document.documentElement.outerHTML, location.href);
+    const baseline = entryScripts(document, location.href);
     if (!baseline) return;
     let active: AbortController | undefined;
     const check = async () => {
@@ -20,7 +19,7 @@ export function VersionNotice({ connection, blocked, refresh }: { connection: st
       try {
         const response = await fetch('/index.html', { cache: 'no-store', signal: controller.signal });
         if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) return;
-        const latest = entryScripts(await response.text(), location.href);
+        const latest = entryScripts(new DOMParser().parseFromString(await response.text(), 'text/html'), location.href);
         if (latest && latest !== baseline && !controller.signal.aborted) setUpdated(true);
       } catch { /* 更新检查失败不阻断当前操作。 */ }
       finally { clearTimeout(timeout); if (active === controller) active = undefined; }

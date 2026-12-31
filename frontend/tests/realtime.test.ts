@@ -192,6 +192,27 @@ test('变更通知取消目标套餐的在途带入读取，其他套餐读取�
     resolveA('迟到的已删除套餐'); resolveB('其他套餐'); assert.equal(await b, '其他套餐');
   } finally { resolveA('cleanup'); resolveB('cleanup'); client.clear(); }
 });
+test('推送密集到达时未读列表保留在途请求，每轮只补读一次最新数量', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const key = ['order-inbox', 'employee', 'STATUS', 1];
+  const pending = Promise.withResolvers<number>();
+  const reads: AbortSignal[] = [];
+  const stop = new QueryObserver(client, { queryKey: key, queryFn: async ({ signal }) => {
+    reads.push(signal);
+    return reads.length === 1 ? pending.promise : 40;
+  } }).subscribe(() => {});
+  try {
+    for (let i = 0; i < 40; i++) {
+      receiveEvent(client, { event: i % 2 ? 'order.changed' : 'inbox.changed', data: '{"orderId":"a","changeType":"NOTE"}' });
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(reads.length, 1);
+    assert.equal(reads[0].aborted, false);
+    pending.resolve(0);
+    await waitFor(() => client.getQueryData(key) === 40 && client.isFetching() === 0);
+    assert.equal(reads.length, 2);
+  } finally { pending.resolve(0); stop(); client.clear(); }
+});
 test('未读变化重新读取服务端数量，独立于订单详情', async () => {
   const client = new QueryClient();
   let reads = 0;
@@ -295,11 +316,19 @@ test('并发 401 只刷新一次；SSE 分块 UTF-8、断线重连与清理不�
     controller!.enqueue(new TextEncoder().encode(`event: order.changed\ndata: {"orderId":"a","changeType":"NOTE","version":2}\n\n`));
     await waitFor(() => reads > beforeNote);
 
+    window.dispatchEvent(new Event('pagehide'));
+    await waitFor(() => live === 0);
+    window.dispatchEvent(new Event('online'));
+    assert.equal(connections, 4);
+    window.dispatchEvent(new Event('pageshow'));
+    await waitFor(() => connections === 5 && live === 1);
+    assert.equal(maxLive, 1);
+
     stop(); await waitFor(() => live === 0);
     window.dispatchEvent(new Event('offline'));
     window.dispatchEvent(new Event('online'));
     await session.logout();
-    assert.equal(connections, 4);
+    assert.equal(connections, 5);
     assert.equal(session.snapshot().token, null);
     await assert.rejects(api('/me'), error => error instanceof ApiError && error.status === 401);
   } finally {
@@ -371,7 +400,12 @@ test('账号超限按 Retry-After 等待，不发起密集重连', async t => {
   const original = globalThis.fetch;
   const client = new QueryClient();
   Object.defineProperty(globalThis, 'window', { value: new EventTarget(), configurable: true });
-  Object.defineProperty(globalThis, 'document', { value: { cookie: 'XSRF-TOKEN=test-csrf' }, configurable: true });
+  const documentTarget = Object.assign(new EventTarget(), { cookie: 'XSRF-TOKEN=test-csrf', visibilityState: 'hidden' });
+  Object.defineProperty(globalThis, 'document', { value: documentTarget, configurable: true });
+  const visibility = (value: string) => {
+    documentTarget.visibilityState = value;
+    documentTarget.dispatchEvent(new Event('visibilitychange'));
+  };
   let attempts = 0;
   globalThis.fetch = async input => {
     if (input === '/api/auth/csrf') return Response.json({ success: true, data: { headerName: 'X-XSRF-TOKEN' } });
@@ -385,12 +419,17 @@ test('账号超限按 Retry-After 等待，不发起密集重连', async t => {
   try {
     await session.login('test', 'test');
     stop = connectOrders(client, () => {});
+    assert.equal(attempts, 0, '后台标签页打开时不建立推送');
+    visibility('visible');
     await new Promise(resolve => setImmediate(resolve));
     window.dispatchEvent(new Event('offline'));
     window.dispatchEvent(new Event('online'));
     t.mock.timers.tick(14999);
     assert.equal(attempts, 1);
+    visibility('hidden');
     t.mock.timers.tick(500);
+    assert.equal(attempts, 1, '后台标签页即使退避已结束也不重连');
+    visibility('visible');
     assert.equal(attempts, 2);
   } finally {
     stop(); client.clear(); forgetSession(); globalThis.fetch = original;

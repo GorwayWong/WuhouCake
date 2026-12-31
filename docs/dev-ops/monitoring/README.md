@@ -16,6 +16,8 @@ IP 部署复用现有每五分钟的 `backup-with-status-owner.sh status` 任务
 
 SSE 通过 `wuhou_sse_refusals_total` 按账号限制、全局限制和关闭中分类，`wuhou_sse_ended_total` 按结束原因分类。用同期 `wuhou_sse_lifetime_seconds_total` 增量除以结束总量增量估算平均持续秒数。发送失败可能来自网络中断，不能据此推断丢单。
 
+后台标签页暂停发起连接和重试，并设置 30 秒定时器中止已有连接。后台休眠可能推迟定时器执行。浏览器触发 `pagehide` 时立即中止连接，恢复前台后按服务端的 `Retry-After` 继续等待或重连。同一账号连接上限为 6 条，整站上限为 24 条。
+
 ## 可选外部采集
 
 将 [scrape.yml](scrape.yml) 合并到已有的外部 Prometheus 配置。用可信运维采集器执行以下只读命令，将输出通过私网 HTTPS 和采集凭据分别提供给 `/app` 与 `/worker` 两个采集路径。IP 部署在服务器 Compose 目录执行命令。标准部署追加 `--env-file` 和对应 app Compose 的 `-f` 参数。采集服务要保留抓取错误状态，抓取间隔可用 30 秒。
