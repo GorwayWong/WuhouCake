@@ -87,23 +87,26 @@ test('前厅详情放大时间和联系信息，隐藏制作操作并保留交�
 
 
 test('客户填单处理记录的时间和更正快照保留完整年份', async () => {
-  const { context, page } = await createOrderFixture(browser, base);
+  const { context, page, model, errors } = await createOrderFixture(browser, base);
   try {
     await page.clock.setFixedTime(new Date('2026-11-08T04:00:00Z'));
-    await page.evaluate(async () => {
-      const reactModule = await import('/node_modules/.vite/deps/react.js');
-      const React = reactModule.default || reactModule;
-      const client = await import('/node_modules/.vite/deps/react-dom_client.js');
-      const createRoot = client.createRoot || client.default.createRoot;
-      const { SubmissionHistory } = await import('/src/CustomerSubmissions.tsx');
-      const content = { phone: '13800000000', requestedReceiveAt: '2026-11-09T11:30:00Z', fulfillmentType: 'PICKUP', items: [] };
-      const host = document.createElement('div'); host.id = 'history-regression'; document.body.append(host);
-      createRoot(host).render(React.createElement(SubmissionHistory, { data: { activities: [{ id: 'history', type: 'REVIEWED', actorName: '员工', createdAt: '2026-11-08T04:00:00Z', details: { before: { content }, after: { content, plannedFinishAt: '2026-11-09T10:30:00Z' } } }] } }));
-    });
-    const history = page.locator('#history-regression');
+    model.permissions.push('CUSTOMER_SUBMISSION_PROCESS');
+    const id = crypto.randomUUID();
+    const content = { phone: '13800000000', requestedReceiveAt: '2026-11-09T11:30:00Z', fulfillmentType: 'PICKUP',
+      items: [{ itemId: crypto.randomUUID(), name: '蛋糕', productType: 'CAKE', quantity: 1, attributes: { size: '6' } }] };
+    const submission = { id, version: 1, status: 'CONFIRMED', original: content, reviewed: null,
+      ownerId: 'alice', ownerName: '客服', createdAt: '2026-11-08T03:00:00Z', orderId: crypto.randomUUID() };
+    const activities = [{ id: 'history', type: 'REVIEWED', actorName: '员工', createdAt: '2026-11-08T04:00:00Z',
+      details: { before: { content }, after: { content, plannedFinishAt: '2026-11-09T10:30:00Z' } } }];
+    await context.route(`**/api/customer-submissions/${id}`, route => route.fulfill({ json: {
+      success: true, data: { submission, activities, nextBeforeId: null, duplicates: [], duplicateCheckToken: null },
+    } }));
+    await page.goto(`${base}/?case=history#/customer-submissions/${id}`);
+    const history = page.locator('section').filter({ has: page.getByRole('heading', { name: '填写与处理记录' }) }).last();
     await history.getByText('查看更正前后内容', { exact: true }).click();
     assert.match(await history.innerText(), /2026\/11\/08 12:00/);
     assert.match(await history.innerText(), /2026\/11\/09 19:30/);
     assert.match(await history.innerText(), /2026\/11\/09 18:30/);
+    assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
