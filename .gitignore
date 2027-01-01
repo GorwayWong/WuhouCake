@@ -67,9 +67,6 @@ htmlcov/
 *.lcov
 
 # Agent, MCP, and skill working data
-graphify-out/
-.graphify/
-.graphify-cache/
 .memsearch/
 .agents/
 .codex/
@@ -80,7 +77,6 @@ graphify-out/
 .context-mode/
 .mcp-cache/
 .mcp-output/
-.serena/
 plans/
 .cursor/
 .windsurf/
